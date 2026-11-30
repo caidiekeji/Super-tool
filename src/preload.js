@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch'];
+    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -80,11 +80,14 @@ contextBridge.exposeInMainWorld('api', {
   boardsAddItems: (id, paths) => ipcRenderer.invoke('boards:addItems', { id, paths }),
   boardsRemoveItem: (id, path) => ipcRenderer.invoke('boards:removeItem', { id, path }),
   boardsDesktop: () => ipcRenderer.invoke('boards:desktop'),
+  boardsAutoGroup: () => ipcRenderer.invoke('boards:autoGroup'),
   boardsOpen: (p) => ipcRenderer.invoke('boards:open', p),
   boardsReveal: (p) => ipcRenderer.invoke('boards:reveal', p),
   boardsCopyPath: (p) => ipcRenderer.invoke('boards:copyPath', p),
   boardsFloat: (id) => ipcRenderer.invoke('boards:float', id),
   boardsUnfloat: () => ipcRenderer.invoke('boards:unfloat'),
+  deskToggle: (on) => ipcRenderer.invoke('desk:toggle', on),
+  deskRects: (rects) => ipcRenderer.invoke('desk:rects', rects),
   pathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file);

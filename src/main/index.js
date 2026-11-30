@@ -27,6 +27,11 @@ let store = null;
 let shotService = null;
 let boards = null;
 let boardFloatWin = null;
+let deskLayerWin = null;
+let deskWatchTimer = null;
+let deskHotId = '';
+let deskHits = [];
+let deskIgnoring = true;
 let appDataDir = null;
 const pinWindows = new Set();
 let pinClickThrough = false;
@@ -432,8 +437,22 @@ function createPinWindow({ imagePath, width, height }) {
   } catch (_) {}
   const scale = (disp && disp.scaleFactor) || 1;
   const work = (disp && disp.workArea) || { x: 0, y: 0, width: 1920, height: 1080 };
-  const logicalW = Math.max(24, Math.round((width || 360) / scale));
-  const logicalH = Math.max(24, Math.round((height || 220) / scale));
+  /* 宽高以磁盘上的真实图片为准：渲染层传进来的尺寸可能是编辑器画布尺寸，
+     一旦和图片比例不一致，窗口就会比图高/宽，出现"上下黑边"。 */
+  let realW = 0;
+  let realH = 0;
+  try {
+    const img = nativeImage.createFromPath(imagePath);
+    if (img && !img.isEmpty()) {
+      const sz = img.getSize();
+      realW = sz.width;
+      realH = sz.height;
+    }
+  } catch (_) {}
+  const pxW = realW || width || 360;
+  const pxH = realH || height || 220;
+  const logicalW = Math.max(24, Math.round(pxW / scale));
+  const logicalH = Math.max(24, Math.round(pxH / scale));
   const capW = Math.max(160, Math.round(work.width * 0.8));
   const capH = Math.max(120, Math.round(work.height * 0.8));
   const fit = Math.min(1, capW / logicalW, capH / logicalH);
@@ -995,6 +1014,118 @@ function applyTitleTheme(theme) {
       height: 40,
     });
   } catch (_) {}
+}
+
+/* ------------------------- 桌面整理层（透明铺在桌面上） ------------------------- */
+/**
+ * 一个铺满工作区的透明窗，普通层级（不置顶）：桌面图标照旧能看见，
+ * 其他应用窗口照旧能盖住它 —— 这才是 Fences / DeskBox 那种"桌面之上的一层"。
+ * 整层默认鼠标穿透，主进程按渲染层上报的胶囊矩形把穿透关掉，鼠标进格子才能点。
+ */
+function openDeskLayer() {
+  if (deskLayerWin && !deskLayerWin.isDestroyed()) {
+    deskLayerWin.showInactive();
+    return { ok: true, existed: true };
+  }
+  const disp = screen.getPrimaryDisplay();
+  const b = disp.workArea;
+  deskLayerWin = new BrowserWindow({
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: b.height,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: true,
+    alwaysOnTop: false,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  deskLayerWin.loadFile(path.join(__dirname, '..', 'renderer', 'desktop.html'));
+  deskLayerWin.once('ready-to-show', () => {
+    if (!deskLayerWin || deskLayerWin.isDestroyed()) return;
+    deskLayerWin.showInactive();
+    try {
+      deskLayerWin.setIgnoreMouseEvents(true, { forward: true });
+    } catch (_) {}
+    deskIgnoring = true;
+  });
+  deskLayerWin.on('closed', () => {
+    deskLayerWin = null;
+    stopDeskWatch();
+  });
+  startDeskWatch();
+  return { ok: true };
+}
+
+function closeDeskLayer() {
+  if (deskLayerWin && !deskLayerWin.isDestroyed()) deskLayerWin.close();
+  return { ok: true };
+}
+
+function setDeskIgnore(next) {
+  if (!deskLayerWin || deskLayerWin.isDestroyed()) return;
+  if (next === deskIgnoring) return;
+  deskIgnoring = next;
+  try {
+    deskLayerWin.setIgnoreMouseEvents(next, { forward: true });
+  } catch (_) {}
+}
+
+function startDeskWatch() {
+  if (deskWatchTimer) return;
+  deskWatchTimer = setInterval(() => {
+    if (!deskLayerWin || deskLayerWin.isDestroyed()) return stopDeskWatch();
+    let p = null;
+    try {
+      p = screen.getCursorScreenPoint();
+    } catch (_) {
+      return;
+    }
+    const b = deskLayerWin.getBounds();
+    const lx = p.x - b.x;
+    const ly = p.y - b.y;
+    let hot = '';
+    for (const r of deskHits) {
+      // 胶囊展开/收起有动画，留 6px 容差，避免边缘抖动
+      if (lx >= r.x - 6 && lx <= r.x + r.w + 6 && ly >= r.y - 6 && ly <= r.y + r.h + 6) {
+        hot = r.id;
+        break;
+      }
+    }
+    setDeskIgnore(!hot);
+    if (hot === '__bar__') return;
+    if (hot && hot !== deskHotId) {
+      deskHotId = hot;
+      try {
+        deskLayerWin.webContents.send('desk:hot', { id: hot });
+      } catch (_) {}
+    } else if (!hot && deskHotId) {
+      deskHotId = '';
+      try {
+        deskLayerWin.webContents.send('desk:hot', { id: '' });
+      } catch (_) {}
+    }
+  }, 90);
+}
+
+function stopDeskWatch() {
+  if (deskWatchTimer) clearInterval(deskWatchTimer);
+  deskWatchTimer = null;
+  deskHotId = '';
+  deskHits = [];
 }
 
 /* ------------------------- 桌面浮窗（格子贴在桌面上） ------------------------- */
@@ -1713,6 +1844,10 @@ function registerIpc() {
     const r = boards.removeItem(payload.id, payload.path);
     return r.ok ? ok(r) : fail(r.error);
   });
+  ipcMain.handle('boards:autoGroup', () => {
+    const r = boards.autoGroupDesktop();
+    return r.ok ? ok(r) : fail(r.error);
+  });
   ipcMain.handle('boards:desktop', () => {
     const r = boards.desktopBoard();
     return r.ok ? ok(r) : fail(r.error);
@@ -1730,6 +1865,15 @@ function registerIpc() {
     const r = openBoardFloat(id);
     return r.ok ? ok({}) : fail(r.error);
   });
+  ipcMain.handle('desk:toggle', (_e, on) => {
+    if (on === false) return closeDeskLayer();
+    return openDeskLayer();
+  });
+  ipcMain.handle('desk:rects', (_e, rects) => {
+    deskHits = Array.isArray(rects) ? rects.filter((r) => r && r.id) : [];
+    return ok({});
+  });
+
   ipcMain.handle('boards:unfloat', () => {
     if (boardFloatWin && !boardFloatWin.isDestroyed()) boardFloatWin.close();
     return ok({});
@@ -1788,6 +1932,30 @@ async function runSmoke() {
     await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"desktop\"]').click()");
     await wait(1200);
     fs.writeFileSync(path.join(dir, 'desktop.png'), (await mainWindow.webContents.capturePage()).toPNG());
+
+    if (process.env.DESKFLOW_SMOKE_DESK) {
+      openDeskLayer();
+      await wait(1800);
+      if (deskLayerWin && !deskLayerWin.isDestroyed()) {
+        fs.writeFileSync(path.join(dir, 'desk-layer.png'), (await deskLayerWin.webContents.capturePage()).toPNG());
+        try {
+          deskLayerWin.webContents.send('desk:hot', { id: (boards.all()[0] || {}).id || '' });
+        } catch (_) {}
+        await wait(700);
+        fs.writeFileSync(path.join(dir, 'desk-layer-open.png'), (await deskLayerWin.webContents.capturePage()).toPNG());
+      }
+      const pinSrc = path.join(__dirname, '..', '..', 'assets', 'sample-screenshot.png');
+      if (fs.existsSync(pinSrc)) {
+        const pw = createPinWindow({ imagePath: pinSrc, width: 0, height: 0 });
+        await new Promise((r) => pw.webContents.once('did-finish-load', r));
+        await wait(900);
+        const bd = pw.getBounds();
+        fs.writeFileSync(path.join(dir, 'pin.png'), (await pw.webContents.capturePage()).toPNG());
+        fs.writeFileSync(path.join(dir, 'pin-meta.json'), JSON.stringify({ bounds: bd }));
+        pw.close();
+      }
+      closeDeskLayer();
+    }
 
     if (process.env.DESKFLOW_SMOKE_FLOAT) {
       const first = boards.all()[0];
@@ -1947,6 +2115,8 @@ if (!gotLock) {
         openOverlay,
         boards,
         openBoardFloat,
+        openDeskLayer,
+        closeDeskLayer,
         trayRef: () => tray,
         overlayRef: () => overlayWindow,
         trayMenuLabels: () => buildTrayMenu().items.map((i) => i.label || ''),

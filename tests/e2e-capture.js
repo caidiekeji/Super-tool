@@ -10,7 +10,7 @@ const OUT = process.env.DESKFLOW_E2E_OUT || '/tmp/deskflow-e2e';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 module.exports = async function run(ctx) {
-  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay, boards, openBoardFloat } = ctx;
+  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay, boards, openBoardFloat, openDeskLayer, closeDeskLayer } = ctx;
   fs.mkdirSync(OUT, { recursive: true });
   const results = {};
   const log = [];
@@ -410,6 +410,34 @@ module.exports = async function run(ctx) {
       };
     }
     return { dirSame: before === after, afterRemove, added: added.added, dirEntries: (entries.entries || []).length, pinEntries: (pinEntries.entries || []).length, boardCount };
+  });
+
+  /* 12. 桌面层：透明铺满 + 鼠标穿透 */
+  await step('deskLayer', async () => {
+    if (!openDeskLayer) return { skipped: true };
+    const r = openDeskLayer();
+    await wait(1200);
+    const win = BrowserWindow.getAllWindows().find((w) => /desktop\.html/.test(w.webContents.getURL()));
+    if (!win) throw new Error('DESK_LAYER_NOT_CREATED');
+    const b = win.getBounds();
+    const disp = require('electron').screen.getPrimaryDisplay();
+    const state = await win.webContents.executeJavaScript(`({
+      caps: document.querySelectorAll('.cap').length,
+      q: !!document.querySelector('#q'),
+      transparent: getComputedStyle(document.body).backgroundColor,
+    })`).catch(() => null);
+    closeDeskLayer();
+    await wait(300);
+    const closed = !BrowserWindow.getAllWindows().some((w) => /desktop\.html/.test(w.webContents.getURL()));
+    return {
+      ok: !!r.ok,
+      bounds: b, workArea: disp.workArea,
+      fullscreen: Math.abs(b.width - disp.workArea.width) <= 2 && Math.abs(b.height - disp.workArea.height) <= 2,
+      caps: state && state.caps,
+      hasSearch: state && state.q,
+      bg: state && state.transparent,
+      closed,
+    };
   });
 
   results.log = log;

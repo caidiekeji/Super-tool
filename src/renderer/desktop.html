@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>桌面整理层</title>
+<style>
+  :root {
+    --line: rgba(255, 255, 255, 0.12);
+    --text: #eef3fb;
+    --text-2: #a8b4c6;
+    --text-3: #78859a;
+    --pill: rgba(14, 18, 26, 0.72);
+    --pill-hover: rgba(20, 26, 36, 0.9);
+    --accent: #4c8dff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body {
+    font: 12px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--text); -webkit-user-select: none; user-select: none;
+  }
+  /* 整层默认不接收鼠标：主进程按胶囊矩形把穿透打开/关掉 */
+  #layer { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 14px; pointer-events: none; }
+  .bar {
+    pointer-events: auto;
+    display: flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 12px; width: fit-content; max-width: 420px;
+    background: var(--pill); border: 1px solid var(--line); border-radius: 999px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(16px) saturate(1.2);
+  }
+  .bar .logo { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+  .bar input {
+    flex: 1; min-width: 120px; height: 24px; border: 0; background: transparent;
+    color: var(--text); font: inherit; outline: none;
+  }
+  .bar input::placeholder { color: var(--text-3); }
+  .bar .count { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+
+  .caps { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+  .cap {
+    pointer-events: auto;
+    width: 208px; background: var(--pill); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3); backdrop-filter: blur(16px) saturate(1.2);
+    overflow: hidden; transition: width 180ms cubic-bezier(.2,.7,.2,1), background 180ms ease;
+  }
+  .cap:hover { background: var(--pill-hover); }
+  .cap.open { width: 348px; }
+  .cap-head {
+    display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 12px;
+    cursor: default;
+  }
+  .cap-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone, var(--accent)); flex-shrink: 0; }
+  .cap-name { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cap-num { margin-left: auto; font-size: 11px; color: var(--text-3); }
+  .cap-body {
+    display: none; padding: 4px 8px 10px;
+    max-height: 320px; overflow-y: auto;
+    grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 2px;
+  }
+  .cap.open .cap-body { display: grid; }
+  .cell {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 8px 2px 6px; border-radius: 9px; border: 1px solid transparent; cursor: default;
+  }
+  .cell:hover { background: rgba(255, 255, 255, 0.08); border-color: var(--line); }
+  .cell img { width: 30px; height: 30px; object-fit: contain; }
+  .cell span { font-size: 10.5px; text-align: center; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  .cell.missing span { color: #ef6b6b; text-decoration: line-through; }
+  .empty-cap { color: var(--text-3); font-size: 11px; padding: 10px 4px; grid-column: 1 / -1; text-align: center; }
+  .hit { outline: 1px solid rgba(76, 141, 255, 0.35); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 8px; }
+  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+</style>
+</head>
+<body>
+  <div id="layer">
+    <div class="bar" id="bar">
+      <i class="logo"></i>
+      <input id="q" placeholder="在桌面格子里搜索…（回车打开第一个）" autocomplete="off" />
+      <span class="count" id="count"></span>
+    </div>
+    <div class="caps" id="caps"></div>
+  </div>
+<script>
+  const capsEl = document.getElementById('caps');
+  const qEl = document.getElementById('q');
+  const countEl = document.getElementById('count');
+  let boards = [];
+  let openId = '';
+  let entriesByBoard = {};
+
+  const TONES = { blue: '#4c8dff', violet: '#8b7bf0', cyan: '#2bb6c8', green: '#2fa36b', pink: '#e469a0', amber: '#e0a13b' };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  async function load() {
+    const res = await window.api.boardsList();
+    boards = (res && res.boards) || [];
+    await Promise.all(boards.map(async (b) => {
+      const r = await window.api.boardsEntries(b.id);
+      entriesByBoard[b.id] = (r && (r.entries || [])) || [];
+    }));
+    render();
+  }
+
+  function render() {
+    const q = qEl.value.trim().toLowerCase();
+    capsEl.innerHTML = boards.map((b) => {
+      let entries = entriesByBoard[b.id] || [];
+      if (q) entries = entries.filter((e) => e.name.toLowerCase().includes(q));
+      const cells = entries.slice(0, 48).map((e) => `
+        <div class="cell${e.missing ? ' missing' : ''}" data-path="${esc(e.path)}" title="${esc(e.path)}">
+          ${e.icon ? `<img src="${e.icon}" alt="" />` : '<i class="cell-ph"></i>'}
+          <span>${esc(e.name)}</span>
+        </div>`).join('');
+      return `<section class="cap${b.id === openId ? ' open' : ''}" data-id="${b.id}" data-tone="${TONES[b.color] || TONES.blue}">
+        <header class="cap-head">
+          <i class="cap-dot" style="background:${TONES[b.color] || TONES.blue}"></i>
+          <span class="cap-name">${esc(b.name)}</span>
+          <span class="cap-num">${entries.length}</span>
+        </header>
+        <div class="cap-body">${cells || `<div class="empty-cap">${q ? '没有匹配' : (b.kind === 'dir' ? '这个目录是空的' : '把文件拖进来')}</div>`}</div>
+      </section>`;
+    }).join('') || '<div class="empty-cap">还没有格子，在主界面点「整理桌面」</div>';
+    const total = Object.values(entriesByBoard).reduce((n, l) => n + l.length, 0);
+    countEl.textContent = total + ' 项';
+  }
+
+  function reportRects() {
+    const rects = Array.from(document.querySelectorAll('.cap')).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { id: el.dataset.id, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+    });
+    const bar = document.getElementById('bar').getBoundingClientRect();
+    rects.push({ id: '__bar__', x: Math.round(bar.left), y: Math.round(bar.top), w: Math.round(bar.width), h: Math.round(bar.height) });
+    window.api.deskRects(rects);
+  }
+
+  /* 主进程判定光标进了哪一格 */
+  window.api.on('desk:hot', (payload) => {
+    const id = payload && payload.id;
+    if (id === openId) return;
+    openId = id || '';
+    document.querySelectorAll('.cap').forEach((el) => el.classList.toggle('open', el.dataset.id === openId));
+    setTimeout(reportRects, 220);
+  });
+
+  capsEl.addEventListener('dblclick', (e) => {
+    const cell = e.target.closest('.cell');
+    if (cell && cell.dataset.path) window.api.boardsOpen(cell.dataset.path);
+  });
+  capsEl.addEventListener('contextmenu', (e) => {
+    const cell = e.target.closest('.cell');
+    if (!cell) return;
+    e.preventDefault();
+    window.api.boardsReveal(cell.dataset.path);
+  });
+
+  let searchTimer = null;
+  qEl.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { render(); setTimeout(reportRects, 60); }, 120);
+  });
+  qEl.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    const q = qEl.value.trim().toLowerCase();
+    if (!q) return;
+    for (const b of boards) {
+      const hit = (entriesByBoard[b.id] || []).find((x) => x.name.toLowerCase().includes(q) && !x.missing);
+      if (hit) { window.api.boardsOpen(hit.path); return; }
+    }
+  });
+  window.addEventListener('resize', () => setTimeout(reportRects, 120));
+
+  (async function init() {
+    load().then(() => setTimeout(reportRects, 120));
+    setInterval(load, 8000);
+  })();
+</script>
+</body>
+</html>

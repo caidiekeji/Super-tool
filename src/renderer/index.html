@@ -38,13 +38,9 @@
       <div class="shell">
         <nav class="rail" aria-label="主功能">
           <div class="rail-group">
-            <button class="nav-item" data-view="desktop" title="桌面格子">
+            <button class="nav-item active" data-view="desktop" title="桌面整理">
               <svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="12" rx="2" /><path d="M9 20.5h6M12 16.5v4" /></svg>
               <span>桌面</span>
-            </button>
-            <button class="nav-item active" data-view="organize" title="文件整理">
-              <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2" /></svg>
-              <span>整理</span>
             </button>
             <button class="nav-item" data-view="categories" title="虚拟分类">
               <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="3" width="7" height="7" rx="2" /><rect x="3" y="14" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /></svg>
@@ -83,18 +79,22 @@
 
         <main class="main">
           <!-- 桌面格子 -->
-          <section class="view" id="view-desktop">
+          <section class="view active" id="view-desktop">
             <header class="view-head">
               <div class="vh-text">
-                <h1>桌面格子</h1>
-                <p class="sub">格子只是「看得见的入口」：文件仍然待在原来的位置，不移动、不复制、不改名。卸掉 DeskFlow 也不影响任何文件。</p>
+                <h1>桌面整理</h1>
+                <p class="sub">整理桌面 = 把桌面上的文件收进格子，按类型分好、鼠标一过就展开。文件仍然待在原来的位置，不移动、不复制、不改名。</p>
               </div>
               <div class="head-actions">
-                <button class="btn ghost" id="btnBoardDesktop">把桌面收进格子</button>
-                <button class="btn ghost" id="btnBoardPin">新建收藏格子</button>
-                <button class="btn primary" id="btnBoardNew">
-                  <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
-                  新建目录格子
+                <button class="btn ghost" id="btnOrganizeRules" title="会真的移动文件，另一套用法">按规则归档</button>
+                <button class="btn ghost" id="btnBoardPin">新建格子</button>
+                <button class="btn ghost" id="btnDeskLayer">
+                  <svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="12" rx="2" /><path d="M9 20.5h6M12 16.5v4" /></svg>
+                  铺到桌面
+                </button>
+                <button class="btn primary" id="btnAutoGroup">
+                  <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10" /></svg>
+                  整理桌面
                 </button>
               </div>
             </header>
@@ -108,13 +108,13 @@
             <div class="empty board-empty" id="boardEmpty">
               <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6" /></svg>
               <p>还没有格子</p>
-              <span>点「把桌面收进格子」立刻得到一个桌面映射格子，或者挑一个常用目录建格子。</span>
+              <span>点「整理桌面」按类型把桌面的文件收进格子；文件不会移动，只是多了一层入口。</span>
             </div>
             <div class="board-menu" id="boardMenu"></div>
           </section>
 
           <!-- 整理 -->
-          <section class="view active" id="view-organize">
+          <section class="view" id="view-organize">
             <header class="view-head">
               <div class="vh-text">
                 <h1>文件整理</h1>

@@ -256,6 +256,26 @@ async function newBoard(kind) {
   toast('目录格子已创建，只是映射，文件没动', 'ok');
 }
 
+
+async function autoGroupDesktop() {
+  busy(true, '正在扫描桌面…');
+  const r = await API.boardsAutoGroup();
+  busy(false);
+  if (!r || !r.ok) return toast((r && r.error) || '整理失败', 'bad');
+  await loadBoards();
+  toast(`已分到 ${r.boards} 个格子，收了 ${r.linked} 个入口；文件一个都没动`, 'ok');
+}
+
+let deskLayerOn = false;
+async function toggleDeskLayer() {
+  const r = await API.deskToggle(!deskLayerOn);
+  if (!r || r.ok === false) return toast((r && r.error) || '桌面层打不开', 'bad');
+  deskLayerOn = !deskLayerOn;
+  const btn = $('#btnDeskLayer');
+  if (btn) btn.classList.toggle('primary', deskLayerOn);
+  toast(deskLayerOn ? '桌面层已铺上：鼠标移到格子上会展开，可按名字搜索' : '桌面层已收起', 'ok');
+}
+
 async function useDesktopBoard() {
   const r = await API.boardsDesktop();
   if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'bad');
@@ -697,9 +717,10 @@ $('#btnPickRoot').addEventListener('click', async () => {
   toast('目标目录已切换', 'ok');
 });
 $('#btnOpenRoot').addEventListener('click', () => API.open(state.config.rootDir));
-$('#btnBoardNew').addEventListener('click', () => newBoard('dir'));
 $('#btnBoardPin').addEventListener('click', () => newBoard('pin'));
-$('#btnBoardDesktop').addEventListener('click', useDesktopBoard);
+$('#btnAutoGroup').addEventListener('click', autoGroupDesktop);
+$('#btnDeskLayer').addEventListener('click', toggleDeskLayer);
+if ($('#btnOrganizeRules')) $('#btnOrganizeRules').addEventListener('click', () => switchView('organize'));
 bindBoardEvents();
 $('#btnSeedDemo').addEventListener('click', async () => {
   const res = await API.seedDemo();
@@ -1268,7 +1289,7 @@ $('#historyList').addEventListener('click', async (e) => {
 
 /* ------------------------------ 设置 ------------------------------ */
 let APPVER = '';
-function appVer() { return 'v' + (APPVER || '1.6.0'); }
+function appVer() { return 'v' + (APPVER || '1.7.0'); }
 
 async function loadSettings() {
   const info = await API.info();
@@ -2128,6 +2149,7 @@ async function init() {
   renderRules();
   renderPreview();
   await loadBatches();
+  if (document.querySelector('#view-desktop.active')) await loadBoards();
 
   API.on('organizer:progress', (p) => {
     if (p && p.total) setBusyText(`处理中 ${p.current} / ${p.total}…`);

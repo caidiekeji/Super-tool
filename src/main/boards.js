@@ -188,6 +188,59 @@ class Boards {
     return { ok: true, board: b };
   }
 
+  /** 整理桌面 = 按类型建收藏格子，把桌面文件"引用"进去；文件一个都不动 */
+  autoGroupDesktop() {
+    const groups = [
+      { key: 'doc', name: '桌面 · 文档', exts: ['.doc', '.docx', '.pdf', '.txt', '.md', '.xls', '.xlsx', '.ppt', '.pptx', '.csv'], color: 'blue' },
+      { key: 'img', name: '桌面 · 图片', exts: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.psd'], color: 'violet' },
+      { key: 'zip', name: '桌面 · 压缩包', exts: ['.zip', '.7z', '.rar', '.tar', '.gz'], color: 'amber' },
+      { key: 'setup', name: '桌面 · 安装包', exts: ['.exe', '.msi', '.appx', '.msix'], color: 'pink' },
+      { key: 'media', name: '桌面 · 音视频', exts: ['.mp4', '.mov', '.mkv', '.avi', '.mp3', '.wav', '.flac'], color: 'cyan' },
+    ];
+    let desktop = '';
+    try {
+      desktop = app.getPath('desktop');
+    } catch (_) {}
+    if (!desktop) return { ok: false, error: '取不到桌面目录' };
+    const r = this.readDir(desktop);
+    if (!r.ok) return { ok: false, error: r.error };
+    const files = r.entries.filter((e) => !e.isDir && !e.missing);
+    if (!files.length) return { ok: false, error: '桌面上没有可整理的文件' };
+
+    const list = this.all();
+    let made = 0;
+    let linked = 0;
+    groups.forEach((g, gi) => {
+      const hit = files.filter((f) => g.exts.includes(path.extname(f.name).toLowerCase()));
+      if (!hit.length) return;
+      let board = list.find((b) => b.kind === 'pin' && b.name === g.name);
+      if (!board) {
+        board = {
+          id: 'B' + crypto.randomBytes(4).toString('hex').toUpperCase(),
+          name: g.name,
+          kind: 'pin',
+          path: '',
+          items: [],
+          color: g.color,
+          collapsed: false,
+          order: list.length + gi,
+          createdAt: Date.now(),
+        };
+        list.push(board);
+        made += 1;
+      }
+      board.items = board.items || [];
+      hit.forEach((f) => {
+        if (!board.items.includes(f.path)) {
+          board.items.push(f.path);
+          linked += 1;
+        }
+      });
+    });
+    this.save(list);
+    return { ok: true, boards: made, linked, total: files.length };
+  }
+
   /** 桌面目录的映射格子：一键把桌面「收进」一个格子，但文件一个都不动 */
   desktopBoard() {
     let desktop = '';
