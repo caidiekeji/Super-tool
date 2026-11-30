@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data:; media-src 'self' file: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+    <title>DeskFlow · 桌面效率工作台</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="titlebar">
+      <div class="tb-brand">
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2.5" y="4.5" width="12" height="9" rx="2.2" class="lg-a" />
+          <rect x="9.5" y="10.5" width="12" height="9" rx="2.2" class="lg-b" />
+        </svg>
+        <span class="tb-name">DeskFlow</span>
+        <span class="tb-sub">桌面效率工作台</span>
+      </div>
+      <div class="tb-right no-drag">
+        <span class="privacy-pill"><i class="dot"></i>本地运行 · 不上传</span>
+        <button class="icon-btn" id="btnTheme" title="切换明暗主题">
+          <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" /></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <nav class="nav">
+          <button class="nav-item active" data-view="organize">
+            <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2" /></svg>
+            <span>整理</span>
+          </button>
+          <button class="nav-item" data-view="categories">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="3" width="7" height="7" rx="2" /><rect x="3" y="14" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /></svg>
+            <span>分类</span>
+          </button>
+          <button class="nav-item" data-view="search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
+            <span>搜索</span>
+          </button>
+          <button class="nav-item" data-view="shots">
+            <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /><circle cx="12" cy="12" r="3" /></svg>
+            <span>截图</span>
+          </button>
+          <button class="nav-item" data-view="record">
+            <svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2.5" /><path d="M16 10.5l4.2-2.4v7.8L16 13.5" /><circle cx="9" cy="12" r="2.2" /></svg>
+            <span>录屏</span>
+          </button>
+          <button class="nav-item" data-view="history">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>
+            <span>历史</span>
+          </button>
+          <button class="nav-item" data-view="settings">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6" /></svg>
+            <span>设置</span>
+          </button>
+        </nav>
+        <div class="sidebar-foot">
+          <div class="mini-stat" id="miniStats">
+            <div><b>—</b><span>已索引</span></div>
+            <div><b>—</b><span>截图</span></div>
+          </div>
+          <p class="foot-note">OCR 与索引全部在本机完成，<br />不产生任何文件内容上传。</p>
+        </div>
+      </aside>
+
+      <main class="main">
+        <!-- 整理 -->
+        <section class="view active" id="view-organize">
+          <header class="view-head">
+            <div>
+              <h1>文件整理</h1>
+              <p class="sub">先看它打算怎么整理，逐条否决，再执行；后悔可一键回撤。</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn ghost" id="btnSeedDemo">生成示例目录</button>
+              <button class="btn primary" id="btnScan">
+                <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /></svg>
+                扫描目录
+              </button>
+            </div>
+          </header>
+
+          <div class="card dirbar">
+            <div class="dirbar-main">
+              <span class="label">目标目录</span>
+              <span class="path mono" id="rootPath">正在读取…</span>
+            </div>
+            <div class="dirbar-actions">
+              <label class="check"><input type="checkbox" id="depthToggle" /> 含子目录</label>
+              <button class="btn small ghost" id="btnPickRoot">更换</button>
+              <button class="btn small ghost" id="btnOpenRoot">打开</button>
+            </div>
+          </div>
+
+          <div class="meta-row" id="scanMeta"></div>
+
+          <div class="workbench">
+            <section class="panel rules-panel">
+              <header class="panel-head">
+                <div>
+                  <h2>归位规则</h2>
+                  <p class="hint">命中多条时，条件更多者优先；同数量按列表顺序。</p>
+                </div>
+                <div class="panel-actions">
+                  <button class="btn tiny ghost" id="btnResetRules">恢复默认</button>
+                </div>
+              </header>
+              <div class="rule-list" id="ruleList"></div>
+              <button class="btn tiny dashed" id="btnAddRule">+ 新增规则</button>
+            </section>
+
+            <section class="panel preview-panel">
+              <header class="panel-head">
+                <div>
+                  <h2>执行前预览</h2>
+                  <p class="hint" id="previewHint">扫描后按规则生成源路径 → 目标路径清单，预览不改动文件。</p>
+                </div>
+                <div class="seg" id="previewFilter">
+                  <button class="seg-item active" data-filter="all">全部</button>
+                  <button class="seg-item" data-filter="matched">已命中</button>
+                  <button class="seg-item" data-filter="conflict">有冲突</button>
+                  <button class="seg-item" data-filter="unmatched">未命中</button>
+                </div>
+              </header>
+              <div class="table-wrap" id="previewWrap">
+                <div class="empty" id="previewEmpty">
+                  <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>
+                  <p>还没有预览结果</p>
+                  <span>点击右上角「扫描目录」，先生成一份不动手的整理方案。</span>
+                </div>
+                <table class="table hidden" id="previewTable">
+                  <thead>
+                    <tr>
+                      <th class="col-check"><input type="checkbox" id="checkAll" /></th>
+                      <th>文件</th>
+                      <th class="col-size">大小</th>
+                      <th class="col-time">修改时间</th>
+                      <th>目标</th>
+                      <th>命中规则</th>
+                    </tr>
+                  </thead>
+                  <tbody id="previewBody"></tbody>
+                </table>
+              </div>
+              <footer class="preview-foot">
+                <div class="foot-stats" id="planStats">—</div>
+                <div class="foot-actions">
+                  <button class="btn ghost" id="btnClearPlan">清空</button>
+                  <button class="btn ghost" id="btnVirtualMode" title="只建立虚拟分类，不移动任何文件">仅建立虚拟分类</button>
+                  <button class="btn primary" id="btnExecute" disabled>执行整理</button>
+                </div>
+              </footer>
+            </section>
+          </div>
+
+          <section class="card batches">
+            <header class="panel-head">
+              <div>
+                <h2>执行记录与回撤</h2>
+                <p class="hint">回撤按操作逆序执行，回撤前比对内容哈希；你改过的文件会被跳过并报告。</p>
+              </div>
+              <button class="btn tiny ghost" id="btnRefreshBatches">刷新</button>
+            </header>
+            <div class="batch-list" id="batchList"></div>
+          </section>
+        </section>
+
+        <!-- 分类 -->
+        <section class="view" id="view-categories">
+          <header class="view-head">
+            <div>
+              <h1>虚拟分类</h1>
+              <p class="sub">不动文件，只记录归属；需要时再固化成真实文件夹。</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn ghost" id="btnNewCategory">+ 新建分类</button>
+            </div>
+          </header>
+          <div class="split">
+            <aside class="panel cat-list-panel">
+              <header class="panel-head"><h2>分类</h2></header>
+              <div class="cat-list" id="catList"></div>
+            </aside>
+            <section class="panel cat-detail">
+              <header class="panel-head">
+                <div>
+                  <h2 id="catTitle">未选择分类</h2>
+                  <p class="hint" id="catHint">选择左侧分类查看成员</p>
+                </div>
+                <div class="panel-actions">
+                  <button class="btn small ghost" id="btnSolidify" disabled>固化到磁盘</button>
+                </div>
+              </header>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr><th>文件</th><th class="col-size">大小</th><th class="col-time">修改时间</th><th class="col-act">操作</th></tr>
+                  </thead>
+                  <tbody id="catMembers"></tbody>
+                </table>
+                <div class="empty small hidden" id="catEmpty"><p>该分类下还没有文件</p></div>
+              </div>
+              <footer class="preview-foot">
+                <div class="foot-stats" id="catStats">—</div>
+                <div class="foot-actions">
+                  <span class="hint">固化会在目标目录按分类名建文件夹并移动文件，可整体回撤。</span>
+                </div>
+              </footer>
+            </section>
+          </div>
+        </section>
+
+        <!-- 搜索 -->
+        <section class="view" id="view-search">
+          <header class="view-head">
+            <div>
+              <h1>内容搜索</h1>
+              <p class="sub">文件名、虚拟分类、以及截图里识别出的文字，一次全搜到。</p>
+            </div>
+          </header>
+          <div class="searchbar">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
+            <input id="searchInput" type="text" placeholder="试试：发票、会议、12306、截图里的任何一句话…" autocomplete="off" />
+            <span class="search-took" id="searchTook"></span>
+          </div>
+          <div class="result-list" id="searchResults">
+            <div class="empty"><p>输入关键词开始搜索</p><span>支持中文双字与英文单词组合，OCR 文本与文件名同权重检索。</span></div>
+          </div>
+        </section>
+
+        <!-- 截图 -->
+        <section class="view" id="view-shots">
+          <header class="view-head">
+            <div>
+              <h1>截图</h1>
+              <p class="sub">截完就标注、打码、识别文字，直接钉在屏幕上或存进索引。</p>
+            </div>
+          </header>
+          <div class="capture-grid">
+            <button class="capture-card" id="capRegion">
+              <span class="cap-icon"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /></svg></span>
+              <b>区域截图</b><span>拖拽框选 · 多显示器</span><kbd>Ctrl+Shift+A</kbd>
+            </button>
+            <button class="capture-card" id="capFull">
+              <span class="cap-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 20h8" /></svg></span>
+              <b>整屏截图</b><span>当前光标所在屏幕</span>
+            </button>
+            <button class="capture-card" id="capWindow">
+              <span class="cap-icon"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 9h18" /></svg></span>
+              <b>窗口截图</b><span>选择任意窗口</span>
+            </button>
+          </div>
+          <div class="section-head">
+            <h2>最近截图</h2>
+            <span class="hint">保存后自动 OCR 并入索引，可在「搜索」里按文字找到</span>
+          </div>
+          <div class="shot-grid" id="shotGrid"></div>
+        </section>
+
+        <!-- 历史 -->
+        <section class="view" id="view-record">
+          <header class="view-head">
+            <div>
+              <h1>录屏</h1>
+              <p class="sub">整屏或框选区域录制，实时计时；开始后窗口自动隐藏，托盘或 <kbd>Ctrl+Alt+R</kbd> 停止。</p>
+            </div>
+          </header>
+          <div class="capture-grid">
+            <button class="capture-card" id="recFull">
+              <span class="cap-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 20h8" /></svg></span>
+              <b>整屏录制</b><span>当前光标所在屏幕 · 含麦克风开关</span>
+            </button>
+            <button class="capture-card" id="recRegion">
+              <span class="cap-icon"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /></svg></span>
+              <b>区域录制</b><span>先框选范围，只录这一块</span>
+            </button>
+            <div class="capture-card rec-options">
+              <div class="rec-row"><span>帧率</span>
+                <div class="seg" id="recFpsSeg">
+                  <button class="seg-item" data-fps="24">24</button>
+                  <button class="seg-item active" data-fps="30">30</button>
+                  <button class="seg-item" data-fps="60">60</button>
+                </div>
+              </div>
+              <label class="check"><input type="checkbox" id="recMic" /> 录制麦克风</label>
+              <label class="check"><input type="checkbox" id="recSysAudio" /> 录制系统声音（Windows）</label>
+              <label class="check"><input type="checkbox" id="recFollow" /> 跟随鼠标取景（录制框跟着光标走）</label>
+              <label class="check"><input type="checkbox" id="recCursorHi" checked /> 画面里标出鼠标位置（白圈）</label>
+            </div>
+          </div>
+          <div class="rec-banner hide" id="recBanner">
+            <span class="rec-dot"></span><b id="recClock">00:00</b>
+            <span class="hint">正在录制，窗口已隐藏；点击托盘图标或按 Ctrl+Alt+R 停止</span>
+          </div>
+          <div class="section-head">
+            <h2>最近录制</h2>
+            <span class="hint" id="recDirHint">保存在「视频 / DeskFlow」</span>
+          </div>
+          <div class="rec-list" id="recList"></div>
+        </section>
+
+        <section class="view" id="view-history">
+          <header class="view-head">
+            <div>
+              <h1>截图历史</h1>
+              <p class="sub">图层保留可重编辑；导出图为扁平化结果，不可逆。</p>
+            </div>
+            <div class="head-actions">
+              <select class="input small" id="historyFilter">
+                <option value="">全部来源</option>
+                <option value="region">区域截图</option>
+                <option value="fullscreen">整屏截图</option>
+                <option value="window">窗口截图</option>
+              </select>
+            </div>
+          </header>
+          <div class="timeline" id="historyList"></div>
+        </section>
+
+        <!-- 设置 -->
+        <section class="view" id="view-settings">
+          <header class="view-head">
+            <div>
+              <h1>设置</h1>
+              <p class="sub">截图、录屏、索引全部在本机完成；下面可以跑一次自检，确认捕获与 OCR 链路是否正常。</p>
+            </div>
+          </header>
+          <div class="settings-grid">
+            <div class="card setting">
+              <h3>数据与隐私</h3>
+              <p class="hint">索引、批次日志、截图全部保存在本机应用数据目录，无网络上传。</p>
+              <div class="kv"><span>数据目录</span><code class="mono" id="dataDir">—</code></div>
+              <div class="kv"><span>批次日志</span><code class="mono" id="journalDir">—</code></div>
+              <div class="row">
+                <button class="btn small ghost" id="btnOpenData">打开数据目录</button>
+              </div>
+            </div>
+            <div class="card setting">
+              <h3>外观</h3>
+              <p class="hint">默认深色，适合长时间整理与截图核对。</p>
+              <div class="seg" id="themeSeg">
+                <button class="seg-item active" data-theme="dark">深色</button>
+                <button class="seg-item" data-theme="light">浅色</button>
+              </div>
+            </div>
+            <div class="card setting">
+              <h3>快捷键</h3>
+              <p class="hint">区域截图全局热键；钉图穿透切换为 Ctrl+Alt+P。</p>
+              <div class="kv"><span>区域截图</span><kbd id="hotkeyText">Ctrl+Shift+A</kbd></div>
+              <div class="kv"><span>钉图穿透</span><kbd>Ctrl+Alt+P</kbd></div>
+            </div>
+            <div class="card setting">
+              <h3>索引概览</h3>
+              <div class="stat-grid" id="settingsStats"></div>
+              <div class="row">
+                <button class="btn small ghost" id="btnOpenShots">打开截图目录</button>
+                <button class="btn small ghost" id="btnFindDupes">检测重复文件</button>
+              </div>
+            </div>
+            <div class="card setting">
+              <h3>操作习惯</h3>
+              <p class="hint">截图完成后默认「复制并保存」，不再强制跳进编辑器；关闭主窗口默认收进托盘。</p>
+              <div class="kv"><span>截图完成后</span>
+                <div class="seg" id="shotAfterSeg">
+                  <button class="seg-item active" data-after="done">复制并保存</button>
+                  <button class="seg-item" data-after="editor">打开编辑器</button>
+                </div>
+              </div>
+              <div class="kv"><span>关闭主窗口</span>
+                <div class="seg" id="closeSeg">
+                  <button class="seg-item active" data-close="tray">收进托盘</button>
+                  <button class="seg-item" data-close="quit">直接退出</button>
+                </div>
+              </div>
+            </div>
+            <div class="card setting">
+              <h3>快捷键</h3>
+              <p class="hint">点一下键位，然后直接按下想要的组合（需含 Ctrl / Alt / Shift 之一）。被其它软件占用时会提示并自动回滚。</p>
+              <div class="kv"><span>区域截图</span><kbd class="hk" data-hk="capture" tabindex="0">Ctrl+Shift+A</kbd></div>
+              <div class="kv"><span>钉图穿透</span><kbd class="hk" data-hk="pin" tabindex="0">Ctrl+Alt+P</kbd></div>
+              <div class="kv"><span>停止录制</span><kbd class="hk" data-hk="stopRec" tabindex="0">Ctrl+Alt+R</kbd></div>
+              <div class="row"><button class="btn small" id="btnHkReset">恢复默认</button></div>
+            </div>
+            <div class="card setting">
+              <h3>运行自检</h3>
+              <p class="hint">如果截图/录屏没有反应，先跑一次自检：它会检查屏幕源、窗口源、热键注册、OCR 引擎和目录写入权限。</p>
+              <div class="row">
+                <button class="btn small primary" id="btnDiag">运行自检</button>
+              </div>
+              <div class="diag-body" id="diagBody"><p class="hint">尚未运行。</p></div>
+            </div>
+          </div>
+          <div class="card dupes" id="dupesCard">
+            <header class="panel-head">
+              <div><h2>重复文件候选</h2><p class="hint">按大小预过滤 + BLAKE3 内容比对，仅报告，不会删除任何文件。</p></div>
+            </header>
+            <div id="dupesBody" class="dupes-body"><p class="hint">尚未检测。</p></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="toasts" id="toasts"></div>
+    <div class="modal-root hidden" id="modalRoot"></div>
+    <div class="overlay-busy hidden" id="busy"><div class="spinner"></div><span id="busyText">处理中…</span></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

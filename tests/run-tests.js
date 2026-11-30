@@ -1,0 +1,282 @@
+'use strict';
+/**
+ * 模块 A / 搜索 的自动化验收测试（不依赖 Electron，直接跑 Node）
+ * 覆盖：规则冲突裁决、dry-run 只读、执行/回撤、已变更文件跳过、目标已存在、
+ *      虚拟分类与固化回撤、重复检测、OCR 文本检索、1 万文件量级性能。
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert');
+
+const { Store } = require('../src/main/store');
+const rules = require('../src/main/rules');
+const organizer = require('../src/main/organizer');
+const { search, normalizeText } = require('../src/main/search');
+const { hashFileSync } = require('../src/main/hash');
+
+const results = [];
+let failed = 0;
+
+async function test(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0 });
+    console.log(`  \x1b[32m✓\x1b[0m ${name} \x1b[90m${Date.now() - t0}ms\x1b[0m`);
+  } catch (e) {
+    failed += 1;
+    results.push({ name, ok: false, ms: Date.now() - t0, error: e.message });
+    console.log(`  \x1b[31m✗\x1b[0m ${name}\n      \x1b[31m${e.message}\x1b[0m`);
+  }
+}
+
+function tmpDir(tag) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `deskflow-${tag}-`));
+}
+
+function treeFingerprint(dir) {
+  const out = [];
+  const walk = (d) => {
+    fs.readdirSync(d, { withFileTypes: true }).forEach((e) => {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else {
+        const st = fs.statSync(p);
+        out.push(`${p}|${st.size}|${Math.round(st.mtimeMs)}`);
+      }
+    });
+  };
+  walk(dir);
+  return out.sort().join('\n');
+}
+
+function write(p, content) {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content);
+}
+
+(async () => {
+  console.log('\n\x1b[1mDeskFlow 验收测试\x1b[0m\n');
+
+  /* ---------------- 规则引擎 ---------------- */
+  await test('A-2 规则：扩展名 / 正则 / All-Any 匹配', () => {
+    const f = { name: 'Invoice_2026.pdf', ext: 'pdf', size: 1024, mtime: Date.now() };
+    assert(rules.ruleMatches({ enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['pdf'] }] }, f));
+    assert(rules.ruleMatches({ enabled: true, matchMode: 'all', conditions: [{ type: 'nameRegex', pattern: '^Invoice_.*\\.pdf$' }] }, f));
+    assert(!rules.ruleMatches({ enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['pdf'] }, { type: 'nameRegex', pattern: '^Report' }] }, f));
+    assert(rules.ruleMatches({ enabled: true, matchMode: 'any', conditions: [{ type: 'ext', values: ['pdf'] }, { type: 'nameRegex', pattern: '^Report' }] }, f));
+  });
+
+  await test('A-2 规则：非法正则返回 Result，不抛异常', () => {
+    const bad = { name: 'bad', target: 'x', enabled: true, matchMode: 'all', conditions: [{ type: 'nameRegex', pattern: '([a-z' }] };
+    const v = rules.validateRule(bad);
+    assert.strictEqual(v.ok, false);
+    assert(v.errors.some((e) => e.message.includes('非法正则')));
+    assert.strictEqual(rules.ruleMatches(bad, { name: 'a', ext: 'txt', size: 1, mtime: 1 }), false);
+  });
+
+  await test('A-2 冲突裁决：条件数量更多者优先，同数量按列表顺序', () => {
+    const f = { name: 'a.png', ext: 'png', size: 10, mtime: Date.now() };
+    const single = { id: 'A', name: '图片', target: '图片', enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['png'] }] };
+    const triple = {
+      id: 'B', name: '小图', target: '小图', enabled: true, matchMode: 'all',
+      conditions: [{ type: 'ext', values: ['png'] }, { type: 'size', min: 1, max: 100 }, { type: 'nameRegex', pattern: '^a' }],
+    };
+    const pick = rules.pickRule(f, [single, triple]);
+    assert.strictEqual(pick.rule.id, 'B');
+    assert.deepStrictEqual(pick.conflicts, ['图片']);
+
+    const same1 = { id: 'X', name: 'X', target: 'X', enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['png'] }] };
+    const same2 = { id: 'Y', name: 'Y', target: 'Y', enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['png'] }] };
+    assert.strictEqual(rules.pickRule(f, [same1, same2]).rule.id, 'X');
+  });
+
+  /* ---------------- 扫描 / dry-run ---------------- */
+  const root = tmpDir('root');
+  const appData = tmpDir('data');
+  write(path.join(root, 'a.png'), Buffer.alloc(1200, 1));
+  write(path.join(root, 'b.pdf'), Buffer.alloc(2400, 2));
+  write(path.join(root, 'c.mp4'), Buffer.alloc(30000, 3));
+  write(path.join(root, 'Invoice_2026.pdf'), Buffer.alloc(800, 4));
+  write(path.join(root, 'note.md'), 'hello');
+  write(path.join(root, 'sub', 'deep.png'), Buffer.alloc(600, 5));
+
+  await test('A-1 扫描：depth=0 只读顶层，depth=1 递归；只触碰元数据', async () => {
+    const flat = await organizer.scanDirectory(root, { depth: 0 });
+    assert.strictEqual(flat.files.length, 5);
+    const deep = await organizer.scanDirectory(root, { depth: 1 });
+    assert.strictEqual(deep.files.length, 6);
+    assert(deep.durationMs < 5000);
+  });
+
+  await test('A-1 dry-run：预览前后目录指纹完全一致（不触碰文件系统）', async () => {
+    const before = treeFingerprint(root);
+    const scan = await organizer.scanDirectory(root, { depth: 1 });
+    const plan = organizer.buildPlan({ rootDir: root, files: scan.files, rules: rules.defaultRules(), mode: 'move' });
+    assert(plan.items.length === 6);
+    const after = treeFingerprint(root);
+    assert.strictEqual(before, after, '预览阶段目录发生了变更');
+    assert(!fs.existsSync(path.join(root, '图片')), '预览阶段不应创建目标文件夹');
+  });
+
+  /* ---------------- 执行 / 回撤 ---------------- */
+  const store = new Store(path.join(appData, 'db.json'));
+
+  await test('A-3 执行：生成目标路径、写入 operations 与 JSON 批次日志', async () => {
+    const scan = await organizer.scanDirectory(root, { depth: 0 });
+    const plan = organizer.buildPlan({ rootDir: root, files: scan.files, rules: rules.defaultRules(), mode: 'move' });
+    const batch = store.createBatch({ mode: 'move', ruleSnapshot: { rules: rules.defaultRules() } });
+    store.updateBatch(batch.id, { status: 'previewed' });
+    const res = await organizer.executePlan({ store, appDataDir: appData, batchId: batch.id, items: plan.items, rootDir: root, mode: 'move' });
+    assert.strictEqual(res.summary.done, 5);
+    assert(fs.existsSync(path.join(root, '图片', 'a.png')));
+    assert(fs.existsSync(path.join(root, '文档', 'b.pdf')));
+    assert(fs.existsSync(path.join(appData, 'journals', batch.id + '.json')));
+    const ops = store.opsOfBatch(batch.id);
+    assert.strictEqual(ops.length, 5);
+    assert(ops.every((o) => o.status === 'done' && o.file_hash && o.file_hash.length === 64));
+  });
+
+  await test('A-3 回撤：未变更文件 100% 恢复原路径', async () => {
+    const batchId = store.listBatches(1)[0].id;
+    const res = await organizer.rollbackBatch({ store, batchId });
+    assert.strictEqual(res.status, 'rolled_back');
+    assert.strictEqual(res.restored, 5);
+    assert(fs.existsSync(path.join(root, 'a.png')));
+    assert(!fs.existsSync(path.join(root, '图片', 'a.png')));
+  });
+
+  await test('A-3 回撤：已变更文件跳过并报告，不覆盖用户修改', async () => {
+    const scan = await organizer.scanDirectory(root, { depth: 0 });
+    const plan = organizer.buildPlan({ rootDir: root, files: scan.files, rules: rules.defaultRules(), mode: 'move' });
+    const batch = store.createBatch({ mode: 'move', ruleSnapshot: { rules: rules.defaultRules() } });
+    await organizer.executePlan({ store, appDataDir: appData, batchId: batch.id, items: plan.items, rootDir: root, mode: 'move' });
+
+    const moved = path.join(root, '图片', 'a.png');
+    fs.writeFileSync(moved, 'USER EDITED CONTENT');
+    const res = await organizer.rollbackBatch({ store, batchId: batch.id });
+    assert.strictEqual(res.status, 'partially_rolled_back');
+    assert(res.skipped.some((s) => s.reason.includes('文件已变更')));
+    assert.strictEqual(fs.readFileSync(moved, 'utf8'), 'USER EDITED CONTENT', '用户修改被覆盖了');
+    // 清理：手工还原，供后续测试
+    fs.renameSync(moved, path.join(root, 'a.png'));
+  });
+
+  await test('A-3 目标已存在时不覆盖，计入 skipped 并报告', async () => {
+    const scan = await organizer.scanDirectory(root, { depth: 0 });
+    const plan = organizer.buildPlan({ rootDir: root, files: scan.files, rules: rules.defaultRules(), mode: 'move' });
+    const dst = path.join(root, '文档', 'b.pdf');
+    // 模拟：规划完成后、执行之前，目标位置被其它程序写入了同名文件
+    write(dst, 'EXISTING');
+    const batch = store.createBatch({ mode: 'move', ruleSnapshot: {} });
+    const res = await organizer.executePlan({ store, appDataDir: appData, batchId: batch.id, items: plan.items, rootDir: root, mode: 'move' });
+    assert(res.summary.skipped >= 1, '目标已存在未被计入 skipped');
+    assert(res.results.some((r) => /目标已存在/.test(r.error || '')), '缺少「目标已存在」报告');
+    assert.strictEqual(fs.readFileSync(dst, 'utf8'), 'EXISTING', '已存在的目标文件被覆盖');
+    // 清理：回滚本批次，并移除手工写入的同名文件
+    await organizer.rollbackBatch({ store, batchId: batch.id });
+    fs.unlinkSync(dst);
+  });
+
+  /* ---------------- 虚拟分类 / 固化 ---------------- */
+  await test('A-4 虚拟分类：只写 members 与 virtual_assign，不移动文件', async () => {
+    const before = treeFingerprint(root);
+    const files = ['a.png', 'c.mp4'].map((n) => {
+      const p = path.join(root, n);
+      const st = fs.statSync(p);
+      return { path: p, name: n, ext: path.extname(n).slice(1), size: st.size, mtime: Math.round(st.mtimeMs) };
+    });
+    const res = await organizer.assignVirtual({ store, appDataDir: appData, files, categoryName: '素材待定' });
+    assert(res.batchId);
+    assert.strictEqual(treeFingerprint(root), before, '虚拟分类移动了文件');
+    const cat = store.listCategories().find((c) => c.name === '素材待定');
+    assert.strictEqual(store.membersOf(cat.id).length, 2);
+  });
+
+  await test('A-4 固化：建文件夹并移动；回撤后文件回原位且 members 恢复', async () => {
+    const cat = store.listCategories().find((c) => c.name === '素材待定');
+    const membersBefore = JSON.stringify(store.snapshotMembers());
+    const res = await organizer.solidifyCategory({ store, appDataDir: appData, categoryId: cat.id, rootDir: root });
+    assert(res.batchId);
+    assert(fs.existsSync(path.join(root, '素材待定', 'a.png')));
+    assert.strictEqual(store.membersOf(cat.id).length, 2, '固化后虚拟分类关系应保留');
+    assert.strictEqual(store.getBatch(res.batchId).mode, 'move');
+
+    const rb = await organizer.rollbackBatch({ store, batchId: res.batchId });
+    assert.strictEqual(rb.status, 'rolled_back');
+    assert(fs.existsSync(path.join(root, 'a.png')), '文件未回到原位');
+    assert.strictEqual(JSON.stringify(store.snapshotMembers()), membersBefore, 'members 未恢复到固化前状态');
+  });
+
+  /* ---------------- 重复检测 ---------------- */
+  await test('A-6 重复检测：只报告不删除', async () => {
+    write(path.join(root, 'dup1.bin'), 'SAME-CONTENT-1234');
+    write(path.join(root, 'dup2.bin'), 'SAME-CONTENT-1234');
+    const res = await organizer.findDuplicates({ store, root, depth: 0 });
+    const group = res.groups.find((g) => g.files.length === 2 && g.files.some((f) => f.name === 'dup1.bin'));
+    assert(group, '未检测到重复组');
+    assert(fs.existsSync(path.join(root, 'dup1.bin')) && fs.existsSync(path.join(root, 'dup2.bin')), '重复检测删除了文件');
+  });
+
+  /* ---------------- 搜索 ---------------- */
+  await test('A-5 搜索：文件名 + OCR 文字 + 分类名命中', () => {
+    store.setOcrText(store.findFileByPath(path.join(root, 'a.png')).id, '这是一张发票 发票号码 12306 会议纪要');
+    const byOcr = search(store, '发票号码');
+    assert(byOcr.length >= 1 && byOcr[0].name === 'a.png');
+    assert(byOcr[0].snippet.includes('发票'));
+    const byName = search(store, 'invoice');
+    assert(byName.some((r) => r.name === 'Invoice_2026.pdf'));
+    const byCat = search(store, '素材待定');
+    assert(byCat.length >= 1);
+  });
+
+  await test('OCR 文本规范化：中文之间的空格被压缩', () => {
+    assert.strictEqual(normalizeText('发 票 号 码 12306'), '发票号码 12306');
+  });
+
+  /* ---------------- 性能 ---------------- */
+  await test('性能：1 万文件 buildPlan ≤5s，搜索 ≤1s', () => {
+    const files = Array.from({ length: 10000 }, (_, i) => ({
+      path: `C:\\Users\\demo\\Desktop\\file_${i}.${['png', 'pdf', 'mp4', 'txt'][i % 4]}`,
+      name: `file_${i}.${['png', 'pdf', 'mp4', 'txt'][i % 4]}`,
+      ext: ['png', 'pdf', 'mp4', 'txt'][i % 4],
+      size: 1000 + i,
+      mtime: Date.now() - i * 1000,
+    }));
+    const t0 = Date.now();
+    const plan = organizer.buildPlan({ rootDir: 'C:\\Users\\demo\\Desktop', files, rules: rules.defaultRules(), mode: 'move' });
+    const planMs = Date.now() - t0;
+    assert.strictEqual(plan.items.length, 10000);
+
+    const bigStore = new Store(path.join(tmpDir('perf'), 'db.json'));
+    files.forEach((f, i) => bigStore.upsertFile(Object.assign({}, f, { ocr_text: i % 3 ? '' : '季度报告 预算 截图文字 ' + i })));
+    const t1 = Date.now();
+    const hits = search(bigStore, '季度报告');
+    const searchMs = Date.now() - t1;
+    assert(hits.length > 0);
+    assert(planMs < 5000, `buildPlan 用时 ${planMs}ms 超过 5s`);
+    assert(searchMs < 1000, `搜索用时 ${searchMs}ms 超过 1s`);
+    console.log(`      \x1b[90mplan(1万) ${planMs}ms · search(1万) ${searchMs}ms\x1b[0m`);
+  });
+
+  await test('哈希：BLAKE3 输出稳定且为 64 位十六进制', () => {
+    const p = path.join(root, 'dup1.bin');
+    const h1 = hashFileSync(p);
+    const h2 = hashFileSync(p);
+    assert.strictEqual(h1, h2);
+    assert(/^[0-9a-f]{64}$/.test(h1));
+  });
+
+  /* ---------------- 汇总 ---------------- */
+  const total = results.length;
+  const passed = total - failed;
+  console.log(`\n\x1b[1m结果：${passed}/${total} 通过\x1b[0m${failed ? `，\x1b[31m${failed} 失败\x1b[0m` : ''}\n`);
+  const reportPath = path.join(__dirname, '..', 'test-report.json');
+  fs.writeFileSync(
+    reportPath,
+    JSON.stringify({ at: new Date().toISOString(), platform: process.platform, node: process.version, total, passed, failed, results }, null, 2)
+  );
+  fs.rmSync(root, { recursive: true, force: true });
+  process.exit(failed ? 1 : 0);
+})();

@@ -1,0 +1,73 @@
+{
+  "name": "deskflow",
+  "version": "1.3.0",
+  "description": "DeskFlow 桌面效率工作台 - 可逆文件整理 + 截图 OCR 索引 + 屏幕录制",
+  "main": "src/main/index.js",
+  "author": "DeskFlow",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/run-tests.js",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.12"
+  },
+  "dependencies": {
+    "@noble/hashes": "^1.5.0",
+    "fix-webm-duration": "^1.0.6"
+  },
+  "build": {
+    "appId": "com.deskflow.workbench",
+    "productName": "DeskFlow 桌面效率工作台",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json",
+      "node_modules/@noble/**/*",
+      "node_modules/fix-webm-duration/**/*"
+    ],
+    "compression": "maximum",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "DeskFlow-Setup-${version}-x64.${ext}",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "桌面效率工作台",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "language": "2052",
+      "deleteAppDataOnUninstall": false,
+      "allowElevation": false
+    },
+    "asarUnpack": [
+      "src/native/**"
+    ],
+    "electronLanguages": [
+      "zh-CN",
+      "zh-TW",
+      "en-US",
+      "en-GB"
+    ]
+  }
+}

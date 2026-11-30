@@ -1,0 +1,90 @@
+{
+  "at": "2026-11-30T12:28:41.684Z",
+  "platform": "linux",
+  "node": "v22.23.4",
+  "total": 16,
+  "passed": 16,
+  "failed": 0,
+  "results": [
+    {
+      "name": "A-2 规则：扩展名 / 正则 / All-Any 匹配",
+      "ok": true,
+      "ms": 0
+    },
+    {
+      "name": "A-2 规则：非法正则返回 Result，不抛异常",
+      "ok": true,
+      "ms": 0
+    },
+    {
+      "name": "A-2 冲突裁决：条件数量更多者优先，同数量按列表顺序",
+      "ok": true,
+      "ms": 1
+    },
+    {
+      "name": "A-1 扫描：depth=0 只读顶层，depth=1 递归；只触碰元数据",
+      "ok": true,
+      "ms": 1
+    },
+    {
+      "name": "A-1 dry-run：预览前后目录指纹完全一致（不触碰文件系统）",
+      "ok": true,
+      "ms": 2
+    },
+    {
+      "name": "A-3 执行：生成目标路径、写入 operations 与 JSON 批次日志",
+      "ok": true,
+      "ms": 14
+    },
+    {
+      "name": "A-3 回撤：未变更文件 100% 恢复原路径",
+      "ok": true,
+      "ms": 6
+    },
+    {
+      "name": "A-3 回撤：已变更文件跳过并报告，不覆盖用户修改",
+      "ok": true,
+      "ms": 7
+    },
+    {
+      "name": "A-3 目标已存在时不覆盖，计入 skipped 并报告",
+      "ok": true,
+      "ms": 8
+    },
+    {
+      "name": "A-4 虚拟分类：只写 members 与 virtual_assign，不移动文件",
+      "ok": true,
+      "ms": 2
+    },
+    {
+      "name": "A-4 固化：建文件夹并移动；回撤后文件回原位且 members 恢复",
+      "ok": true,
+      "ms": 4
+    },
+    {
+      "name": "A-6 重复检测：只报告不删除",
+      "ok": true,
+      "ms": 1
+    },
+    {
+      "name": "A-5 搜索：文件名 + OCR 文字 + 分类名命中",
+      "ok": true,
+      "ms": 0
+    },
+    {
+      "name": "OCR 文本规范化：中文之间的空格被压缩",
+      "ok": true,
+      "ms": 0
+    },
+    {
+      "name": "性能：1 万文件 buildPlan ≤5s，搜索 ≤1s",
+      "ok": true,
+      "ms": 3113
+    },
+    {
+      "name": "哈希：BLAKE3 输出稳定且为 64 位十六进制",
+      "ok": true,
+      "ms": 1
+    }
+  ]
+}

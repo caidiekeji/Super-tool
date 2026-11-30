@@ -1,0 +1,83 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
+    'rec:cursor', 'toast'];
+
+contextBridge.exposeInMainWorld('api', {
+  info: () => ipcRenderer.invoke('app:info'),
+  setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
+  getHotkeys: () => ipcRenderer.invoke('hotkeys:get'),
+  setHotkeys: (next) => ipcRenderer.invoke('hotkeys:set', next),
+  pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
+  saveFileDialog: (opts) => ipcRenderer.invoke('dialog:saveFile', opts),
+
+  rulesDefaults: () => ipcRenderer.invoke('rules:defaults'),
+  rulesValidate: (list) => ipcRenderer.invoke('rules:validate', list),
+
+  scan: (opts) => ipcRenderer.invoke('organizer:scan', opts),
+  plan: (opts) => ipcRenderer.invoke('organizer:plan', opts),
+  execute: (opts) => ipcRenderer.invoke('organizer:execute', opts),
+  batches: () => ipcRenderer.invoke('organizer:batches'),
+  batchDetail: (id) => ipcRenderer.invoke('organizer:batchDetail', id),
+  rollback: (id) => ipcRenderer.invoke('organizer:rollback', id),
+  dupes: (opts) => ipcRenderer.invoke('organizer:dupes', opts),
+
+  listCategories: () => ipcRenderer.invoke('categories:list'),
+  createCategory: (opts) => ipcRenderer.invoke('categories:create', opts),
+  categoryMembers: (id) => ipcRenderer.invoke('categories:members', id),
+  assign: (opts) => ipcRenderer.invoke('categories:assign', opts),
+  solidify: (opts) => ipcRenderer.invoke('categories:solidify', opts),
+  removeMember: (opts) => ipcRenderer.invoke('categories:removeMember', opts),
+
+  search: (query, limit) => ipcRenderer.invoke('search:query', { query, limit }),
+
+  shotRegion: () => ipcRenderer.invoke('shot:region'),
+  shotFullscreen: () => ipcRenderer.invoke('shot:fullscreen'),
+  shotWindows: () => ipcRenderer.invoke('shot:windows'),
+  shotCaptureWindow: (id) => ipcRenderer.invoke('shot:captureWindow', id),
+  shotGet: (id) => ipcRenderer.invoke('shot:get', id),
+  shotOpenEditor: (id) => ipcRenderer.invoke('shot:openEditor', id),
+  shotSave: (opts) => ipcRenderer.invoke('shot:save', opts),
+  shotOcr: (id) => ipcRenderer.invoke('shot:ocr', id),
+  shotSetIndex: (opts) => ipcRenderer.invoke('shot:setIndex', opts),
+  shotList: (opts) => ipcRenderer.invoke('shot:list', opts),
+  shotRemove: (opts) => ipcRenderer.invoke('shot:remove', opts),
+  shotPin: (opts) => ipcRenderer.invoke('shot:pin', opts),
+
+  pinToggleThrough: (flag) => ipcRenderer.invoke('pin:toggleThrough', flag),
+  pinClose: () => ipcRenderer.invoke('pin:close'),
+  pinCopy: (p) => ipcRenderer.invoke('pin:copy', p),
+  pinSetAlwaysOnTop: (flag) => ipcRenderer.invoke('pin:setAlwaysOnTop', flag),
+
+  recBegin: (opts) => ipcRenderer.invoke('rec:begin', opts),
+  recChunk: (buf) => ipcRenderer.send('rec:chunk', buf),
+  recEnd: (meta) => ipcRenderer.invoke('rec:end', meta),
+  recCancel: () => ipcRenderer.invoke('rec:cancel'),
+  recList: () => ipcRenderer.invoke('rec:list'),
+  recRemove: (opts) => ipcRenderer.invoke('rec:remove', opts),
+  recReveal: (opts) => ipcRenderer.invoke('rec:reveal', opts),
+  recState: () => ipcRenderer.invoke('rec:state'),
+  diag: () => ipcRenderer.invoke('diag:run'),
+  overlayRegion: () => ipcRenderer.invoke('overlay:region'),
+
+  overlayAction: (payload) => ipcRenderer.invoke('overlay:action', payload),
+  recHudStop: () => ipcRenderer.invoke('rec:hudStop'),
+  recHudCancel: () => ipcRenderer.invoke('rec:hudCancel'),
+  recHudMode: (mode) => ipcRenderer.invoke('rec:hudMode', mode),
+
+  overlayConfirm: (payload) => ipcRenderer.send('overlay:confirm', payload),
+  overlayCancel: () => ipcRenderer.send('overlay:cancel'),
+
+  reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
+  open: (p) => ipcRenderer.invoke('shell:open', p),
+  seedDemo: () => ipcRenderer.invoke('demo:seed'),
+
+  on: (channel, cb) => {
+    if (!EVENTS.includes(channel)) return () => {};
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+  },
+  platform: process.platform,
+});

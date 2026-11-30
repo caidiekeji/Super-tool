@@ -1,0 +1,1479 @@
+'use strict';
+/**
+ * DeskFlow 桌面效率工作台 — 主进程入口
+ * 职责：窗口与生命周期、截图捕获编排、IPC 网关、全局快捷键、钉图窗口
+ */
+const { app, BrowserWindow, ipcMain, dialog, screen, desktopCapturer, globalShortcut, shell, clipboard, nativeImage, Menu, Tray, session, Notification } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const { Store } = require('./store');
+const rules = require('./rules');
+const organizer = require('./organizer');
+const { search } = require('./search');
+const { ShotService } = require('./shots');
+const { Recorder } = require('./recorder');
+const ocrEngine = require('./ocr');
+
+const APP_NAME = 'DeskFlow 桌面效率工作台';
+app.setName(APP_NAME);
+
+let mainWindow = null;
+let overlayWindow = null;
+let store = null;
+let shotService = null;
+let appDataDir = null;
+const pinWindows = new Set();
+let pinClickThrough = false;
+
+function send(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+}
+
+/** 主窗口可见时用页面 toast，隐藏时退化为系统通知，保证每个动作都有反馈 */
+function notify(title, body) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    send('toast', { msg: title + (body ? ' · ' + body : ''), type: 'ok' });
+    return;
+  }
+  try {
+    if (Notification.isSupported()) new Notification({ title, body: body || '', silent: true }).show();
+  } catch (_) {}
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 1040,
+    minHeight: 680,
+    show: false,
+    backgroundColor: '#0d1017',
+    title: APP_NAME,
+    icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#0d1017', symbolColor: '#c9d2e3', height: 40 },
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  if (process.env.DESKFLOW_E2E) {
+    mainWindow.webContents.on('console-message', (_e, level, message) => console.log('[renderer]', message));
+  }
+  if (process.env.DESKFLOW_SMOKE_OUT) {
+    mainWindow.webContents.on('console-message', (_e, level, message) => console.log('[renderer]', level, message));
+    mainWindow.webContents.on('preload-error', (_e, p, err) => console.log('[preload-error]', p, err && err.message));
+  }
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.on('close', (e) => {
+    const cfg = store ? store.getConfig() : {};
+    if (!app.isQuitting && tray && cfg.closeToTray !== false) {
+      e.preventDefault();
+      mainWindow.hide();
+      notify('DeskFlow 仍在后台', '托盘图标可随时打开；要彻底退出请用托盘菜单「退出」');
+    }
+  });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
+/* ------------------------- 截图捕获 ------------------------- */
+
+function dataUrlToBuffer(dataUrl) {
+  const base64 = String(dataUrl).split(',')[1] || '';
+  return Buffer.from(base64, 'base64');
+}
+
+function wait(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/** 取指定显示器的屏幕源；display_id 为空时按显示器顺序回退 */
+async function captureScreenOfDisplay(display) {
+  const thumbSize = {
+    width: Math.max(1, Math.round(display.size.width * display.scaleFactor)),
+    height: Math.max(1, Math.round(display.size.height * display.scaleFactor)),
+  };
+  let sources = [];
+  try {
+    sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: thumbSize, fetchWindowIcons: false });
+  } catch (e) {
+    sources = [];
+  }
+  if (!sources.length) return null;
+  const byId = sources.find((s) => s.display_id && String(s.display_id) === String(display.id));
+  if (byId) return byId;
+  const displays = screen.getAllDisplays();
+  const idx = displays.findIndex((d) => d.id === display.id);
+  if (idx >= 0 && sources[idx]) return sources[idx];
+  return sources[0];
+}
+
+let overlayMode = 'capture';
+let overlayResolve = null;
+let overlayConsumed = false;
+
+function settleOverlay(result) {
+  const r = overlayResolve;
+  overlayResolve = null;
+  if (r) r(result);
+}
+
+async function openOverlay(mode) {
+  if (overlayWindow) {
+    // 上一次截图窗还挂着：直接收掉再开新的（连点截图不应该被"上一张还没关"挡住）
+    try {
+      if (!overlayWindow.isDestroyed()) overlayWindow.destroy();
+    } catch (_) {}
+    overlayWindow = null;
+    overlayResolve = null;
+  }
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+
+  // 先把主窗口藏起来再抓屏，避免把工作台自己截进去
+  const wasVisible = !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+  if (wasVisible) mainWindow.hide();
+  await wait(200);
+
+  const source = await captureScreenOfDisplay(display);
+  let tmp = '';
+  if (source && !source.thumbnail.isEmpty()) {
+    tmp = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}.png`);
+    try {
+      fs.writeFileSync(tmp, source.thumbnail.toPNG());
+    } catch (_) {
+      tmp = '';
+    }
+  }
+
+  overlayMode = mode;
+  return new Promise((resolve) => {
+    overlayResolve = resolve;
+    overlayWindow = new BrowserWindow({
+      x: display.bounds.x,
+      y: display.bounds.y,
+      width: display.bounds.width,
+      height: display.bounds.height,
+      frame: false,
+      transparent: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      movable: false,
+      fullscreenable: false,
+      hasShadow: false,
+      show: false,
+      backgroundColor: '#000000',
+      webPreferences: {
+        preload: path.join(__dirname, '..', 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    overlayWindow.loadFile(path.join(__dirname, '..', 'renderer', 'overlay.html'), {
+      query: { mode, img: tmp, w: String(display.size.width), h: String(display.size.height) },
+    });
+    if (process.env.DESKFLOW_E2E) {
+      overlayWindow.webContents.on('console-message', (ev, level, message) => console.log('[overlay]', message));
+    }
+    overlayWindow.once('ready-to-show', () => {
+      if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.show();
+    });
+    overlayWindow.on('closed', () => {
+      overlayWindow = null;
+      // 只有"当前这次"的 resolve 还挂着时才结算；否则会把下一次开窗的 Promise 提前打回 null
+      if (overlayResolve === resolve) settleOverlay(null);
+      if (tmp) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch (_) {}
+      }
+      if (wasVisible && !overlayConsumed && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+      overlayConsumed = false;
+    });
+  });
+}
+
+async function startRegionCapture() {
+  // 截图产物与动作（复制/保存/钉图/OCR/编辑）都在 overlay:action 里统一处理
+  const res = await openOverlay('capture');
+  if (!res) return { ok: false, error: 'CANCELLED' };
+  return Object.assign({ ok: true }, res);
+}
+
+async function startFullscreenCapture() {
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const wasVisible = !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+  if (wasVisible) mainWindow.hide();
+  await wait(200);
+  let source = null;
+  try {
+    source = await captureScreenOfDisplay(display);
+  } finally {
+    if (wasVisible && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  }
+  if (!source) throw new Error('未能获取屏幕画面：可能被安全软件拦截，或当前会话没有可捕获的桌面（在「设置 → 运行自检」里可以看到详情）');
+  const size = source.thumbnail.getSize();
+  if (!size.width || !size.height) throw new Error('屏幕画面为空');
+  const shot = shotService.create({ buffer: source.thumbnail.toPNG(), source: 'fullscreen', width: size.width, height: size.height });
+  openEditor(shot.id);
+  return shot;
+}
+
+async function listWindowSources() {
+  const sources = await desktopCapturer.getSources({
+    types: ['window'],
+    thumbnailSize: { width: 480, height: 300 },
+    fetchWindowIcons: true,
+  });
+  return sources
+    .filter((s) => s.name && s.name !== APP_NAME)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      thumb: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(),
+      icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '',
+    }));
+}
+
+async function captureWindowSource(sourceId) {
+  const sources = await desktopCapturer.getSources({
+    types: ['window'],
+    thumbnailSize: { width: 2560, height: 1600 },
+    fetchWindowIcons: false,
+  });
+  const src = sources.find((s) => s.id === sourceId);
+  if (!src || src.thumbnail.isEmpty()) throw new Error('窗口已关闭或无法捕获');
+  const size = src.thumbnail.getSize();
+  const shot = shotService.create({ buffer: src.thumbnail.toPNG(), source: 'window', width: size.width, height: size.height });
+  openEditor(shot.id);
+  return shot;
+}
+
+function openEditor(shotId) {
+  const win = new BrowserWindow({
+    width: 1180,
+    height: 820,
+    minWidth: 900,
+    minHeight: 600,
+    backgroundColor: '#0b0e14',
+    title: '截图编辑 · DeskFlow',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#0b0e14', symbolColor: '#c9d2e3', height: 40 },
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'editor.html'), { query: { shot: shotId } });
+  return win;
+}
+
+/* ------------------------- 钉图 ------------------------- */
+
+function createPinWindow({ imagePath, width, height }) {
+  const maxW = 460;
+  const ratio = width && height ? height / width : 0.62;
+  const w = Math.min(maxW, Math.max(180, Math.round(width || 360)));
+  const h = Math.max(120, Math.round(w * ratio));
+  const win = new BrowserWindow({
+    width: w,
+    height: h,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'pin.html'), { query: { src: imagePath } });
+  pinWindows.add(win);
+  win.on('closed', () => pinWindows.delete(win));
+  return win;
+}
+
+function togglePinClickThrough(force) {
+  pinClickThrough = typeof force === 'boolean' ? force : !pinClickThrough;
+  pinWindows.forEach((w) => {
+    if (w.isDestroyed()) return;
+    w.setIgnoreMouseEvents(pinClickThrough, { forward: true });
+    w.webContents.send('pin:through', pinClickThrough);
+  });
+  send('pin:through', pinClickThrough);
+  return pinClickThrough;
+}
+
+/* ------------------------- 录屏编排 ------------------------- */
+
+let recorder = null;
+let recSession = null;
+let recTray = null;
+let recTimer = null;
+
+function recordingsDir() {
+  let base;
+  try {
+    base = app.getPath('videos');
+  } catch (_) {
+    base = appDataDir || os.homedir();
+  }
+  return path.join(base, 'DeskFlow');
+}
+
+function trayImage() {
+  const candidates = [
+    path.join(__dirname, '..', '..', 'assets', 'icon-256.png'),
+    path.join(__dirname, '..', '..', 'build', 'icon.png'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const img = nativeImage.createFromPath(p);
+        if (!img.isEmpty()) return img.resize({ width: 32, height: 32 });
+      }
+    } catch (_) {}
+  }
+  return nativeImage.createEmpty();
+}
+
+function startRecUi(rec) {
+  recSession = { id: rec.id, startedAt: Date.now(), mode: rec.mode };
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  createRecHud();
+  refreshTray();
+  try {
+    recTray = new Tray(trayImage());
+    recTray.setToolTip('DeskFlow · 录制中');
+    recTray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: '停止录制并保存', click: () => stopRecording() },
+        { label: '取消并删除', click: () => cancelRecording() },
+        { type: 'separator' },
+        { label: '打开录制文件夹', click: () => shell.openPath(recordingsDir()) },
+      ])
+    );
+  } catch (_) {
+    recTray = null;
+  }
+  const tick = () => {
+    if (!recSession) return;
+    const s = Math.floor((Date.now() - recSession.startedAt) / 1000);
+    const label = `录制中 ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    if (recTray && !recTray.isDestroyed()) recTray.setToolTip('DeskFlow · ' + label);
+    send('rec:tick', { ms: Date.now() - recSession.startedAt });
+    if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:tick', { ms: Date.now() - recSession.startedAt });
+  };
+  recTimer = setInterval(tick, 900);
+  tick();
+  startCursorFeed();
+}
+
+let cursorTimer = null;
+
+function startCursorFeed() {
+  if (cursorTimer) clearInterval(cursorTimer);
+  cursorTimer = setInterval(() => {
+    if (!recSession) return;
+    let cur;
+    try {
+      cur = screen.getCursorScreenPoint();
+    } catch (_) {
+      return;
+    }
+    let disp;
+    try {
+      disp = screen.getDisplayNearestPoint(cur);
+    } catch (_) {
+      return;
+    }
+    const b = disp.bounds || { x: 0, y: 0, width: 1920, height: 1080 };
+    const area = disp.workArea || b;
+    const payload = {
+      x: cur.x,
+      y: cur.y,
+      dx: b.x,
+      dy: b.y,
+      dw: b.width,
+      dh: b.height,
+      wx: area.x,
+      wy: area.y,
+      ww: area.width,
+      wh: area.height,
+      dispId: disp.id,
+    };
+    if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:cursor', payload);
+    const wins = BrowserWindow.getAllWindows();
+    for (const w of wins) {
+      if (w.isDestroyed()) continue;
+      const url = w.webContents.getURL();
+      if (/\/(index|overlay)\.html/.test(url)) {
+        try {
+          w.webContents.send('rec:cursor', payload);
+        } catch (_) {}
+      }
+    }
+  }, 33);
+}
+
+function stopCursorFeed() {
+  if (cursorTimer) clearInterval(cursorTimer);
+  cursorTimer = null;
+}
+
+function finishRecUi(payload) {
+  stopCursorFeed();
+  if (recTimer) clearInterval(recTimer);
+  recTimer = null;
+  if (recTray) {
+    try {
+      recTray.destroy();
+    } catch (_) {}
+    recTray = null;
+  }
+  recSession = null;
+  destroyRecHud();
+  refreshTray();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  }
+  if (payload) send('rec:finished', payload);
+}
+
+function stopRecording() {
+  if (!recSession) return;
+  if (mainWindow && !mainWindow.isDestroyed()) send('rec:stop');
+  else finishRecUi(null);
+}
+
+function cancelRecording() {
+  if (!recSession) return;
+  if (mainWindow && !mainWindow.isDestroyed()) send('rec:cancel');
+  else {
+    recorder.cancel(recSession.id);
+    finishRecUi(null);
+  }
+}
+
+/* ------------------------- 托盘 / 悬浮录制条 ------------------------- */
+
+let tray = null;
+
+function showMain() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  if (!mainWindow.isVisible()) mainWindow.show();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+}
+
+function requestRecording(mode) {
+  if (recSession) {
+    stopRecording();
+    return;
+  }
+  showMain();
+  send('rec:startRequest', { mode });
+}
+
+function recentShotItems(limit) {
+  let shots = [];
+  try {
+    shots = shotService.list({ limit }) || [];
+  } catch (_) {}
+  const alive = shots.filter((x) => x.exists !== false);
+  if (!alive.length) return [{ label: '（还没有截图）', enabled: false }];
+  return alive.map((s) => {
+    const d = new Date(s.created_at || s.createdAt || Date.now());
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const tag = s.ocr_status === 'done' || s.ocr_status === 'ok' ? ' · 有文字' : '';
+    return {
+      label: `${hh}:${mm}  ${s.width}×${s.height}${tag}`,
+      click: () => {
+        showMain();
+        openEditor(s.id);
+      },
+    };
+  });
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    { label: '打开 DeskFlow', click: () => showMain() },
+    { label: `最近截图（${shotService.list({ limit: 5 }).length}）`, submenu: recentShotItems(5) },
+    { type: 'separator' },
+    { label: '区域截图', accelerator: 'Control+Shift+A', click: () => startRegionCapture() },
+    { label: '整屏截图', click: () => startFullscreenCapture().catch(() => {}) },
+    { type: 'separator' },
+    { label: recSession ? '停止录制' : '开始整屏录制', click: () => (recSession ? stopRecording() : requestRecording('full')) },
+    { label: recSession ? '停止录制' : '区域录制（框选）', click: () => (recSession ? stopRecording() : requestRecording('region')) },
+    { label: '打开录制文件夹', click: () => shell.openPath(recordingsDir()) },
+    { type: 'separator' },
+    { label: '打开数据目录', click: () => shell.openPath(appDataDir) },
+    {
+      label: '退出',
+      click: () => {
+        app.isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    tray = new Tray(trayImage());
+    tray.setToolTip(APP_NAME);
+    // 右键才弹菜单：左键留给"打开主界面"，避免 Windows 上左键误弹菜单
+    tray.on('right-click', () => {
+      try {
+        tray.popUpContextMenu(buildTrayMenu());
+      } catch (_) {}
+    });
+    tray.on('double-click', () => showMain());
+    tray.on('click', () => showMain());
+  } catch (e) {
+    tray = null;
+    console.error('tray failed', e && e.message);
+  }
+}
+
+function refreshTray() {
+  if (!tray) return;
+  try {
+    tray.setToolTip(APP_NAME);
+  } catch (_) {}
+}
+
+let recHud = null;
+
+function createRecHud() {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const w = 232;
+  const h = 60;
+  const margin = 24;
+  const area = display.workArea || display.bounds;
+  recHud = new BrowserWindow({
+    x: area.x + area.width - w - margin,
+    y: area.y + area.height - h - margin,
+    width: w,
+    height: h,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  recHud.setAlwaysOnTop(true, 'screen-saver');
+  // Windows 上让悬浮条不出现在自己录的画面里
+  try {
+    if (process.platform === 'win32') recHud.setContentProtection(true);
+  } catch (_) {}
+  recHud.loadFile(path.join(__dirname, '..', 'renderer', 'rec-hud.html'));
+  recHud.on('closed', () => {
+    recHud = null;
+  });
+}
+
+const HUD_FULL = { w: 232, h: 60 };
+const HUD_MINI = { w: 48, h: 48 };
+
+function setHudMode(mode) {
+  if (!recHud || recHud.isDestroyed()) return;
+  const size = mode === 'mini' ? HUD_MINI : HUD_FULL;
+  const b = recHud.getBounds();
+  const display = screen.getDisplayMatching(b);
+  const area = display.workArea || display.bounds;
+  const margin = 24;
+  const x = area.x + area.width - size.w - margin;
+  const y = area.y + area.height - size.h - margin;
+  recHud.setBounds({ x, y, width: size.w, height: size.h });
+}
+
+function destroyRecHud() {
+  if (recHud && !recHud.isDestroyed()) {
+    try {
+      recHud.close();
+    } catch (_) {}
+  }
+  recHud = null;
+}
+
+/* ------------------------- IPC ------------------------- */
+
+function ok(data) {
+  return Object.assign({ ok: true }, data || {});
+}
+function fail(error) {
+  return { ok: false, error: error && error.message ? error.message : String(error) };
+}
+
+function hotkeySet() {
+  const cfg = store.getConfig();
+  const h = Object.assign({}, cfg.hotkeys || {});
+  return {
+    capture: h.capture || cfg.hotkey || 'Control+Shift+A',
+    pin: h.pin || 'Control+Alt+P',
+    stopRec: h.stopRec || 'Control+Alt+R',
+  };
+}
+
+function applyHotkeys() {
+  const h = hotkeySet();
+  const handlers = { capture: () => startRegionCapture(), pin: () => togglePinClickThrough(), stopRec: () => stopRecording() };
+  const old = global.__hotkeyAccels || [];
+  old.forEach((a) => {
+    try {
+      globalShortcut.unregister(a);
+    } catch (_) {}
+  });
+  const accels = [];
+  const status = {};
+  Object.keys(h).forEach((k) => {
+    try {
+      if (!h[k]) {
+        status[k] = { accel: '', ok: false };
+        return;
+      }
+      const ok = globalShortcut.register(h[k], handlers[k]);
+      status[k] = { accel: h[k], ok: !!ok };
+      if (ok) accels.push(h[k]);
+    } catch (e) {
+      status[k] = { accel: h[k], ok: false, error: e && e.message };
+    }
+  });
+  global.__hotkeyAccels = accels;
+  return status;
+}
+
+function registerIpc() {
+  ipcMain.handle('app:info', () => {
+    const cfg = store.getConfig();
+    if (!cfg.rootDir) {
+      try {
+        cfg.rootDir = app.getPath('desktop');
+        store.setConfig({ rootDir: cfg.rootDir });
+      } catch (_) {}
+    }
+    return ok({
+      config: cfg,
+      stats: store.stats(),
+      platform: process.platform,
+      versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
+      paths: { appData: appDataDir, shots: path.join(appDataDir, 'shots'), journals: path.join(appDataDir, 'journals') },
+      hotkeyRegistered: !!globalShortcut.isRegistered(cfg.hotkey || 'Control+Shift+A'),
+      recordings: store.listRecordings({ limit: 1 }).length,
+      recording: !!recSession,
+      pinClickThrough,
+    });
+  });
+
+  ipcMain.handle('hotkeys:get', () => ok({ hotkeys: hotkeySet(), status: applyHotkeys() }));
+
+  ipcMain.handle('hotkeys:set', (_e, next) => {
+    const prev = hotkeySet();
+    const merged = Object.assign({}, prev);
+    Object.keys(next || {}).forEach((k) => {
+      if (k in merged && typeof next[k] === 'string') merged[k] = next[k].trim();
+    });
+    const dup = Object.values(merged).filter((v, i, arr) => v && arr.indexOf(v) !== i);
+    if (dup.length) return { ok: false, error: '两个功能不能用同一个快捷键：' + dup[0] };
+    store.setConfig({ hotkeys: merged });
+    const status = applyHotkeys();
+    const bad = Object.keys(status).filter((k) => merged[k] && !status[k].ok);
+    if (bad.length) {
+      // 回滚：注册失败（被其它软件占用 / 非法组合）
+      store.setConfig({ hotkeys: prev });
+      applyHotkeys();
+      return { ok: false, error: '这个组合被占用或不可用：' + merged[bad[0]], status };
+    }
+    send('hotkeys:changed', { hotkeys: merged, status });
+    return ok({ hotkeys: merged, status });
+  });
+
+  ipcMain.handle('config:set', (_e, patch) => {
+    const cfg = store.setConfig(patch || {});
+    store.flush();
+    return ok({ config: cfg });
+  });
+
+  ipcMain.handle('dialog:pickFolder', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] });
+    if (res.canceled || !res.filePaths.length) return fail('已取消');
+    return ok({ path: res.filePaths[0] });
+  });
+
+  ipcMain.handle('dialog:saveFile', async (_e, { defaultName, filters, dataUrl }) => {
+    const res = await dialog.showSaveDialog(mainWindow, { defaultPath: defaultName, filters: filters || [] });
+    if (res.canceled || !res.filePath) return fail('已取消');
+    fs.writeFileSync(res.filePath, dataUrlToBuffer(dataUrl));
+    return ok({ path: res.filePath });
+  });
+
+  /* ---- 规则 ---- */
+  ipcMain.handle('rules:defaults', () => ok({ rules: rules.defaultRules() }));
+  ipcMain.handle('rules:validate', (_e, rulesList) => {
+    const out = (rulesList || []).map((r) => Object.assign({ id: r.id }, rules.validateRule(r)));
+    return ok({ results: out });
+  });
+
+  /* ---- 模块 A ---- */
+  ipcMain.handle('organizer:scan', async (_e, { root, depth = 0 }) => {
+    try {
+      const res = await organizer.scanDirectory(root, { depth });
+      // 扫描即建立文件名索引（只写应用内索引，不改动磁盘）
+      res.files.forEach((f) =>
+        store.upsertFile({ path: f.path, name: f.name, ext: f.ext, size: f.size, mtime: f.mtime })
+      );
+      store.flush();
+      res.files = res.files.map((f) => Object.assign({}, f, { previewPath: f.path }));
+      return ok(res);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('organizer:plan', (_e, { rootDir, files, rules: ruleList, mode }) => {
+    try {
+      const plan = organizer.buildPlan({ rootDir, files, rules: ruleList, mode });
+      return ok(plan);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('organizer:execute', async (_e, { items, rootDir, mode, rules: ruleList }) => {
+    try {
+      const batch = store.createBatch({ mode, ruleSnapshot: { rules: ruleList || [], items: (items || []).length } });
+      store.updateBatch(batch.id, { status: 'previewed' });
+      const res = await organizer.executePlan({
+        store,
+        appDataDir,
+        batchId: batch.id,
+        items,
+        rootDir,
+        mode,
+        onProgress: (p) => send('organizer:progress', Object.assign({ batchId: batch.id }, p)),
+      });
+      return ok(res);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('organizer:batches', () => {
+    const list = store.listBatches(50).map((b) => {
+      let summary = null;
+      try {
+        summary = b.summary ? JSON.parse(b.summary) : null;
+      } catch (_) {}
+      return Object.assign({}, b, { summary, ops: store.opsOfBatch(b.id).length });
+    });
+    return ok({ batches: list });
+  });
+
+  ipcMain.handle('organizer:batchDetail', (_e, batchId) => {
+    const b = store.getBatch(batchId);
+    if (!b) return fail('批次不存在');
+    return ok({ batch: b, operations: store.opsOfBatch(batchId) });
+  });
+
+  ipcMain.handle('organizer:rollback', async (_e, batchId) => {
+    try {
+      const res = await organizer.rollbackBatch({
+        store,
+        batchId,
+        onProgress: (p) => send('organizer:rollbackProgress', p),
+      });
+      return ok(res);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('organizer:dupes', async (_e, { root, depth = 2 }) => {
+    try {
+      const res = await organizer.findDuplicates({ store, root, depth, onProgress: (p) => send('dupes:progress', p) });
+      return ok(res);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  /* ---- 分类 ---- */
+  ipcMain.handle('categories:list', () => {
+    const cats = store.listCategories().map((c) => {
+      const members = store.membersOf(c.id);
+      return Object.assign({}, c, {
+        path: store.categoryPath(c.id),
+        count: members.length,
+        size: members.reduce((s, m) => s + (m.size || 0), 0),
+        solved: members.some((m) => fs.existsSync(m.path)),
+      });
+    });
+    return ok({ categories: cats });
+  });
+
+  ipcMain.handle('categories:create', (_e, { name, parentId }) => {
+    if (!name || !String(name).trim()) return fail('分类名不能为空');
+    return ok({ category: store.createCategory(String(name).trim(), parentId || null) });
+  });
+
+  ipcMain.handle('categories:members', (_e, categoryId) => {
+    const members = store.membersOf(categoryId).map((f) => ({
+      id: f.id,
+      name: f.name,
+      path: f.path,
+      ext: f.ext,
+      size: f.size,
+      mtime: f.mtime,
+      source_type: f.source_type,
+      exists: fs.existsSync(f.path),
+    }));
+    return ok({ members });
+  });
+
+  ipcMain.handle('categories:assign', async (_e, { files, categoryName }) => {
+    try {
+      const res = await organizer.assignVirtual({ store, appDataDir, files, categoryName });
+      return ok(res);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('categories:solidify', async (_e, { categoryId, rootDir }) => {
+    try {
+      const res = await organizer.solidifyCategory({
+        store,
+        appDataDir,
+        categoryId,
+        rootDir,
+        onProgress: (p) => send('organizer:progress', p),
+      });
+      return ok(res);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('categories:removeMember', (_e, { categoryId, fileId }) => {
+    store.removeMember(categoryId, fileId);
+    return ok({});
+  });
+
+  /* ---- 搜索 ---- */
+  ipcMain.handle('search:query', (_e, { query, limit }) => {
+    const t0 = Date.now();
+    const results = search(store, query, { limit: limit || 120 });
+    return ok({ results, tookMs: Date.now() - t0 });
+  });
+
+  /* ---- 模块 B ---- */
+  ipcMain.handle('overlay:region', async () => {
+    try {
+      const rect = await openOverlay('select');
+      return rect ? ok({ rect }) : { ok: false, error: 'CANCELLED' };
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('shot:region', async () => {
+    try {
+      return await startRegionCapture();
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('shot:fullscreen', async () => {
+    try {
+      return ok({ shot: await startFullscreenCapture() });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('shot:windows', async () => {
+    try {
+      return ok({ windows: await listWindowSources() });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('shot:captureWindow', async (_e, sourceId) => {
+    try {
+      return ok({ shot: await captureWindowSource(sourceId) });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('shot:get', (_e, shotId) => {
+    const shot = store.getShot(shotId);
+    if (!shot) return fail('截图不存在');
+    const original = path.join(shotService.dirOf(shotId), 'original.png');
+    let ocr = null;
+    try {
+      ocr = JSON.parse(fs.readFileSync(path.join(shotService.dirOf(shotId), 'ocr.json'), 'utf8'));
+    } catch (_) {}
+    const layers = shotService.loadLayers(shotId);
+    return ok({
+      shot: Object.assign({}, shot, { original }),
+      layers: layers.layers || [],
+      ocr,
+      manifest: shotService.manifestOf(shotId),
+    });
+  });
+
+  ipcMain.handle('shot:save', (_e, { id, layers, flatDataUrl }) => {
+    try {
+      shotService.saveLayers(id, layers || []);
+      let flatPath = null;
+      if (flatDataUrl) flatPath = shotService.exportFlat(id, dataUrlToBuffer(flatDataUrl));
+      return ok({ flatPath, dir: shotService.dirOf(id) });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('shot:openEditor', (_e, id) => {
+    if (!store.getShot(id)) return fail('截图不存在');
+    openEditor(id);
+    return ok({});
+  });
+
+  ipcMain.handle('shot:setIndex', async (_e, { id, index }) => {
+    const shot = store.getShot(id);
+    if (!shot) return fail('截图不存在');
+    const m = shotService.manifestOf(id);
+    if (index) {
+      if (m) {
+        m.ocr_status = 'pending';
+        shotService.writeManifest(id, m);
+      }
+      store.updateShot(id, { ocr_status: 'pending', indexed: true });
+      shotService.runOcr(id).catch(() => {});
+    } else {
+      if (m) {
+        m.ocr_status = 'skipped';
+        shotService.writeManifest(id, m);
+      }
+      store.updateShot(id, { ocr_status: 'skipped', indexed: false });
+      if (shot.file_id) store.setOcrText(shot.file_id, '');
+      try {
+        fs.unlinkSync(path.join(shotService.dirOf(id), 'ocr.json'));
+      } catch (_) {}
+    }
+    return ok({});
+  });
+
+  ipcMain.handle('shot:ocr', async (_e, id) => {
+    const payload = await shotService.runOcr(id);
+    return ok({ ocr: payload });
+  });
+
+  ipcMain.handle('shot:list', (_e, opts) => ok({ shots: shotService.list(opts || {}) }));
+  ipcMain.handle('shot:remove', (_e, { id, deleteFiles }) => ok({ removed: shotService.remove(id, { deleteFiles }) }));
+
+  ipcMain.handle('shot:pin', (_e, { id, width, height }) => {
+    try {
+      const shot = store.getShot(id);
+      if (!shot) return fail('截图不存在');
+      const dir = shotService.dirOf(id);
+      const flat = path.join(dir, 'flat.webp');
+      const img = fs.existsSync(flat) ? flat : path.join(dir, 'original.png');
+      createPinWindow({ imagePath: img, width, height });
+      return ok({});
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('pin:toggleThrough', (_e, force) => ok({ through: togglePinClickThrough(force) }));
+  ipcMain.handle('pin:close', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (win) win.close();
+    return ok({});
+  });
+  ipcMain.handle('pin:copy', (_e, imagePath) => {
+    try {
+      const img = nativeImage.createFromPath(imagePath);
+      clipboard.writeImage(img);
+      return ok({});
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('pin:setAlwaysOnTop', (e, flag) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (win) win.setAlwaysOnTop(!!flag, 'screen-saver');
+    return ok({});
+  });
+
+  /* ---- overlay ---- */
+  ipcMain.handle('overlay:action', async (_e, payload) => {
+    const p = payload || {};
+    if (process.env.DESKFLOW_E2E) console.log('[main] overlay:action', p.action, p.width, p.height, !!p.rect);
+    const mode = overlayMode;
+    const rect = p.rect || null;
+    overlayConsumed = true;
+    if (mode === 'select') {
+      settleOverlay(rect);
+      if (overlayWindow) overlayWindow.close();
+      return ok({});
+    }
+    if (!p.dataUrl) {
+      settleOverlay(null);
+      if (overlayWindow) overlayWindow.close();
+      return fail('没有截图数据');
+    }
+    const buf = dataUrlToBuffer(p.dataUrl);
+
+    // 提取文字：不关覆盖层、不弹成功提示，直接把文字回给截图界面自己展示（微信就是这样）
+    if (p.action === 'ocr') {
+      const tmp = path.join(os.tmpdir(), `deskflow-ocr-${Date.now()}.png`);
+      const t0 = Date.now();
+      try {
+        fs.writeFileSync(tmp, buf);
+        const r = await ocrEngine.recognize(tmp);
+        const text = (r && r.text) || '';
+        return ok({
+          text,
+          ms: Date.now() - t0,
+          error: text ? null : (r && (r.detail || r.error)) || 'NO_TEXT',
+        });
+      } catch (e) {
+        return fail(e);
+      } finally {
+        try {
+          fs.unlinkSync(tmp);
+        } catch (_) {}
+      }
+    }
+
+    const shot = shotService.create({ buffer: buf, source: 'region', width: p.width, height: p.height });
+    settleOverlay({ ok: true, shotId: shot.id });
+    if (overlayWindow) overlayWindow.close();
+
+    const cfg = store.getConfig();
+    try {
+      if (p.action === 'save') {
+        const res = await dialog.showSaveDialog({
+          defaultPath: path.join(appDataDir, `DeskFlow-${Date.now()}.png`),
+          filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+        });
+        if (!res.canceled && res.filePath) {
+          fs.writeFileSync(res.filePath, buf);
+          notify('已保存截图', res.filePath);
+        }
+      } else if (p.action === 'pin') {
+        createPinWindow({ imagePath: path.join(shotService.dirOf(shot.id), 'original.png'), width: p.width, height: p.height });
+        notify('已钉在桌面', 'Ctrl+Alt+P 切换鼠标穿透');
+      } else if (p.action === 'edit') {
+        openEditor(shot.id);
+      } else {
+        // done：微信式「完成」——复制到剪贴板并保存
+        clipboard.writeImage(nativeImage.createFromBuffer(buf));
+        if (cfg.shotAfterAction === 'editor') openEditor(shot.id);
+        notify('已截图', `已复制到剪贴板并保存 · ${p.width}×${p.height}`);
+      }
+    } catch (e) {
+      notify('操作失败', (e && e.message) || String(e));
+    }
+    return ok({ shotId: shot.id, dir: shotService.dirOf(shot.id) });
+  });
+
+  ipcMain.handle('rec:hudStop', () => {
+    stopRecording();
+    return ok({});
+  });
+  ipcMain.handle('rec:hudMode', (_e, mode) => {
+    setHudMode(mode === 'mini' ? 'mini' : 'full');
+    return ok();
+  });
+
+  ipcMain.handle('rec:hudCancel', () => {
+    cancelRecording();
+    return ok({});
+  });
+
+  ipcMain.on('overlay:cancel', () => {
+    settleOverlay(null);
+    if (overlayWindow) overlayWindow.close();
+  });
+
+  /* ---- 录屏 ---- */
+  ipcMain.handle('rec:begin', (_e, opts) => {
+    try {
+      if (recSession) return fail('已有录制在进行中');
+      const rec = recorder.begin(opts || {});
+      startRecUi(rec);
+      return ok({ rec });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+  ipcMain.on('rec:chunk', (_e, buf) => {
+    if (!recSession) return;
+    recorder.chunk(recSession.id, Buffer.from(buf));
+  });
+
+  ipcMain.handle('rec:end', async (_e, meta) => {
+    try {
+      const id = recSession && recSession.id;
+      if (!id) return fail('没有进行中的录制');
+      const rec = await recorder.end(id, meta || {});
+      finishRecUi();
+      return ok({ rec });
+    } catch (e) {
+      finishRecUi();
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('rec:cancel', () => {
+    try {
+      if (recSession) recorder.cancel(recSession.id);
+      finishRecUi();
+      return ok({});
+    } catch (e) {
+      finishRecUi();
+      return fail(e);
+    }
+  });
+
+  ipcMain.handle('rec:list', () => ok({ recordings: recorder.list({ limit: 100 }) }));
+  ipcMain.handle('rec:remove', (_e, { id }) => ok({ removed: recorder.remove(id, { deleteFile: true }) }));
+  ipcMain.handle('rec:reveal', (_e, { id }) => {
+    const r = store.getRecording(id);
+    if (r) shell.showItemInFolder(r.file);
+    else shell.openPath(recordingsDir());
+    return ok({});
+  });
+  ipcMain.handle('rec:state', () => ok({ recording: !!recSession, startedAt: recSession ? recSession.startedAt : null, id: recSession ? recSession.id : null }));
+
+  /* ---- 运行自检 ---- */
+  ipcMain.handle('diag:run', async () => {
+    const out = {
+      platform: process.platform,
+      arch: process.arch,
+      packaged: app.isPackaged,
+      appVersion: app.getVersion(),
+      versions: process.versions,
+      paths: { appData: appDataDir, recordings: recordingsDir(), shots: path.join(appDataDir, 'shots') },
+      hotkeys: [],
+      screens: [],
+      windowSources: null,
+      ocr: null,
+      writable: {},
+    };
+    try {
+      out.screens = screen.getAllDisplays().map((d) => ({
+        id: d.id,
+        bounds: d.bounds,
+        size: d.size,
+        scaleFactor: d.scaleFactor,
+        primary: d.id === screen.getPrimaryDisplay().id,
+      }));
+    } catch (e) {
+      out.screensError = e.message;
+    }
+    const hk = store.getConfig().hotkey || 'Control+Shift+A';
+    out.hotkeys = [
+      { name: '区域截图', accel: hk, registered: globalShortcut.isRegistered(hk) },
+      { name: '停止录制', accel: 'Control+Alt+R', registered: globalShortcut.isRegistered('Control+Alt+R') },
+      { name: '钉图穿透', accel: 'Control+Alt+P', registered: globalShortcut.isRegistered('Control+Alt+P') },
+    ];
+    try {
+      // 抓屏分辨率体检：请求的是物理像素，实际给回来的可能被系统压小（HiDPI 常见）
+      let captureCheck = null;
+      try {
+        const d = screen.getPrimaryDisplay();
+        const want = {
+          width: Math.round(d.size.width * d.scaleFactor),
+          height: Math.round(d.size.height * d.scaleFactor),
+        };
+        const probe = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: want, fetchWindowIcons: false });
+        const got = probe[0] ? probe[0].thumbnail.getSize() : { width: 0, height: 0 };
+        captureCheck = {
+          display: { w: d.size.width, h: d.size.height, scale: d.scaleFactor },
+          want,
+          got,
+          fullRes: !!got.width && got.width >= want.width * 0.98 && got.height >= want.height * 0.98,
+        };
+      } catch (e) {
+        captureCheck = { error: (e && e.message) || String(e) };
+      }
+
+      out.capture = captureCheck;
+      const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 32, height: 18 } });
+      out.screenSources = screens.map((s) => ({ id: s.id, name: s.name, display_id: s.display_id, empty: s.thumbnail.isEmpty() }));
+    } catch (e) {
+      out.screenSources = [];
+      out.screenSourcesError = e.message;
+    }
+    try {
+      const wins = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 32, height: 18 } });
+      out.windowSources = wins.length;
+    } catch (e) {
+      out.windowSourcesError = e.message;
+    }
+    try {
+      out.ocr = await ocrEngine.probe();
+    } catch (e) {
+      out.ocr = { ok: false, error: e.message };
+    }
+    [out.paths.appData, out.paths.recordings].forEach((dir) => {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const probeFile = path.join(dir, '.write-test');
+        fs.writeFileSync(probeFile, 'ok');
+        fs.unlinkSync(probeFile);
+        out.writable[dir] = true;
+      } catch (e) {
+        out.writable[dir] = false;
+      }
+    });
+    return ok(out);
+  });
+
+  /* ---- 系统 ---- */
+  ipcMain.handle('shell:reveal', (_e, p) => {
+    shell.showItemInFolder(p);
+    return ok({});
+  });
+  ipcMain.handle('shell:open', async (_e, p) => {
+    const err = await shell.openPath(p);
+    return err ? fail(err) : ok({});
+  });
+  ipcMain.handle('shell:openPath', async (_e, p) => {
+    const err = await shell.openPath(p);
+    return err ? fail(err) : ok({});
+  });
+
+  ipcMain.handle('demo:seed', async () => {
+    // 生成一份可试用的示例目录（不写入用户桌面）
+    const dir = path.join(appDataDir, 'demo-desktop');
+    fs.mkdirSync(dir, { recursive: true });
+    const samples = [
+      ['季度总结-2026Q3.docx', 24000],
+      ['产品需求评审.pdf', 180000],
+      ['团队合影.jpg', 320000],
+      ['会议录屏片段.mp4', 4200000],
+      ['接口文档.md', 8200],
+      ['图标资源.zip', 960000],
+      ['安装向导.exe', 1200000],
+      ['临时数据.csv', 15000],
+      ['设计稿终稿.png', 540000],
+      ['背景音乐.mp3', 3300000],
+    ];
+    samples.forEach(([name, size], i) => {
+      const p = path.join(dir, name);
+      if (!fs.existsSync(p)) fs.writeFileSync(p, Buffer.alloc(size, i + 48));
+    });
+    return ok({ path: dir });
+  });
+}
+
+/* ------------------------- 构建期回归截图 ------------------------- */
+
+async function runSmoke() {
+  try {
+    await wait(2200);
+    // 用示例目录跑一遍扫描 -> 预览，截取真实状态
+    await mainWindow.webContents.executeJavaScript("document.querySelector('#btnSeedDemo').click()");
+    await wait(2600);
+    const mainPng = await mainWindow.webContents.capturePage();
+    fs.writeFileSync(process.env.DESKFLOW_SMOKE_OUT, mainPng.toPNG());
+
+    const dir = path.dirname(process.env.DESKFLOW_SMOKE_OUT);
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"search\"]').click()");
+    await mainWindow.webContents.executeJavaScript(`
+      const i = document.querySelector('#searchInput');
+      i.value = '会议';
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+    `);
+    await wait(1100);
+    fs.writeFileSync(path.join(dir, 'search.png'), (await mainWindow.webContents.capturePage()).toPNG());
+
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"shots\"]').click()");
+    await wait(900);
+    fs.writeFileSync(path.join(dir, 'shots.png'), (await mainWindow.webContents.capturePage()).toPNG());
+
+    if (process.env.DESKFLOW_SMOKE_EDITOR_OUT) {
+      const sample = path.join(__dirname, '..', '..', 'assets', 'sample-screenshot.png');
+      if (fs.existsSync(sample)) {
+        const shot = shotService.create({ buffer: fs.readFileSync(sample), source: 'region', width: 1440, height: 900, index: false });
+        const win = openEditor(shot.id);
+        await new Promise((r) => win.webContents.once('did-finish-load', r));
+        await wait(2600);
+        await win.webContents.executeJavaScript(`
+          (async () => {
+            const cv = document.querySelector('#cv');
+            const r = cv.getBoundingClientRect();
+            const opt = { bubbles: true, clientX: r.left + 150, clientY: r.top + 120, pointerId: 1, button: 0 };
+            document.querySelector('[data-tool="mosaic"]').click();
+            cv.dispatchEvent(new PointerEvent('pointerdown', opt));
+            cv.dispatchEvent(new PointerEvent('pointermove', Object.assign({}, opt, { clientX: r.left + 520, clientY: r.top + 210 })));
+            cv.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, opt, { clientX: r.left + 520, clientY: r.top + 210 })));
+            document.querySelector('[data-tool="rect"]').click();
+            cv.dispatchEvent(new PointerEvent('pointerdown', Object.assign({}, opt, { clientX: r.left + 120, clientY: r.top + 400 })));
+            cv.dispatchEvent(new PointerEvent('pointermove', Object.assign({}, opt, { clientX: r.left + 760, clientY: r.top + 520 })));
+            cv.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, opt, { clientX: r.left + 760, clientY: r.top + 520 })));
+          })();
+        `);
+        await wait(900);
+        const edPng = await win.webContents.capturePage();
+        fs.writeFileSync(process.env.DESKFLOW_SMOKE_EDITOR_OUT, edPng.toPNG());
+      }
+    }
+  } catch (e) {
+    console.error('SMOKE_FAILED', e && e.stack);
+  } finally {
+    app.quit();
+  }
+}
+
+/* ------------------------- 生命周期 ------------------------- */
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    app.setAppUserModelId('com.deskflow.workbench');
+    appDataDir = path.join(app.getPath('userData'), 'data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+    store = new Store(path.join(appDataDir, 'db.json'));
+    shotService = new ShotService({ store, appDataDir });
+    recorder = new Recorder({ store, getDir: recordingsDir });
+
+    // 屏幕录制：由主进程直接指定捕获源，不弹 Chromium 自带的选源框
+    try {
+      session.defaultSession.setDisplayMediaRequestHandler(
+        async (request, callback) => {
+          try {
+            const cursor = screen.getCursorScreenPoint();
+            const display = screen.getDisplayNearestPoint(cursor);
+            const source = await captureScreenOfDisplay(display);
+            if (!source) return callback({});
+            const opts = { video: source };
+            if (request.audioRequested) {
+              if (process.platform === 'win32') opts.audio = 'loopback';
+            }
+            callback(opts);
+          } catch (_) {
+            callback({});
+          }
+        },
+        { useSystemPicker: false }
+      );
+    } catch (e) {
+      console.error('setDisplayMediaRequestHandler failed', e && e.message);
+    }
+
+    registerIpc();
+    createMainWindow();
+    createTray();
+
+    if (process.platform === 'win32') {
+      Menu.setApplicationMenu(null);
+    }
+
+    applyHotkeys();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    });
+
+    // 仅用于构建期回归截图（不影响正常启动）
+    if (process.env.DESKFLOW_SMOKE_OUT) runSmoke();
+
+    // 仅用于开发期端到端验证（不影响正常启动）
+    if (process.env.DESKFLOW_E2E) {
+      console.log('E2E: hook fired');
+      Promise.resolve(require(path.join(__dirname, '..', '..', 'tests', 'e2e-capture.js'))({
+        app,
+        BrowserWindow,
+        startRegionCapture,
+        startFullscreenCapture,
+        createPinWindow,
+        shotService,
+        store,
+        listWindowSources,
+        stopRecording,
+        recorder,
+        openOverlay,
+        trayRef: () => tray,
+        overlayRef: () => overlayWindow,
+        trayMenuLabels: () => buildTrayMenu().items.map((i) => i.label || ''),
+        hudRef: () => recHud,
+      })).catch((e) => console.error('E2E_HOOK_FAILED', e && (e.stack || e.message)));
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    // 有托盘时常驻后台，只有托盘「退出」才真正结束
+    if (process.platform !== 'darwin' && !tray) app.quit();
+  });
+
+  app.on('before-quit', () => {
+    app.isQuitting = true;
+  });
+
+  app.on('will-quit', () => {
+    if (recSession && recorder) {
+      try {
+        recorder.cancel(recSession.id);
+      } catch (_) {}
+    }
+    globalShortcut.unregisterAll();
+    if (store) store.flush();
+  });
+}

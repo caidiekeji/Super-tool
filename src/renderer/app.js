@@ -1,0 +1,1731 @@
+'use strict';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const API = window.api;
+
+const state = {
+  config: {},
+  stats: {},
+  rules: [],
+  files: [],
+  plan: null,
+  filter: 'all',
+  categories: [],
+  activeCategory: null,
+  shots: [],
+  view: 'organize',
+  scanInfo: null,
+  busy: 0,
+};
+
+/* ------------------------------ 工具 ------------------------------ */
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
+}
+
+function bytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return v + ' B';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(0) + ' KB';
+  if (v < 1024 * 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + ' MB';
+  return (v / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+
+function fmtTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fmtClock(ts) {
+  const d = new Date(ts);
+  const p = (x) => String(x).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function toFileUrl(p) {
+  if (!p) return '';
+  const norm = String(p).replace(/\\/g, '/');
+  return 'file:///' + encodeURI(norm).replace(/^\/+/, '');
+}
+
+function extClass(ext) {
+  const e = String(ext || '').toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'heic', 'avif', 'ico'].includes(e)) return 'img';
+  if (['doc', 'docx', 'pdf', 'txt', 'md', 'rtf', 'epub'].includes(e)) return 'doc';
+  if (['xls', 'xlsx', 'csv', 'ppt', 'pptx'].includes(e)) return 'doc';
+  if (['mp4', 'mov', 'mkv', 'avi', 'wmv', 'webm', 'm4v'].includes(e)) return 'vid';
+  if (['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg'].includes(e)) return 'aud';
+  if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'iso'].includes(e)) return 'zip';
+  return '';
+}
+
+function iconLabel(ext) {
+  const e = String(ext || '').trim();
+  if (!e) return '·';
+  return e.slice(0, 3);
+}
+
+function toast(message, type = 'info', title = '') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.innerHTML = `<div class="bar"></div><div>${title ? `<b>${esc(title)}</b>` : ''}<span>${esc(message)}</span></div>`;
+  $('#toasts').appendChild(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 220);
+  }, type === 'err' ? 6200 : 3600);
+}
+
+function busy(on, text) {
+  if (on) {
+    state.busy += 1;
+    $('#busyText').textContent = text || '处理中…';
+    $('#busy').classList.remove('hidden');
+  } else {
+    state.busy = Math.max(0, state.busy - 1);
+    if (!state.busy) $('#busy').classList.add('hidden');
+  }
+}
+
+function setBusyText(t) {
+  $('#busyText').textContent = t;
+}
+
+/* ------------------------------ 弹窗 ------------------------------ */
+function openModal({ title, body, footer = [], width }) {
+  const root = $('#modalRoot');
+  root.classList.remove('hidden');
+  root.innerHTML = '';
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  if (width) modal.style.width = width;
+  modal.innerHTML = `
+    <div class="modal-head">
+      <h3>${esc(title)}</h3>
+      <button class="icon-btn" data-close="1" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">${body}</div>
+    ${footer.length ? '<div class="modal-foot"></div>' : ''}
+  `;
+  const close = () => {
+    root.classList.add('hidden');
+    root.innerHTML = '';
+  };
+  modal.querySelector('[data-close]').addEventListener('click', close);
+  root.onclick = (e) => {
+    if (e.target === root) close();
+  };
+  const foot = modal.querySelector('.modal-foot');
+  (footer || []).forEach((btn) => {
+    const b = document.createElement('button');
+    b.className = 'btn ' + (btn.cls || 'ghost');
+    b.textContent = btn.label;
+    b.addEventListener('click', () => btn.onClick && btn.onClick(close));
+    foot.appendChild(b);
+  });
+  root.appendChild(modal);
+  return { modal, close };
+}
+
+/* ------------------------------ 主题 / 导航 ------------------------------ */
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
+  $$('#themeSeg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.theme === (theme || 'dark')));
+}
+
+function switchView(view) {
+  state.view = view;
+  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
+  if (view === 'categories') loadCategories();
+  if (view === 'shots') loadShots();
+  if (view === 'record') loadRecordings();
+  if (view === 'history') loadHistory();
+  if (view === 'settings') loadSettings();
+}
+
+/* ------------------------------ 规则 ------------------------------ */
+function renderRules() {
+  const box = $('#ruleList');
+  if (!state.rules.length) {
+    box.innerHTML = '<p class="hint" style="padding:8px 4px">暂无规则，点击下方新增或恢复默认。</p>';
+    return;
+  }
+  box.innerHTML = state.rules
+    .map((r, idx) => {
+      const conds = (r.conditions || [])
+        .map((c, ci) => {
+          let valueHtml = '';
+          if (c.type === 'ext') {
+            valueHtml = `<input data-c="${ci}" data-k="values" value="${esc((c.values || []).join(', '))}" placeholder="jpg, png, pdf" />`;
+          } else if (c.type === 'nameRegex') {
+            valueHtml = `<input data-c="${ci}" data-k="pattern" value="${esc(c.pattern || '')}" placeholder="^Invoice_.*\\.pdf$" />`;
+          } else if (c.type === 'size') {
+            valueHtml = `<div class="cond-pair">
+                <input type="number" min="0" data-c="${ci}" data-k="min" value="${c.min ? Math.round(c.min / 1024 / 1024) : ''}" placeholder="最小 MB" />
+                <input type="number" min="0" data-c="${ci}" data-k="max" value="${c.max ? Math.round(c.max / 1024 / 1024) : ''}" placeholder="最大 MB" />
+              </div>`;
+          } else if (c.type === 'mtime') {
+            valueHtml = `<div class="cond-pair">
+                <input type="date" data-c="${ci}" data-k="from" value="${c.from ? new Date(c.from).toISOString().slice(0, 10) : ''}" />
+                <input type="date" data-c="${ci}" data-k="to" value="${c.to ? new Date(c.to).toISOString().slice(0, 10) : ''}" />
+              </div>`;
+          }
+          const typeLabel = { ext: '扩展名', nameRegex: '文件名正则', size: '大小', mtime: '修改时间' }[c.type] || c.type;
+          return `<div class="rule-cond">
+              <select data-c="${ci}" data-k="type">
+                ${['ext', 'nameRegex', 'size', 'mtime']
+                  .map((t) => `<option value="${t}" ${c.type === t ? 'selected' : ''}>${{ ext: '扩展名', nameRegex: '文件名正则', size: '大小', mtime: '修改时间' }[t]}</option>`)
+                  .join('')}
+              </select>
+              ${valueHtml}
+              <button class="icon-x" data-act="delCond" data-ri="${idx}" data-ci="${ci}" title="删除条件">×</button>
+            </div>`;
+        })
+        .join('');
+      return `<div class="rule-card ${r.enabled === false ? 'off' : ''}" data-ri="${idx}">
+        <div class="rule-top">
+          <input class="rule-name" data-k="name" value="${esc(r.name)}" />
+          <label class="check"><input type="checkbox" data-k="enabled" ${r.enabled !== false ? 'checked' : ''} /></label>
+        </div>
+        <div class="rule-target"><span>目标</span><input data-k="target" value="${esc(r.target)}" /></div>
+        <div class="rule-meta">
+          <select class="input" style="height:26px;font-size:11px;padding:0 6px;width:110px" data-k="matchMode">
+            <option value="all" ${r.matchMode !== 'any' ? 'selected' : ''}>全部满足</option>
+            <option value="any" ${r.matchMode === 'any' ? 'selected' : ''}>任一满足</option>
+          </select>
+          <span>${(r.conditions || []).length} 个条件</span>
+        </div>
+        ${conds}
+        <button class="btn tiny dashed" data-act="addCond" data-ri="${idx}">+ 条件</button>
+      </div>`;
+    })
+    .join('');
+}
+
+let rulesSaveTimer = null;
+function saveRules() {
+  clearTimeout(rulesSaveTimer);
+  rulesSaveTimer = setTimeout(() => {
+    API.setConfig({ rules: state.rules });
+  }, 350);
+}
+
+$('#ruleList').addEventListener('input', (e) => {
+  const card = e.target.closest('.rule-card');
+  if (!card) return;
+  const ri = Number(card.dataset.ri);
+  const rule = state.rules[ri];
+  if (!rule) return;
+  const k = e.target.dataset.k;
+  if (!k) return;
+  const ci = e.target.dataset.c;
+  if (ci != null) {
+    const cond = rule.conditions[Number(ci)];
+    const key = e.target.dataset.k;
+    if (key === 'values') cond.values = e.target.value.split(/[,，\s]+/).map((s) => s.replace(/^\./, '').toLowerCase()).filter(Boolean);
+    else if (key === 'min' || key === 'max') cond[key] = Math.round(Number(e.target.value || 0) * 1024 * 1024);
+    else if (key === 'from' || key === 'to') cond[key] = e.target.value ? new Date(e.target.value + 'T00:00:00').getTime() : 0;
+    else cond[key] = e.target.value;
+  } else if (k === 'name' || k === 'target' || k === 'matchMode') {
+    rule[k] = e.target.value;
+  }
+  saveRules();
+});
+
+$('#ruleList').addEventListener('change', (e) => {
+  const card = e.target.closest('.rule-card');
+  if (!card) return;
+  const ri = Number(card.dataset.ri);
+  const rule = state.rules[ri];
+  if (!rule) return;
+  const k = e.target.dataset.k;
+  if (k === 'enabled') {
+    rule.enabled = e.target.checked;
+    card.classList.toggle('off', !rule.enabled);
+  } else if (k === 'type') {
+    const ci = Number(e.target.dataset.c);
+    const type = e.target.value;
+    rule.conditions[ci] = { type };
+    if (type === 'ext') rule.conditions[ci].values = ['jpg'];
+    if (type === 'nameRegex') rule.conditions[ci].pattern = '';
+    renderRules();
+  }
+  saveRules();
+});
+
+$('#ruleList').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const ri = Number(btn.dataset.ri);
+  const rule = state.rules[ri];
+  if (!rule) return;
+  if (btn.dataset.act === 'delCond') {
+    rule.conditions.splice(Number(btn.dataset.ci), 1);
+    renderRules();
+    saveRules();
+  }
+  if (btn.dataset.act === 'addCond') {
+    rule.conditions = rule.conditions || [];
+    rule.conditions.push({ type: 'ext', values: ['png'] });
+    renderRules();
+    saveRules();
+  }
+});
+
+$('#btnAddRule').addEventListener('click', () => {
+  state.rules.push({
+    id: 'U' + Date.now().toString(36),
+    name: '新规则',
+    enabled: true,
+    matchMode: 'all',
+    conditions: [{ type: 'ext', values: ['pdf'] }],
+    target: '新文件夹',
+  });
+  renderRules();
+  saveRules();
+  $('#ruleList').scrollTop = 99999;
+});
+
+$('#btnResetRules').addEventListener('click', async () => {
+  const res = await API.rulesDefaults();
+  state.rules = res.rules;
+  renderRules();
+  saveRules();
+  toast('已恢复默认规则', 'ok');
+});
+
+/* ------------------------------ 扫描 / 预览 ------------------------------ */
+function renderScanMeta(info) {
+  if (!info) {
+    $('#scanMeta').innerHTML = '';
+    return;
+  }
+  const parts = [
+    `<span class="meta-pill">扫描用时 <b>${info.durationMs} ms</b></span>`,
+    `<span class="meta-pill">文件 <b>${info.files.length}</b></span>`,
+    `<span class="meta-pill">合计 <b>${bytes(info.files.reduce((s, f) => s + f.size, 0))}</b></span>`,
+  ];
+  if (info.skipped && info.skipped.length) {
+    parts.push(`<span class="meta-pill warn">跳过 <b>${info.skipped.length}</b>（权限/不可读）</span>`);
+  }
+  $('#scanMeta').innerHTML = parts.join('');
+}
+
+async function scan() {
+  const root = state.config.rootDir;
+  if (!root) {
+    toast('请先选择目标目录', 'warn');
+    return;
+  }
+  busy(true, '正在读取目录元数据（只读，不改动文件）…');
+  try {
+    const depth = $('#depthToggle').checked ? 3 : 0;
+    const res = await API.scan({ root, depth });
+    if (!res.ok) throw new Error(res.error);
+    state.files = res.files;
+    state.scanInfo = res;
+    renderScanMeta(res);
+    await buildPlan();
+    if (!res.files.length) toast('目录里没有可整理的文件', 'warn');
+    else toast(`扫描完成：${res.files.length} 个文件 / ${res.durationMs} ms`, 'ok');
+  } catch (e) {
+    toast(e.message || String(e), 'err', '扫描失败');
+  } finally {
+    busy(false);
+  }
+}
+
+async function buildPlan() {
+  if (!state.files.length) {
+    state.plan = null;
+    renderPreview();
+    return;
+  }
+  const res = await API.plan({ rootDir: state.config.rootDir, files: state.files, rules: state.rules, mode: 'move' });
+  if (!res.ok) {
+    toast(res.error, 'err', '生成预览失败');
+    return;
+  }
+  state.plan = res;
+  renderPreview();
+}
+
+function renderPreview() {
+  const plan = state.plan;
+  const table = $('#previewTable');
+  const empty = $('#previewEmpty');
+  if (!plan || !plan.items.length) {
+    table.classList.add('hidden');
+    empty.classList.remove('hidden');
+    $('#planStats').textContent = '—';
+    $('#btnExecute').disabled = true;
+    return;
+  }
+  empty.classList.add('hidden');
+  table.classList.remove('hidden');
+
+  let items = plan.items;
+  if (state.filter === 'matched') items = items.filter((i) => i.status === 'pending');
+  if (state.filter === 'conflict') items = items.filter((i) => i.conflictWith.length);
+  if (state.filter === 'unmatched') items = items.filter((i) => i.status === 'unmatched');
+  const slice = items.slice(0, 400);
+
+  $('#previewBody').innerHTML = slice
+    .map((it) => {
+      const cls = [it.selected === false ? 'excluded' : '', it.conflictWith.length ? 'conflict' : ''].filter(Boolean).join(' ');
+      const target = it.targetFolder ? `<span class="chip">${esc(it.targetFolder)}</span>` : '<span class="dim">保持不动</span>';
+      const rule = it.ruleName ? esc(it.ruleName) : '<span class="dim">未命中</span>';
+      const conflict = it.conflictWith.length
+        ? `<div class="file-sub" style="color:var(--warn)">冲突：${esc(it.conflictWith.join('、'))}</div>`
+        : '';
+      return `<tr class="${cls}" data-src="${esc(it.src)}">
+        <td class="col-check"><input type="checkbox" data-act="sel" ${it.selected ? 'checked' : ''} ${it.status === 'unmatched' ? 'disabled' : ''} /></td>
+        <td>
+          <div class="file-cell">
+            <span class="file-ico ${extClass(it.ext)}">${esc(iconLabel(it.ext))}</span>
+            <div style="min-width:0">
+              <div class="file-name" title="${esc(it.src)}">${esc(it.name)}</div>
+              ${conflict}
+            </div>
+          </div>
+        </td>
+        <td class="col-size num dim">${bytes(it.size)}</td>
+        <td class="col-time num dim">${fmtTime(it.mtime)}</td>
+        <td>${target}</td>
+        <td class="dim">${rule}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const selected = plan.items.filter((i) => i.selected && i.status !== 'unmatched');
+  const selSize = selected.reduce((s, i) => s + i.size, 0);
+  $('#planStats').innerHTML = [
+    `<span>已选 <b class="num">${selected.length}</b> / ${plan.items.length}</span>`,
+    `<span>合计 <b class="num">${bytes(selSize)}</b></span>`,
+    plan.summary.conflicts ? `<span style="color:var(--warn)">冲突 ${plan.summary.conflicts}</span>` : '',
+    plan.summary.unmatched ? `<span class="dim">未命中 ${plan.summary.unmatched}</span>` : '',
+    items.length > 400 ? `<span class="dim">（列表仅显示前 400 条）</span>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+  $('#btnExecute').disabled = selected.length === 0;
+  const allSel = selected.length === plan.items.filter((i) => i.status !== 'unmatched').length;
+  const box = $('#checkAll');
+  box.checked = allSel && selected.length > 0;
+  box.indeterminate = !allSel && selected.length > 0;
+}
+
+$('#previewBody').addEventListener('change', (e) => {
+  if (!e.target.matches('[data-act="sel"]')) return;
+  const tr = e.target.closest('tr');
+  const item = state.plan.items.find((i) => i.src === tr.dataset.src);
+  if (!item) return;
+  item.selected = e.target.checked;
+  tr.classList.toggle('excluded', !item.selected);
+  renderPreview();
+});
+
+$('#checkAll').addEventListener('change', (e) => {
+  const on = e.target.checked;
+  state.plan.items.forEach((i) => {
+    if (i.status !== 'unmatched') i.selected = on;
+  });
+  renderPreview();
+});
+
+$('#previewFilter').addEventListener('click', (e) => {
+  const b = e.target.closest('.seg-item');
+  if (!b) return;
+  state.filter = b.dataset.filter;
+  $$('#previewFilter .seg-item').forEach((x) => x.classList.toggle('active', x === b));
+  renderPreview();
+});
+
+$('#btnClearPlan').addEventListener('click', () => {
+  state.plan = null;
+  state.files = [];
+  state.scanInfo = null;
+  renderPreview();
+  renderScanMeta(null);
+});
+
+$('#btnScan').addEventListener('click', scan);
+$('#btnPickRoot').addEventListener('click', async () => {
+  const res = await API.pickFolder();
+  if (!res.ok) return;
+  state.config.rootDir = res.path;
+  await API.setConfig({ rootDir: res.path });
+  $('#rootPath').textContent = res.path;
+  toast('目标目录已切换', 'ok');
+});
+$('#btnOpenRoot').addEventListener('click', () => API.open(state.config.rootDir));
+$('#btnSeedDemo').addEventListener('click', async () => {
+  const res = await API.seedDemo();
+  if (!res.ok) return toast(res.error, 'err');
+  state.config.rootDir = res.path;
+  await API.setConfig({ rootDir: res.path });
+  $('#rootPath').textContent = res.path;
+  toast('已生成示例目录，正在扫描', 'ok');
+  scan();
+});
+
+async function executePlan(mode) {
+  if (!state.plan) return;
+  const items = state.plan.items.filter((i) => i.selected && i.status !== 'unmatched');
+  if (!items.length) return toast('没有勾选任何文件', 'warn');
+  if (mode === 'move') {
+    const go = await new Promise((resolve) => {
+      openModal({
+        title: '确认执行整理',
+        body: `<p style="margin:0 0 8px;color:var(--text-2)">即将移动 <b>${items.length}</b> 个文件到「${esc(state.config.rootDir)}」下的分类文件夹。</p>
+          <p class="hint" style="margin:0">执行记录会写入批次日志，可在「执行记录与回撤」里整体回撤；回撤只恢复未变更的文件，已变更的文件会被跳过并报告。</p>`,
+        footer: [
+          { label: '取消', onClick: (close) => { close(); resolve(false); } },
+          { label: '确认执行', cls: 'primary', onClick: (close) => { close(); resolve(true); } },
+        ],
+      });
+    });
+    if (!go) return;
+  }
+  busy(true, mode === 'move' ? '正在执行整理…' : '正在建立虚拟分类…');
+  try {
+    const res = await API.execute({ items, rootDir: state.config.rootDir, mode, rules: state.rules });
+    if (!res.ok) throw new Error(res.error);
+    showExecuteResult(res, mode);
+    await loadBatches();
+    await scanQuiet();
+  } catch (e) {
+    toast(e.message || String(e), 'err', '执行失败');
+  } finally {
+    busy(false);
+  }
+}
+
+async function scanQuiet() {
+  const res = await API.scan({ root: state.config.rootDir, depth: $('#depthToggle').checked ? 3 : 0 });
+  if (res.ok) {
+    state.files = res.files;
+    state.scanInfo = res;
+    renderScanMeta(res);
+    await buildPlan();
+  }
+}
+
+function showExecuteResult(res, mode) {
+  const s = res.summary;
+  const rows = (res.results || [])
+    .filter((r) => r.status !== 'done')
+    .slice(0, 60)
+    .map((r) => `<div>${esc(r.src)}<br /><span style="color:var(--danger)">${esc(r.error || r.status)}</span></div>`)
+    .join('');
+  openModal({
+    title: mode === 'virtual' ? '虚拟分类已建立' : '整理完成',
+    body: `<div class="meta-row" style="margin-top:0">
+        <span class="meta-pill">成功 <b>${s.done}</b></span>
+        <span class="meta-pill">跳过 <b>${s.skipped}</b></span>
+        <span class="meta-pill warn">失败 <b>${s.failed}</b></span>
+        <span class="meta-pill">耗时 <b>${s.durationMs} ms</b></span>
+      </div>
+      <p class="hint">批次号 <span class="mono">${esc(res.batchId)}</span>，可在下方「执行记录与回撤」中查看明细或回撤。</p>
+      ${rows ? `<div class="report">${rows}</div>` : ''}`,
+    footer: [{ label: '知道了', cls: 'primary', onClick: (close) => close() }],
+  });
+}
+
+$('#btnExecute').addEventListener('click', () => executePlan('move'));
+$('#btnVirtualMode').addEventListener('click', () => {
+  openModal({
+    title: '仅建立虚拟分类',
+    body: `<p style="margin:0 0 8px;color:var(--text-2)">不移动任何文件，只按规则把文件登记到虚拟分类里。之后可在「分类」页固化成真实文件夹。</p>
+      <p class="hint" style="margin:0">虚拟分类可以单独撤销，撤销不会影响磁盘上的文件。</p>`,
+    footer: [
+      { label: '取消', onClick: (close) => close() },
+      { label: '建立分类', cls: 'primary', onClick: (close) => { close(); executePlan('virtual'); } },
+    ],
+  });
+});
+
+/* ------------------------------ 批次 ------------------------------ */
+async function loadBatches() {
+  const res = await API.batches();
+  if (!res.ok) return;
+  const box = $('#batchList');
+  if (!res.batches.length) {
+    box.innerHTML = '<p class="hint" style="padding:4px 2px">还没有执行记录。</p>';
+    return;
+  }
+  const statusText = {
+    draft: '草稿', previewed: '已预览', executing: '执行中', completed: '已完成',
+    partial: '部分完成', failed: '失败', rolled_back: '已回撤', partially_rolled_back: '部分回撤',
+  };
+  const statusCls = {
+    completed: 'ok', partial: 'warn', failed: 'danger', rolled_back: 'brand', partially_rolled_back: 'warn', executing: 'brand',
+  };
+  box.innerHTML = res.batches
+    .map((b) => {
+      const s = b.summary || {};
+      const canRollback = ['completed', 'partial', 'partially_rolled_back', 'rolled_back'].includes(b.status) && b.ops > 0 && b.status !== 'rolled_back';
+      return `<div class="batch">
+        <span class="batch-id">${esc(b.id)}</span>
+        <div class="batch-main">
+          <div class="batch-title">
+            <span class="badge ${statusCls[b.status] || ''}">${statusText[b.status] || b.status}</span>
+            <span>${b.mode === 'virtual' ? '虚拟分类' : '移动整理'}</span>
+            <span class="dim">${fmtTime(b.created_at)}</span>
+          </div>
+          <div class="batch-meta">${
+            s.total != null
+              ? `成功 ${s.done || 0} · 跳过 ${s.skipped || 0} · 失败 ${s.failed || 0} · ${s.durationMs || 0} ms`
+              : `操作 ${b.ops} 条`
+          }</div>
+        </div>
+        <div class="batch-actions">
+          <button class="btn tiny ghost" data-act="detail" data-id="${esc(b.id)}">明细</button>
+          ${canRollback ? `<button class="btn tiny danger" data-act="rollback" data-id="${esc(b.id)}">回撤</button>` : ''}
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+$('#batchList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  if (btn.dataset.act === 'detail') {
+    const res = await API.batchDetail(id);
+    if (!res.ok) return toast(res.error, 'err');
+    const rows = res.operations
+      .slice(0, 300)
+      .map((o) => {
+        const stateTxt = { done: '已执行', skipped: '跳过', failed: '失败', rolled_back: '已回撤', pending: '待执行' }[o.status] || o.status;
+        return `<div><span class="mono">#${o.id}</span> <span class="badge ${o.status === 'done' ? 'ok' : o.status === 'failed' ? 'danger' : ''}">${stateTxt}</span>
+          <div class="dupe-path">${esc(o.src_path)}${o.dst_path ? ' → ' + esc(o.dst_path) : ''}</div>
+          ${o.error ? `<div style="color:var(--danger)">${esc(o.error)}</div>` : ''}</div>`;
+      })
+      .join('');
+    openModal({
+      title: '批次明细 · ' + id,
+      body: `<div class="report" style="max-height:420px">${rows || '<p class="hint">没有操作记录</p>'}</div>`,
+      footer: [{ label: '关闭', onClick: (close) => close() }],
+    });
+    return;
+  }
+  if (btn.dataset.act === 'rollback') {
+    const go = await new Promise((resolve) => {
+      openModal({
+        title: '确认回撤',
+        body: `<p style="margin:0 0 8px;color:var(--text-2)">将按操作逆序把文件移回原位。</p>
+          <p class="hint" style="margin:0">回撤前会比对文件内容哈希：你改动过的文件会跳过并报告，不会被覆盖。</p>`,
+        footer: [
+          { label: '取消', onClick: (close) => { close(); resolve(false); } },
+          { label: '回撤', cls: 'danger', onClick: (close) => { close(); resolve(true); } },
+        ],
+      });
+    });
+    if (!go) return;
+    busy(true, '正在回撤…');
+    try {
+      const res = await API.rollback(id);
+      if (!res.ok) throw new Error(res.error);
+      const skipped = (res.skipped || []).map((s) => `<div>${esc(s.path)}<br /><span style="color:var(--warn)">${esc(s.reason)}</span></div>`).join('');
+      openModal({
+        title: '回撤结果',
+        body: `<div class="meta-row" style="margin-top:0">
+            <span class="meta-pill">已恢复 <b>${res.restored}</b></span>
+            <span class="meta-pill warn">跳过 <b>${res.skipped.length}</b></span>
+            <span class="meta-pill">失败 <b>${res.failed.length}</b></span>
+            <span class="meta-pill">${esc(res.status === 'rolled_back' ? '完全回撤' : '部分回撤')}</span>
+          </div>
+          ${skipped ? `<div class="report">${skipped}</div>` : '<p class="hint">全部文件均已恢复原位置。</p>'}`,
+        footer: [{ label: '好', cls: 'primary', onClick: (close) => close() }],
+      });
+      await loadBatches();
+      await scanQuiet();
+    } catch (err) {
+      toast(err.message || String(err), 'err', '回撤失败');
+    } finally {
+      busy(false);
+    }
+  }
+});
+
+$('#btnRefreshBatches').addEventListener('click', loadBatches);
+
+/* ------------------------------ 分类 ------------------------------ */
+async function loadCategories() {
+  const res = await API.listCategories();
+  if (!res.ok) return;
+  state.categories = res.categories;
+  const box = $('#catList');
+  if (!res.categories.length) {
+    box.innerHTML = '<p class="hint" style="padding:8px 4px">还没有分类。执行「仅建立虚拟分类」或在此新建。</p>';
+    return;
+  }
+  box.innerHTML = res.categories
+    .map(
+      (c) => `<div class="cat-item ${state.activeCategory === c.id ? 'active' : ''}" data-id="${c.id}">
+        <span>${esc(c.path.join(' / '))}</span><span class="count">${c.count}</span>
+      </div>`
+    )
+    .join('');
+  if (state.activeCategory) await loadMembers(state.activeCategory);
+}
+
+$('#catList').addEventListener('click', (e) => {
+  const item = e.target.closest('.cat-item');
+  if (!item) return;
+  state.activeCategory = Number(item.dataset.id);
+  $$('#catList .cat-item').forEach((x) => x.classList.toggle('active', x === item));
+  loadMembers(state.activeCategory);
+});
+
+async function loadMembers(id) {
+  const res = await API.categoryMembers(id);
+  if (!res.ok) return;
+  const cat = state.categories.find((c) => c.id === id);
+  $('#catTitle').textContent = cat ? cat.path.join(' / ') : '分类';
+  $('#catHint').textContent = `${res.members.length} 个文件 · ${bytes(res.members.reduce((s, m) => s + (m.size || 0), 0))}`;
+  $('#btnSolidify').disabled = res.members.length === 0;
+  $('#catEmpty').classList.toggle('hidden', res.members.length > 0);
+  $('#catStats').textContent = res.members.length ? `固化将在目标目录下创建「${cat ? cat.path.join('/') : ''}」并移动文件` : '—';
+  $('#catMembers').innerHTML = res.members
+    .map(
+      (m) => `<tr>
+        <td><div class="file-cell">
+          <span class="file-ico ${extClass(m.ext)}">${esc(iconLabel(m.ext))}</span>
+          <div style="min-width:0">
+            <div class="file-name" title="${esc(m.path)}">${esc(m.name)}</div>
+            <div class="file-sub">${m.exists ? '' : '文件已不在原位置'} ${m.source_type === 'screenshot' ? '· 截图' : ''}</div>
+          </div>
+        </div></td>
+        <td class="col-size num dim">${bytes(m.size)}</td>
+        <td class="col-time num dim">${fmtTime(m.mtime)}</td>
+        <td class="col-act">
+          <button class="btn tiny ghost" data-act="open" data-path="${esc(m.path)}">打开</button>
+          <button class="btn tiny ghost" data-act="rm" data-fid="${m.id}">移除</button>
+        </td>
+      </tr>`
+    )
+    .join('');
+}
+
+$('#catMembers').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  if (btn.dataset.act === 'open') return API.open(btn.dataset.path);
+  if (btn.dataset.act === 'rm') {
+    await API.removeMember({ categoryId: state.activeCategory, fileId: Number(btn.dataset.fid) });
+    await loadMembers(state.activeCategory);
+    await loadCategories();
+  }
+});
+
+$('#btnNewCategory').addEventListener('click', () => {
+  openModal({
+    title: '新建分类',
+    body: `<div class="field"><label>分类名称</label><input class="input" id="newCatName" placeholder="例如：合同 / 截图素材" /></div>
+      <p class="hint">虚拟分类只是索引关系，不会在磁盘上创建文件夹。</p>`,
+    footer: [
+      { label: '取消', onClick: (close) => close() },
+      {
+        label: '创建',
+        cls: 'primary',
+        onClick: async (close) => {
+          const name = $('#newCatName').value.trim();
+          if (!name) return toast('分类名不能为空', 'warn');
+          const res = await API.createCategory({ name });
+          close();
+          if (!res.ok) return toast(res.error, 'err');
+          toast('分类已创建', 'ok');
+          state.activeCategory = res.category.id;
+          await loadCategories();
+        },
+      },
+    ],
+  });
+  setTimeout(() => $('#newCatName') && $('#newCatName').focus(), 30);
+});
+
+$('#btnSolidify').addEventListener('click', async () => {
+  const id = state.activeCategory;
+  if (!id) return;
+  const cat = state.categories.find((c) => c.id === id);
+  const go = await new Promise((resolve) => {
+    openModal({
+      title: '固化分类到磁盘',
+      body: `<p style="margin:0 0 8px;color:var(--text-2)">将在「${esc(state.config.rootDir)}」下创建 <b>${esc(cat ? cat.path.join('/') : '')}</b>，并把这 ${cat ? cat.count : 0} 个文件移进去。</p>
+        <p class="hint" style="margin:0">固化会生成一个新的移动批次，可整体回撤；回撤后虚拟分类关系自动恢复。</p>`,
+      footer: [
+        { label: '取消', onClick: (close) => { close(); resolve(false); } },
+        { label: '固化', cls: 'primary', onClick: (close) => { close(); resolve(true); } },
+      ],
+    });
+  });
+  if (!go) return;
+  busy(true, '正在固化…');
+  try {
+    const res = await API.solidify({ categoryId: id, rootDir: state.config.rootDir });
+    if (!res.ok) throw new Error(res.error);
+    toast(res.message || `已固化 ${res.summary ? res.summary.done : 0} 个文件`, 'ok');
+    await loadCategories();
+    await loadBatches();
+    await scanQuiet();
+  } catch (e) {
+    toast(e.message || String(e), 'err', '固化失败');
+  } finally {
+    busy(false);
+  }
+});
+
+/* ------------------------------ 搜索 ------------------------------ */
+let searchTimer = null;
+$('#searchInput').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  searchTimer = setTimeout(() => runSearch(q), 180);
+});
+
+async function runSearch(q) {
+  if (!q) {
+    $('#searchTook').textContent = '';
+    $('#searchResults').innerHTML = `<div class="empty"><p>输入关键词开始搜索</p><span>支持中文双字与英文单词组合，OCR 文本与文件名同权重检索。</span></div>`;
+    return;
+  }
+  const res = await API.search(q, 120);
+  if (!res.ok) return toast(res.error, 'err');
+  $('#searchTook').textContent = `${res.results.length} 条 · ${res.tookMs} ms`;
+  if (!res.results.length) {
+    $('#searchResults').innerHTML = `<div class="empty"><p>没有找到匹配内容</p><span>截图需要先完成 OCR（保存后几秒内自动完成）。</span></div>`;
+    return;
+  }
+  const hl = (text) => {
+    let out = esc(text);
+    q.split(/\s+/).filter(Boolean).forEach((t) => {
+      const safe = esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(safe, 'gi'), (m) => `<mark>${m}</mark>`);
+    });
+    return out;
+  };
+  $('#searchResults').innerHTML = res.results
+    .map((r) => {
+      const isImg = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(String(r.ext).toLowerCase());
+      const thumb = isImg
+        ? `<img class="thumb" src="${toFileUrl(r.path)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'thumb',textContent:'无预览'}))" />`
+        : `<div class="thumb">${esc(iconLabel(r.ext))}</div>`;
+      return `<div class="result">
+        ${thumb}
+        <div class="result-main">
+          <div class="result-title">
+            <span class="name">${hl(r.name)}</span>
+            ${r.source_type === 'screenshot' ? '<span class="badge brand">截图 OCR</span>' : ''}
+            ${r.categories.length ? `<span class="badge">${esc(r.categories.join(' / '))}</span>` : ''}
+          </div>
+          <div class="result-meta">
+            <span>${fmtTime(r.mtime)}</span><span>${bytes(r.size)}</span><span class="mono">${esc(r.path)}</span>
+          </div>
+          ${r.snippet ? `<div class="result-snippet">${hl(r.snippet)}</div>` : ''}
+        </div>
+        <div class="result-actions">
+          <button class="btn tiny ghost" data-act="open" data-path="${esc(r.path)}">打开</button>
+          <button class="btn tiny ghost" data-act="reveal" data-path="${esc(r.path)}">定位</button>
+          ${r.source_type === 'screenshot' ? `<button class="btn tiny ghost" data-act="edit" data-ref="${esc(r.source_ref)}">编辑</button>` : ''}
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+$('#searchResults').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  if (btn.dataset.act === 'open') API.open(btn.dataset.path);
+  if (btn.dataset.act === 'reveal') API.reveal(btn.dataset.path);
+  if (btn.dataset.act === 'edit') {
+    const id = String(btn.dataset.ref || '').split('/').pop();
+    if (id) API.shotOpenEditor(id);
+  }
+});
+
+/* ------------------------------ 截图 ------------------------------ */
+async function loadShots() {
+  const res = await API.shotList({ limit: 30 });
+  if (!res.ok) return;
+  state.shots = res.shots;
+  renderShots();
+}
+
+function shotActions(id, extra = '') {
+  return `<button class="btn" data-act="edit" data-id="${esc(id)}">编辑</button>
+    <button class="btn" data-act="pin" data-id="${esc(id)}">钉图</button>
+    ${extra}`;
+}
+
+function renderShots() {
+  const box = $('#shotGrid');
+  if (!state.shots.length) {
+    box.innerHTML = `<div class="empty" style="grid-column:1/-1"><p>还没有截图</p><span>用上方的区域 / 整屏 / 窗口截图开始，保存后会自动识别文字并加入索引。</span></div>`;
+    return;
+  }
+  box.innerHTML = state.shots
+    .map(
+      (s) => `<div class="shot-card">
+        <div class="shot-thumb">
+          <img src="${toFileUrl(s.original)}" alt="${esc(s.id)}" loading="lazy" />
+          <div class="shot-overlay">${shotActions(s.id)}</div>
+        </div>
+        <div class="shot-info">
+          <span class="shot-name">${esc(s.id)}</span>
+          <div class="shot-meta">
+            <span>${fmtTime(s.created_at)}</span>
+            <span class="badge ${s.ocr_status === 'done' ? 'ok' : s.ocr_status === 'failed' ? 'danger' : ''}">${
+              { done: '已识别', pending: '识别中', failed: '识别失败', skipped: '未索引' }[s.ocr_status] || s.ocr_status
+            }</span>
+          </div>
+        </div>
+      </div>`
+    )
+    .join('');
+}
+
+$('#shotGrid').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  if (btn.dataset.act === 'edit') API.shotOpenEditor(id);
+  if (btn.dataset.act === 'pin') {
+    const shot = state.shots.find((s) => s.id === id);
+    API.shotPin({ id, width: shot ? shot.width : 420, height: shot ? shot.height : 260 });
+  }
+});
+
+$('#capRegion').addEventListener('click', async () => {
+  const res = await API.shotRegion();
+  if (!res.ok) toast(res.error === 'CAPTURE_IN_PROGRESS' ? '已有截图进行中' : res.error, 'warn');
+});
+$('#capFull').addEventListener('click', async () => {
+  const res = await API.shotFullscreen();
+  if (!res.ok) return toast(res.error, 'err');
+  toast('整屏截图已打开编辑器', 'ok');
+  setTimeout(loadShots, 800);
+});
+$('#capWindow').addEventListener('click', async () => {
+  busy(true, '正在枚举窗口…');
+  try {
+    const res = await API.shotWindows();
+    busy(false);
+    if (!res.ok) throw new Error(res.error);
+    if (!res.windows.length) return toast('没有可捕获的窗口', 'warn');
+    const picker = openModal({
+      title: '选择要捕获的窗口',
+      width: '880px',
+      body: `<div class="win-list">${res.windows
+        .map(
+          (w) => `<button class="win-item" data-id="${esc(w.id)}">
+            ${w.thumb ? `<img src="${w.thumb}" alt="" />` : '<div class="win-item" style="height:90px"></div>'}
+            <span title="${esc(w.name)}">${esc(w.name)}</span>
+          </button>`
+        )
+        .join('')}</div>`,
+      footer: [{ label: '取消', onClick: (close) => close() }],
+    });
+    picker.modal.addEventListener('click', async (ev) => {
+      const item = ev.target.closest('.win-item');
+      if (!item) return;
+      const id = item.dataset.id;
+      picker.close();
+      const r = await API.shotCaptureWindow(id);
+      if (!r.ok) return toast(r.error, 'err');
+      toast('窗口截图已打开编辑器', 'ok');
+      setTimeout(loadShots, 800);
+    });
+  } catch (e) {
+    busy(false);
+    toast(e.message || String(e), 'err', '枚举窗口失败');
+  }
+});
+
+/* ------------------------------ 历史 ------------------------------ */
+async function loadHistory() {
+  const source = $('#historyFilter').value || undefined;
+  const res = await API.shotList({ limit: 200, source });
+  if (!res.ok) return;
+  const box = $('#historyList');
+  if (!res.shots.length) {
+    box.innerHTML = '<div class="empty"><p>没有记录</p><span>截图保存后会出现在这里。</span></div>';
+    return;
+  }
+  box.innerHTML = res.shots
+    .map(
+      (s) => `<div class="tl-item">
+        <div class="tl-time">${fmtClock(s.created_at)}<br /><span style="font-size:10px">${new Date(s.created_at).toLocaleDateString()}</span></div>
+        <div class="tl-body">
+          <img class="tl-thumb" src="${toFileUrl(s.original)}" alt="" loading="lazy" />
+          <div class="tl-main">
+            <div class="tl-title">
+              <span class="mono">${esc(s.id)}</span>
+              <span class="badge">${{ region: '区域', fullscreen: '整屏', window: '窗口' }[s.source] || s.source}</span>
+              <span class="badge ${s.ocr_status === 'done' ? 'ok' : ''}">${
+                { done: '已识别', pending: '识别中', failed: '识别失败', skipped: '未索引' }[s.ocr_status] || s.ocr_status
+              }</span>
+              ${s.width ? `<span class="dim">${s.width}×${s.height}</span>` : ''}
+            </div>
+            <div class="shot-meta">${fmtTime(s.created_at)} · ${s.ocr_ms ? 'OCR ' + s.ocr_ms + ' ms' : 'OCR 待完成'}</div>
+          </div>
+          <div class="tl-actions">
+            <button class="btn tiny ghost" data-act="edit" data-id="${esc(s.id)}">编辑</button>
+            <button class="btn tiny ghost" data-act="pin" data-id="${esc(s.id)}">钉图</button>
+            <button class="btn tiny ghost" data-act="ocr" data-id="${esc(s.id)}">重新识别</button>
+            <button class="btn tiny ghost" data-act="reveal" data-id="${esc(s.id)}">定位</button>
+            <button class="btn tiny ghost" data-act="remove" data-id="${esc(s.id)}">删除</button>
+          </div>
+        </div>
+      </div>`
+    )
+    .join('');
+}
+
+$('#historyFilter').addEventListener('change', loadHistory);
+$('#historyList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const shot = state.shots.find((s) => s.id === id);
+  if (btn.dataset.act === 'edit') return API.shotOpenEditor(id);
+  if (btn.dataset.act === 'pin') return API.shotPin({ id, width: shot ? shot.width : 420, height: shot ? shot.height : 260 });
+  if (btn.dataset.act === 'reveal') return API.reveal(shot ? shot.original : '');
+  if (btn.dataset.act === 'ocr') {
+    toast('正在重新识别…', 'info');
+    const res = await API.shotOcr(id);
+    if (res.ok && res.ocr.ok) toast(`识别完成：${(res.ocr.text || '').slice(0, 30)}…`, 'ok');
+    else toast((res.ocr && (res.ocr.detail || res.ocr.error)) || '识别失败', 'err');
+    loadHistory();
+    return;
+  }
+  if (btn.dataset.act === 'remove') {
+    openModal({
+      title: '删除截图',
+      body: '<p style="margin:0;color:var(--text-2)">将同时删除磁盘上的截图目录（原图、图层、OCR 文本）。此操作不可撤销。</p>',
+      footer: [
+        { label: '取消', onClick: (close) => close() },
+        {
+          label: '删除',
+          cls: 'danger',
+          onClick: async (close) => {
+            close();
+            await API.shotRemove({ id, deleteFiles: true });
+            toast('已删除', 'ok');
+            loadHistory();
+            loadShots();
+          },
+        },
+      ],
+    });
+  }
+});
+
+/* ------------------------------ 设置 ------------------------------ */
+async function loadSettings() {
+  const info = await API.info();
+  if (!info.ok) return;
+  state.stats = info.stats;
+  $('#dataDir').textContent = info.paths.appData;
+  $('#journalDir').textContent = info.paths.journals;
+  $('#hotkeyText').textContent = (info.config.hotkey || 'Control+Shift+A').replace('Control', 'Ctrl');
+  renderStats();
+}
+
+function renderStats() {
+  const s = state.stats || {};
+  $('#settingsStats').innerHTML = `
+    <div><b>${s.files || 0}</b><span>已索引文件</span></div>
+    <div><b>${s.ocrIndexed || 0}</b><span>含 OCR 文本</span></div>
+    <div><b>${s.shots || 0}</b><span>截图</span></div>
+    <div><b>${s.batches || 0}</b><span>执行批次</span></div>`;
+  $('#miniStats').innerHTML = `<div><b>${s.files || 0}</b><span>已索引</span></div><div><b>${s.shots || 0}</b><span>截图</span></div>`;
+}
+
+$('#btnOpenData').addEventListener('click', async () => {
+  const info = await API.info();
+  if (info.ok) API.open(info.paths.appData);
+});
+$('#btnOpenShots').addEventListener('click', async () => {
+  const info = await API.info();
+  if (info.ok) API.open(info.paths.shots);
+});
+$('#btnFindDupes').addEventListener('click', async () => {
+  busy(true, '正在比对内容哈希…');
+  try {
+    const res = await API.dupes({ root: state.config.rootDir, depth: 2 });
+    if (!res.ok) throw new Error(res.error);
+    const body = $('#dupesBody');
+    if (!res.groups.length) {
+      body.innerHTML = `<p class="hint">扫描 ${res.scanned} 个文件，没有发现内容重复的文件。</p>`;
+    } else {
+      body.innerHTML = res.groups
+        .map(
+          (g) => `<div class="dupe-group">
+            <div class="dupe-head"><span>${g.files.length} 个相同文件 · 每个 ${bytes(g.size)}</span><span class="badge warn">可释放 ${bytes(g.wasted)}</span></div>
+            ${g.files.map((f) => `<div class="dupe-path" title="${esc(f.path)}">${esc(f.path)}</div>`).join('')}
+          </div>`
+        )
+        .join('');
+    }
+    toast(`检测完成：${res.groups.length} 组重复`, res.groups.length ? 'warn' : 'ok');
+  } catch (e) {
+    toast(e.message || String(e), 'err', '检测失败');
+  } finally {
+    busy(false);
+  }
+});
+
+/* ------------------------------ 录屏 ------------------------------ */
+function askConfirm(title, body, okLabel) {
+  return new Promise((resolve) => {
+    openModal({
+      title,
+      width: '440px',
+      body: `<p class="hint" style="margin:0;line-height:1.7">${esc(body)}</p>`,
+      footer: [
+        { label: '取消', cls: 'ghost', onClick: (close) => { close(); resolve(false); } },
+        { label: okLabel || '确定', cls: 'danger', onClick: (close) => { close(); resolve(true); } },
+      ],
+    });
+  });
+}
+
+const rec = {
+  mediaRecorder: null,
+  stream: null,
+  micStream: null,
+  strip: null,
+  id: null,
+  startedAt: 0,
+  mode: 'full',
+  mime: '',
+  width: 0,
+  height: 0,
+  clockTimer: null,
+  cursor: null,
+};
+
+function pickRecMime() {
+  const candidates = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  if (typeof MediaRecorder === 'undefined') return '';
+  for (const m of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(m)) return m;
+    } catch (_) {}
+  }
+  return '';
+}
+
+/**
+ * 区域裁切 / 跟随取景 / 鼠标高亮：
+ * 用 MediaStreamTrackProcessor 读原始帧 → 画进离屏 canvas（裁切 + 画高亮圈）→ canvas.captureStream 出视频轨。
+ * 说明：不走 VideoTrackGenerator（Electron 45 里没有这个 API，之前按它写的裁切实际会静默退化为整屏）。
+ */
+async function cropTrack(track, rect, opts) {
+  const o = opts || {};
+  const follow = !!o.follow;
+  const highlight = !!o.highlight;
+  const getCursor = typeof o.getCursor === 'function' ? o.getCursor : () => null;
+  const outW = Math.max(2, Math.round(o.width || 0) & ~1);
+  const outH = Math.max(2, Math.round(o.height || 0) & ~1);
+  const fps = Number(state.config.recFps) || 30;
+  if (typeof MediaStreamTrackProcessor === 'undefined' || !outW || !outH) return null;
+
+  let processor;
+  try {
+    processor = new MediaStreamTrackProcessor({ track });
+  } catch (e) {
+    console.log('CROP processor failed', e && e.message);
+    return null;
+  }
+  const reader = processor.readable.getReader();
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  canvas.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  document.body.appendChild(canvas);
+  const c2d = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  if (!c2d) {
+    try { reader.cancel(); } catch (_) {}
+    canvas.remove();
+    return null;
+  }
+  if (!canvas.captureStream) {
+    try { reader.cancel(); } catch (_) {}
+    canvas.remove();
+    return null;
+  }
+  const stream = canvas.captureStream(fps);
+  const outTrack = stream.getVideoTracks()[0];
+
+  let stopped = false;
+  (async () => {
+    try {
+      while (!stopped) {
+        const { done, value: frame } = await reader.read();
+        if (done) break;
+        try {
+          const w = frame.displayWidth;
+          const h = frame.displayHeight;
+          const cur = getCursor(w, h);
+          let sx;
+          let sy;
+          if (follow && cur) {
+            sx = cur.x - outW / 2;
+            sy = cur.y - outH / 2;
+          } else {
+            sx = rect.nx * w;
+            sy = rect.ny * h;
+          }
+          sx = Math.round(Math.max(0, Math.min(Math.max(0, w - outW), sx))) & ~1;
+          sy = Math.round(Math.max(0, Math.min(Math.max(0, h - outH), sy))) & ~1;
+          c2d.drawImage(frame, sx, sy, Math.min(outW, w), Math.min(outH, h), 0, 0, outW, outH);
+
+          if (highlight && cur) {
+            const px = cur.x - sx;
+            const py = cur.y - sy;
+            if (px >= -30 && py >= -30 && px <= outW + 30 && py <= outH + 30) {
+              const r = Math.max(10, Math.round(outW / 45));
+              c2d.save();
+              c2d.beginPath();
+              c2d.arc(px, py, r, 0, Math.PI * 2);
+              c2d.strokeStyle = 'rgba(255,255,255,0.95)';
+              c2d.lineWidth = Math.max(2, Math.round(outW / 480));
+              c2d.stroke();
+              c2d.beginPath();
+              c2d.arc(px, py, r + 3, 0, Math.PI * 2);
+              c2d.strokeStyle = 'rgba(255,196,0,0.5)';
+              c2d.stroke();
+              c2d.beginPath();
+              c2d.arc(px, py, Math.max(2, Math.round(r / 3)), 0, Math.PI * 2);
+              c2d.fillStyle = 'rgba(255,255,255,0.8)';
+              c2d.fill();
+              c2d.restore();
+            }
+          }
+        } finally {
+          frame.close();
+        }
+      }
+    } catch (e) {
+      console.log('CROP loop error', e && e.name, e && e.message);
+    }
+    try {
+      reader.cancel();
+    } catch (_) {}
+  })();
+
+  outTrack.contentHint = 'detail';
+  return {
+    track: outTrack,
+    stop() {
+      stopped = true;
+      try {
+        reader.cancel();
+      } catch (_) {}
+      try {
+        stream.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+      canvas.remove();
+    },
+  };
+}
+
+function stopAllTracks() {
+  if (rec.strip) {
+    try {
+      rec.strip.stop();
+    } catch (_) {}
+  }
+  [rec.stream, rec.micStream].forEach((st) => {
+    if (st) st.getTracks().forEach((t) => t.stop());
+  });
+  rec.strip = null;
+  rec.stream = null;
+  rec.micStream = null;
+}
+
+async function startRecording(mode) {
+  if (rec.id) return toast('已经在录制中');
+  const fps = Number(state.config.recFps) || 30;
+  let rect = null;
+  if (mode === 'region') {
+    const r = await API.overlayRegion();
+    if (!r.ok) return; // 用户取消
+    rect = r.rect;
+  }
+
+  let displayStream;
+  try {
+    displayStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: fps },
+      audio: !!state.config.recSysAudio,
+    });
+  } catch (e) {
+    return toast('无法开始录制：' + (e.message || e), 'err');
+  }
+
+  const srcTrack = displayStream.getVideoTracks()[0];
+  const settings = srcTrack.getSettings ? srcTrack.getSettings() : {};
+  let outTrack = srcTrack;
+  const needFollow = !!state.config.recFollow;
+  const needHighlight = !!state.config.recCursorHi;
+  const cropRect = rect || (needHighlight ? { nx: 0, ny: 0, nw: 1, nh: 1 } : null);
+  const outW = rect ? Math.round(rect.nw * (settings.width || 0)) : settings.width || 0;
+  const outH = rect ? Math.round(rect.nh * (settings.height || 0)) : settings.height || 0;
+  if (cropRect && (rect || needHighlight)) {
+    const cropped = await cropTrack(srcTrack, cropRect, {
+      follow: needFollow && !!rect,
+      highlight: needHighlight,
+      width: outW,
+      height: outH,
+      getCursor: (w, h) => {
+        const c = rec.cursor;
+        if (!c || !c.dw) return null;
+        const sc = w / c.dw;
+        return { x: (c.x - c.dx) * sc, y: (c.y - c.dy) * sc };
+      },
+    });
+    if (cropped) {
+      rec.strip = cropped;
+      outTrack = cropped.track;
+    } else if (rect) {
+      toast('当前环境不支持按区域裁切，已改为整屏录制', 'warn');
+    }
+  }
+
+  const tracks = [outTrack];
+  if (state.config.recMic) {
+    try {
+      rec.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      rec.micStream.getAudioTracks().forEach((t) => tracks.push(t));
+    } catch (e) {
+      toast('麦克风打开失败，将只录画面：' + (e.message || e), 'warn');
+    }
+  }
+  displayStream.getAudioTracks().forEach((t) => tracks.push(t));
+
+  const width = outW;
+  const height = outH;
+
+  const begin = await API.recBegin({ mode, width, height, fps });
+  if (!begin.ok) {
+    stopAllTracks();
+    return toast(begin.error, 'err');
+  }
+
+  rec.stream = displayStream;
+  rec.id = begin.rec.id;
+  rec.startedAt = Date.now();
+  rec.mode = mode;
+  rec.width = width;
+  rec.height = height;
+  rec.mime = pickRecMime();
+
+  const outStream = new MediaStream(tracks);
+  const opts = { videoBitsPerSecond: 8_000_000 };
+  if (rec.mime) opts.mimeType = rec.mime;
+  try {
+    rec.mediaRecorder = new MediaRecorder(outStream, opts);
+  } catch (e) {
+    API.recCancel();
+    stopAllTracks();
+    rec.id = null;
+    return toast('本机不支持 WebM 录制：' + (e.message || e), 'err');
+  }
+
+  rec.mediaRecorder.ondataavailable = async (ev) => {
+    if (!ev.data || !ev.data.size) return;
+    try {
+      const buf = await ev.data.arrayBuffer();
+      API.recChunk(buf);
+    } catch (_) {}
+  };
+  rec.mediaRecorder.onstop = async () => {
+    const ms = Date.now() - rec.startedAt;
+    try {
+      await API.recEnd({ ms, width: rec.width, height: rec.height, mime: rec.mime || 'video/webm' });
+    } catch (_) {}
+    stopAllTracks();
+    rec.id = null;
+    rec.mediaRecorder = null;
+    if (rec.clockTimer) clearInterval(rec.clockTimer);
+    rec.clockTimer = null;
+    $('#recBanner').classList.add('hide');
+    loadRecordings();
+  };
+
+  rec.mediaRecorder.start(1000);
+  $('#recBanner').classList.remove('hide');
+  rec.clockTimer = setInterval(() => renderRecClock(Date.now() - rec.startedAt), 500);
+  renderRecClock(0);
+  toast(mode === 'region' ? '区域录制已开始，窗口已隐藏' : '整屏录制已开始，窗口已隐藏', 'ok');
+}
+
+function renderRecClock(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  $('#recClock').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function finishRecording(cancel) {
+  if (!rec.mediaRecorder) {
+    if (cancel) API.recCancel();
+    return;
+  }
+  if (cancel) {
+    try {
+      rec.mediaRecorder.onstop = null;
+      rec.mediaRecorder.stop();
+    } catch (_) {}
+    API.recCancel();
+    stopAllTracks();
+    rec.id = null;
+    rec.mediaRecorder = null;
+    if (rec.clockTimer) clearInterval(rec.clockTimer);
+    rec.clockTimer = null;
+    $('#recBanner').classList.add('hide');
+    return;
+  }
+  try {
+    rec.mediaRecorder.stop();
+  } catch (_) {}
+}
+
+function fmtDur(ms) {
+  const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+async function loadRecordings() {
+  const box = $('#recList');
+  const res = await API.recList();
+  if (!res.ok) return;
+  const list = res.recordings || [];
+  if (!list.length) {
+    box.innerHTML = `<div class="empty"><p>还没有录制</p><span>点上面的整屏或区域录制开始，停止后自动保存到「视频 / DeskFlow」。</span></div>`;
+    return;
+  }
+  box.innerHTML = list
+    .map(
+      (r) => `<div class="rec-card">
+        ${r.exists ? `<video src="${toFileUrl(r.file)}" controls preload="metadata"></video>` : '<div class="rec-missing">文件已不在原位置</div>'}
+        <div class="rec-meta">
+          <b class="mono">${esc(r.id)}</b>
+          <span>${fmtDur(r.ms)} · ${bytes(r.bytes)} · ${r.width || '?'}×${r.height || '?'}${r.mode === 'region' ? ' · 区域' : ''}</span>
+          <span class="hint">${fmtTime(r.created_at)}</span>
+        </div>
+        <div class="rec-actions">
+          <button class="btn small ghost" data-act="reveal" data-id="${esc(r.id)}">打开位置</button>
+          <button class="btn small ghost" data-act="remove" data-id="${esc(r.id)}">删除</button>
+        </div>
+      </div>`
+    )
+    .join('');
+}
+
+if ($('#recFull')) {
+  $('#recFull').addEventListener('click', () => startRecording('full'));
+  $('#recRegion').addEventListener('click', () => startRecording('region'));
+  $$('#recFpsSeg .seg-item').forEach((b) =>
+    b.addEventListener('click', async () => {
+      $$('#recFpsSeg .seg-item').forEach((x) => x.classList.toggle('active', x === b));
+      state.config.recFps = Number(b.dataset.fps);
+      await API.setConfig({ recFps: Number(b.dataset.fps) });
+    })
+  );
+  $('#recMic').addEventListener('change', async (e) => {
+    state.config.recMic = e.target.checked;
+    await API.setConfig({ recMic: e.target.checked });
+  });
+  $('#recSysAudio').addEventListener('change', async (e) => {
+    state.config.recSysAudio = e.target.checked;
+    await API.setConfig({ recSysAudio: e.target.checked });
+  });
+  if ($('#recFollow')) {
+    $('#recFollow').addEventListener('change', async (e) => {
+      state.config.recFollow = e.target.checked;
+      await API.setConfig({ recFollow: e.target.checked });
+      toast(e.target.checked ? '区域录制将跟随鼠标移动取景' : '区域录制固定取景', 'info');
+    });
+  }
+  if ($('#recCursorHi')) {
+    $('#recCursorHi').addEventListener('change', async (e) => {
+      state.config.recCursorHi = e.target.checked;
+      await API.setConfig({ recCursorHi: e.target.checked });
+    });
+  }
+  $('#recList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    if (btn.dataset.act === 'reveal') API.recReveal({ id: btn.dataset.id });
+    if (btn.dataset.act === 'remove') {
+      const ok = await askConfirm('删除录制文件？', '文件会从磁盘删除，不能恢复。', '删除');
+      if (!ok) return;
+      await API.recRemove({ id: btn.dataset.id });
+      loadRecordings();
+    }
+  });
+}
+
+/* ------------------------------ 运行自检 ------------------------------ */
+function diagRow(label, ok, detail) {
+  return `<div class="diag-row"><span class="diag-flag ${ok === true ? 'ok' : ok === false ? 'bad' : ''}">${
+    ok === true ? '正常' : ok === false ? '异常' : '—'
+  }</span><b>${esc(label)}</b><span class="mono">${esc(detail || '')}</span></div>`;
+}
+
+async function runDiag() {
+  const box = $('#diagBody');
+  box.innerHTML = '<p class="hint">正在检查…</p>';
+  const res = await API.diag();
+  if (!res.ok) {
+    box.innerHTML = `<p class="hint">自检失败：${esc(res.error)}</p>`;
+    return;
+  }
+  const d = res;
+  const screenOk = Array.isArray(d.screenSources) && d.screenSources.length > 0 && d.screenSources.some((s) => !s.empty);
+  const ocrOk = d.ocr && d.ocr.ok;
+  const rows = [
+    diagRow('运行方式', null, (d.packaged ? '已安装版本' : '开发运行') + ' · v' + d.appVersion + ' · ' + d.platform + '/' + d.arch),
+    diagRow(
+      '抓屏分辨率',
+      d.capture && d.capture.fullRes !== undefined ? !!d.capture.fullRes : null,
+      d.capture && d.capture.got
+        ? `抓到的画面 ${d.capture.got.width}×${d.capture.got.height} · 屏幕物理 ${d.capture.want.width}×${d.capture.want.height}（${d.capture.display.w}×${d.capture.display.h} @${d.capture.display.scale}x）`
+        : (d.capture && d.capture.error) || '未知'
+    ),
+    diagRow('屏幕捕获源', screenOk, `${(d.screenSources || []).length} 个源 / ${(d.screens || []).length} 块显示器`),
+    diagRow('窗口捕获源', typeof d.windowSources === 'number' ? d.windowSources > 0 : null, `${d.windowSources == null ? '未知' : d.windowSources} 个可捕获窗口`),
+    diagRow('热键注册', (d.hotkeys || []).every((h) => h.registered), (d.hotkeys || []).map((h) => `${h.accel}${h.registered ? '✓' : '✗'}`).join('  ')),
+    diagRow('本地 OCR', ocrOk, ocrOk ? `引擎 ${d.ocr.activeTag || '默认'} · 可用语言 ${(d.ocr.engines || []).length} 个 · ${d.ocr.ms}ms` : (d.ocr && (d.ocr.detail || d.ocr.error)) || '不可用'),
+    diagRow('录制目录可写', d.writable[d.paths.recordings] === true, d.paths.recordings),
+    diagRow('数据目录可写', d.writable[d.paths.appData] === true, d.paths.appData),
+  ];
+  box.innerHTML = rows.join('') + `<p class="hint" style="margin-top:8px">Electron ${esc(d.versions.electron)} · Chromium ${esc(d.versions.chrome)} · Node ${esc(d.versions.node)}</p>`;
+}
+
+if ($('#btnDiag')) $('#btnDiag').addEventListener('click', runDiag);
+
+/* ------------------------------ 初始化 ------------------------------ */
+function bindBehaviorSettings() {
+  const after = $$('#shotAfterSeg .seg-item');
+  const close = $$('#closeSeg .seg-item');
+  if (!after.length) return;
+  after.forEach((b) =>
+    b.addEventListener('click', async () => {
+      after.forEach((x) => x.classList.toggle('active', x === b));
+      state.config.shotAfterAction = b.dataset.after;
+      await API.setConfig({ shotAfterAction: b.dataset.after });
+      toast(b.dataset.after === 'editor' ? '截图后将直接打开编辑器' : '截图后复制到剪贴板并保存', 'ok');
+    })
+  );
+  close.forEach((b) =>
+    b.addEventListener('click', async () => {
+      close.forEach((x) => x.classList.toggle('active', x === b));
+      state.config.closeToTray = b.dataset.close === 'tray';
+      await API.setConfig({ closeToTray: state.config.closeToTray });
+      toast(state.config.closeToTray ? '关闭主窗口后仍在托盘运行' : '关闭主窗口即退出', 'ok');
+    })
+  );
+}
+
+/* ---------------- 快捷键自定义 ---------------- */
+const HK_DEFAULT = { capture: 'Control+Shift+A', pin: 'Control+Alt+P', stopRec: 'Control+Alt+R' };
+
+function accelFromEvent(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push('Control');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Super');
+  const k = e.key;
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(k)) return null;
+  if (!mods.length) return { error: '至少要带 Ctrl / Alt / Shift 中的一个' };
+  let key = null;
+  if (/^[a-zA-Z]$/.test(k)) key = k.toUpperCase();
+  else if (/^[0-9]$/.test(k)) key = k;
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(k)) key = k;
+  else if (k === 'Escape') return { cancel: true };
+  const named = {
+    ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
+    '-': '-', '=': '=', ',': ',', '.': '.', '/': '/', ';': ';', "'": "'", '[': '[', ']': ']', '\\': '\\', '`': '`',
+    Backspace: 'Backspace', Tab: 'Tab', Enter: 'Return', Delete: 'Delete', Home: 'Home', End: 'End',
+    PageUp: 'PageUp', PageDown: 'PageDown', Insert: 'Insert',
+  };
+  if (!key) key = named[k] || null;
+  if (!key) return { error: '这个键不支持，换个字母 / 数字 / F 键' };
+  return { accel: mods.concat(key).join('+') };
+}
+
+const prettyAccel = (a) => String(a || '').replace(/Control/g, 'Ctrl').replace(/Super/g, 'Win');
+
+async function bindHotkeySettings() {
+  const nodes = $$('kbd.hk');
+  if (!nodes.length) return;
+  let status = {};
+  try {
+    const r = await API.getHotkeys();
+    if (r && r.ok) {
+      status = r.status || {};
+      nodes.forEach((n) => {
+        const k = n.dataset.hk;
+        n.textContent = prettyAccel((r.hotkeys || {})[k] || HK_DEFAULT[k]);
+        n.classList.toggle('bad', !!(status[k] && !status[k].ok));
+        n.title = status[k] && !status[k].ok ? '这个组合当前没注册成功（可能被占用）' : '点一下改键';
+      });
+    }
+  } catch (_) {}
+
+  nodes.forEach((node) => {
+    node.addEventListener('click', () => {
+      if (node.classList.contains('capturing')) return;
+      const key = node.dataset.hk;
+      const before = node.textContent;
+      node.classList.add('capturing');
+      node.textContent = '按下组合键…';
+
+      const finish = () => {
+        node.classList.remove('capturing');
+        node.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('blur', onBlur, true);
+      };
+      const onBlur = () => {
+        finish();
+        node.textContent = before;
+      };
+      const onKey = async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const res = accelFromEvent(e);
+        if (!res) return;
+        if (res.cancel) {
+          finish();
+          node.textContent = before;
+          return;
+        }
+        if (res.error) {
+          toast(res.error, 'warn');
+          return;
+        }
+        finish();
+        const out = await API.setHotkeys({ [key]: res.accel });
+        if (out && out.ok) {
+          node.textContent = prettyAccel(res.accel);
+          node.classList.remove('bad');
+          if (key === 'capture' && $('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel(res.accel);
+          toast('已改为 ' + prettyAccel(res.accel), 'ok');
+        } else {
+          node.textContent = before;
+          toast((out && out.error) || '改键失败', 'danger');
+        }
+      };
+      node.addEventListener('keydown', onKey, true);
+      window.addEventListener('blur', onBlur, true);
+      node.focus();
+    });
+  });
+
+  const reset = $('#btnHkReset');
+  if (reset) {
+    reset.addEventListener('click', async () => {
+      const out = await API.setHotkeys(HK_DEFAULT);
+      if (out && out.ok) {
+        nodes.forEach((n) => {
+          n.textContent = prettyAccel(HK_DEFAULT[n.dataset.hk]);
+          n.classList.remove('bad');
+        });
+        if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel(HK_DEFAULT.capture);
+        toast('已恢复默认快捷键', 'ok');
+      } else {
+        toast((out && out.error) || '恢复失败', 'danger');
+      }
+    });
+  }
+}
+
+function bindNav() {
+  $$('.nav-item').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
+  $('#btnTheme').addEventListener('click', async () => {
+    const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+    applyTheme(next);
+    await API.setConfig({ theme: next });
+  });
+  $$('#themeSeg .seg-item').forEach((b) =>
+    b.addEventListener('click', async () => {
+      applyTheme(b.dataset.theme);
+      await API.setConfig({ theme: b.dataset.theme });
+    })
+  );
+}
+
+async function init() {
+  bindNav();
+  bindBehaviorSettings();
+  await bindHotkeySettings();
+  const info = await API.info();
+  if (info.ok) {
+    state.config = info.config || {};
+    state.stats = info.stats || {};
+    applyTheme(state.config.theme || 'dark');
+    $('#rootPath').textContent = state.config.rootDir || '（未选择）';
+    $$('#shotAfterSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.shotAfterAction || 'done') === b.dataset.after));
+    $$('#closeSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.closeToTray !== false) === (b.dataset.close === 'tray')));
+    if ($('#recMic')) $('#recMic').checked = !!state.config.recMic;
+    if ($('#recSysAudio')) $('#recSysAudio').checked = !!state.config.recSysAudio;
+    if ($('#recFollow')) $('#recFollow').checked = !!state.config.recFollow;
+    if ($('#recCursorHi')) $('#recCursorHi').checked = state.config.recCursorHi !== false;
+    $$('#recFpsSeg .seg-item').forEach((b) => b.classList.toggle('active', Number(b.dataset.fps) === (Number(state.config.recFps) || 30)));
+    state.rules = Array.isArray(state.config.rules) && state.config.rules.length ? state.config.rules : (await API.rulesDefaults()).rules;
+    renderStats();
+  }
+  renderRules();
+  renderPreview();
+  await loadBatches();
+
+  API.on('organizer:progress', (p) => {
+    if (p && p.total) setBusyText(`处理中 ${p.current} / ${p.total}…`);
+  });
+  API.on('toast', (p) => {
+    if (!p) return;
+    toast(p.msg, p.type || 'ok');
+    if (state.view === 'shots') loadShots();
+    if (state.view === 'record') loadRecordings();
+  });
+  API.on('rec:startRequest', async (p) => {
+    try {
+      await startRecording((p && p.mode) || 'full');
+    } catch (e) {
+      toast('无法直接开始录制，请在「录屏」页点按钮：' + (e.message || e), 'warn');
+      switchView('record');
+    }
+  });
+  API.on('rec:cursor', (p) => {
+    rec.cursor = p;
+  });
+  API.on('rec:stop', () => finishRecording(false));
+  API.on('rec:cancel', () => finishRecording(true));
+  API.on('rec:finished', (p) => {
+    $('#recBanner').classList.add('hide');
+    if (p && p.rec) {
+      toast(`录制已保存：${fmtDur(p.rec.ms)} · ${bytes(p.rec.bytes)}`, 'ok');
+      if (state.view === 'record') loadRecordings();
+    }
+  });
+  API.on('pin:through', (on) => {
+    toast(on ? '钉图已开启鼠标穿透（Ctrl+Alt+P 取消）' : '钉图已恢复可交互', 'info');
+  });
+}
+
+init();

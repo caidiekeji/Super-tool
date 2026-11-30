@@ -1,0 +1,829 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>截图 · DeskFlow</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        cursor: crosshair;
+        user-select: none;
+        background: #000;
+        font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      }
+      #bg {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: fill;
+        pointer-events: none;
+      }
+      canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+
+      /* ---------- 工具栏：贴住选区下方，白底深字（与系统截图工具一致） ---------- */
+      #toolbar {
+        position: fixed;
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding: 4px 6px;
+        border-radius: 8px;
+        background: #ffffff;
+        box-shadow: 0 6px 22px -6px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.08);
+        pointer-events: auto;
+        cursor: default;
+        z-index: 10;
+      }
+      #toolbar.hide { display: none; }
+
+      /* ---------- 提取文字面板：点一下就地出结果，不再关窗+弹窗二次提示 ---------- */
+      #ocrPanel {
+        position: fixed;
+        width: 360px;
+        max-height: 62vh;
+        display: flex;
+        flex-direction: column;
+        border-radius: 10px;
+        background: rgba(18, 22, 30, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 18px 44px -14px rgba(0, 0, 0, 0.75);
+        color: #e8eefb;
+        z-index: 12;
+        overflow: hidden;
+        cursor: default;
+      }
+      #ocrPanel.hide { display: none; }
+      #ocrPanel header {
+        display: flex; align-items: center; gap: 8px;
+        padding: 9px 8px 9px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 12.5px; font-weight: 600;
+      }
+      #ocrPanel header .spacer { flex: 1; }
+      #ocrPanel header button {
+        width: 24px; height: 24px; border: 0; border-radius: 6px;
+        background: transparent; color: #9aa7bd; cursor: pointer; font-size: 13px;
+      }
+      #ocrPanel header button:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+      #ocrText {
+        flex: 1;
+        min-height: 120px;
+        margin: 0;
+        padding: 12px;
+        border: 0;
+        outline: none;
+        resize: none;
+        background: transparent;
+        color: #e8eefb;
+        font: 13px/1.65 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        user-select: text;
+      }
+      #ocrPanel footer {
+        display: flex; align-items: center; gap: 8px;
+        padding: 8px 10px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      #ocrMeta { flex: 1; font-size: 11px; color: #8494ad; }
+      #ocrCopy {
+        height: 28px; padding: 0 12px; border: 0; border-radius: 7px; cursor: pointer;
+        background: #2f7cff; color: #fff; font-size: 12px; font-weight: 600;
+      }
+      #ocrCopy:hover { background: #1f6cf0; }
+      .tb-btn {
+        width: 32px;
+        height: 32px;
+        display: grid;
+        place-items: center;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: #2b2f36;
+        cursor: pointer;
+        transition: background 120ms ease, color 120ms ease;
+      }
+      .tb-btn:hover { background: #eef1f5; }
+      .tb-btn.active { background: #e8f0ff; color: #1667ff; }
+      .tb-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+      .tb-sep { width: 1px; height: 20px; background: #e4e7ec; margin: 0 4px; }
+      .tb-btn.close { color: #e5484d; }
+      .tb-btn.ok { color: #12a150; }
+      .tb-btn:disabled { opacity: 0.3; cursor: default; background: transparent; }
+
+      #sizeTip {
+        position: fixed;
+        padding: 2px 7px;
+        border-radius: 4px;
+        background: rgba(24, 28, 36, 0.86);
+        color: #fff;
+        font: 11px Consolas, monospace;
+        pointer-events: none;
+        display: none;
+        z-index: 11;
+      }
+      #hint {
+        position: fixed;
+        bottom: 22px;
+        left: 50%;
+        transform: translateX(-50%);
+        color: rgba(255, 255, 255, 0.82);
+        font-size: 12px;
+        background: rgba(15, 19, 26, 0.72);
+        padding: 6px 14px;
+        border-radius: 999px;
+        pointer-events: none;
+      }
+      #textInput {
+        position: fixed;
+        min-width: 90px;
+        padding: 2px 4px;
+        border: 1px dashed #1667ff;
+        outline: none;
+        background: rgba(255, 255, 255, 0.06);
+        color: #f5222d;
+        font: 500 20px/1.3 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        z-index: 12;
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <img id="bg" alt="" />
+    <canvas id="cv"></canvas>
+    <div id="hint">拖动框选区域 · Enter 完成 · Esc 取消</div>
+    <div id="sizeTip"></div>
+    <input id="textInput" spellcheck="false" />
+
+    <div id="toolbar" class="hide">
+      <button class="tb-btn" data-tool="rect" title="矩形 (R)"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2" /></svg></button>
+      <button class="tb-btn" data-tool="ellipse" title="椭圆 (E)"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6.5" /></svg></button>
+      <button class="tb-btn" data-tool="arrow" title="箭头 (A)"><svg viewBox="0 0 24 24"><path d="M5 19L19 5" /><path d="M12.5 5H19v6.5" /></svg></button>
+      <button class="tb-btn" data-tool="pen" title="画笔 (P)"><svg viewBox="0 0 24 24"><path d="M4 20l3.6-1 10-10a2 2 0 0 0-2.8-2.8l-10 10L4 20Z" /></svg></button>
+      <button class="tb-btn" data-tool="mosaic" title="马赛克 (M)"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="5" height="5" /><rect x="15" y="4" width="5" height="5" /><rect x="9.5" y="9.5" width="5" height="5" /><rect x="4" y="15" width="5" height="5" /><rect x="15" y="15" width="5" height="5" /></svg></button>
+      <button class="tb-btn" data-tool="text" title="文字 (T)"><svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13" /></svg></button>
+      <button class="tb-btn" data-tool="num" title="序号 (N)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M11 8.5h1.6V16" /></svg></button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn" id="tbUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5" /><path d="M4 12h9a5 5 0 0 1 0 10h-3" /></svg></button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn" id="tbSave" title="另存为文件"><svg viewBox="0 0 24 24"><path d="M12 4v10" /><path d="M8 10l4 4 4-4" /><path d="M5 19h14" /></svg></button>
+      <button class="tb-btn" id="tbPin" title="钉在桌面"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3-1-5Z" /><path d="M12 12v8" /></svg></button>
+      <button class="tb-btn" id="tbOcr" title="提取文字 (Ctrl+T)"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /><path d="M9 10h6M12 10v5" /></svg></button>
+      <button class="tb-btn" id="tbEdit" title="在编辑器里继续标注"><svg viewBox="0 0 24 24"><path d="M4 16.5V20h3.5L18 9.5 14.5 6 4 16.5Z" /><path d="M13 7.5l3.5 3.5" /></svg></button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn close" id="tbCancel" title="取消 (Esc)"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg></button>
+      <button class="tb-btn ok" id="tbDone" title="完成并复制 (Enter)"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></button>
+    </div>
+
+    <div id="ocrPanel" class="hide">
+      <header><span id="ocrStatus">识别中…</span><span class="spacer"></span><button id="ocrClose" title="关闭 (Esc)">✕</button></header>
+      <textarea id="ocrText" spellcheck="false" readonly placeholder="识别结果会出现在这里"></textarea>
+      <footer><span id="ocrMeta"></span><button id="ocrCopy">复制文字</button></footer>
+    </div>
+
+    <script>
+      const params = new URLSearchParams(location.search);
+      const imgPath = params.get('img');
+      const mode = params.get('mode') === 'select' ? 'select' : 'capture';
+
+      const bg = document.getElementById('bg');
+      const cv = document.getElementById('cv');
+      const ctx = cv.getContext('2d');
+      const toolbar = document.getElementById('toolbar');
+      const sizeTip = document.getElementById('sizeTip');
+      const hint = document.getElementById('hint');
+      const textInput = document.getElementById('textInput');
+
+      const COLOR = '#f5222d';
+      let textOpen = false;
+      const state = {
+        sel: null,
+        tool: null,
+        annos: [],
+        redo: [],
+        drag: null,
+        preview: null,
+      };
+
+      function sx() { return bg.naturalWidth ? bg.naturalWidth / window.innerWidth : 1; }
+      function sy() { return bg.naturalHeight ? bg.naturalHeight / window.innerHeight : 1; }
+
+      function fitCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        cv.width = Math.round(window.innerWidth * dpr);
+        cv.height = Math.round(window.innerHeight * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        render();
+      }
+
+      function drawAnno(c, a) {
+        c.save();
+        c.strokeStyle = a.color || COLOR;
+        c.fillStyle = a.color || COLOR;
+        c.lineWidth = a.width || 3;
+        c.lineJoin = 'round';
+        c.lineCap = 'round';
+        if (a.type === 'rect') {
+          c.strokeRect(a.x, a.y, a.w, a.h);
+        } else if (a.type === 'ellipse') {
+          c.beginPath();
+          c.ellipse(a.x + a.w / 2, a.y + a.h / 2, Math.abs(a.w / 2), Math.abs(a.h / 2), 0, 0, Math.PI * 2);
+          c.stroke();
+        } else if (a.type === 'arrow') {
+          const ang = Math.atan2(a.y2 - a.y1, a.x2 - a.x1);
+          const len = Math.max(10, (a.width || 3) * 4);
+          c.beginPath();
+          c.moveTo(a.x1, a.y1);
+          c.lineTo(a.x2, a.y2);
+          c.stroke();
+          c.beginPath();
+          c.moveTo(a.x2, a.y2);
+          c.lineTo(a.x2 - len * Math.cos(ang - 0.42), a.y2 - len * Math.sin(ang - 0.42));
+          c.lineTo(a.x2 - len * Math.cos(ang + 0.42), a.y2 - len * Math.sin(ang + 0.42));
+          c.closePath();
+          c.fill();
+        } else if (a.type === 'pen') {
+          c.beginPath();
+          a.points.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)));
+          c.stroke();
+        } else if (a.type === 'mosaic' && a.canvas) {
+          c.drawImage(a.canvas, a.x, a.y, a.w, a.h);
+        } else if (a.type === 'num') {
+          const r = 11;
+          c.beginPath();
+          c.arc(a.x, a.y, r, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = '#fff';
+          c.font = '600 13px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(String(a.n), a.x, a.y + 0.5);
+        } else if (a.type === 'text') {
+          c.font = '500 ' + (a.size || 20) + 'px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+          c.textBaseline = 'top';
+          c.fillText(a.text, a.x, a.y);
+        }
+        c.restore();
+      }
+
+      function handlePoints(sel) {
+        const s = 9;
+        const cx = sel.x + sel.w / 2;
+        const cy = sel.y + sel.h / 2;
+        return [
+          { id: 'nw', x: sel.x, y: sel.y },
+          { id: 'n', x: cx, y: sel.y },
+          { id: 'ne', x: sel.x + sel.w, y: sel.y },
+          { id: 'e', x: sel.x + sel.w, y: cy },
+          { id: 'se', x: sel.x + sel.w, y: sel.y + sel.h },
+          { id: 's', x: cx, y: sel.y + sel.h },
+          { id: 'sw', x: sel.x, y: sel.y + sel.h },
+          { id: 'w', x: sel.x, y: cy },
+        ].map((p) => Object.assign(p, { s }));
+      }
+
+      function render() {
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        ctx.clearRect(0, 0, W, H);
+        const sel = state.sel;
+
+        if (!sel) {
+          if (bg.style.display !== 'none') {
+            ctx.fillStyle = 'rgba(4,7,12,0.45)';
+            ctx.fillRect(0, 0, W, H);
+          }
+          return;
+        }
+
+        ctx.fillStyle = 'rgba(4,7,12,0.45)';
+        ctx.fillRect(0, 0, W, sel.y);
+        ctx.fillRect(0, sel.y + sel.h, W, H - sel.y - sel.h);
+        ctx.fillRect(0, sel.y, sel.x, sel.h);
+        ctx.fillRect(sel.x + sel.w, sel.y, W - sel.x - sel.w, sel.h);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(sel.x, sel.y, sel.w, sel.h);
+        ctx.clip();
+        ctx.translate(sel.x, sel.y);
+        state.annos.forEach((a) => drawAnno(ctx, a));
+        if (state.preview) drawAnno(ctx, state.preview);
+        ctx.restore();
+
+        ctx.save();
+        ctx.strokeStyle = '#12b76a';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(sel.x + 0.5, sel.y + 0.5, sel.w - 1, sel.h - 1);
+        if (mode === 'capture') {
+          ctx.fillStyle = '#12b76a';
+          handlePoints(sel).forEach((p) => ctx.fillRect(p.x - p.s / 2, p.y - p.s / 2, p.s, p.s));
+        }
+        ctx.restore();
+      }
+
+      function placeToolbar() {
+        const sel = state.sel;
+        if (!sel || mode !== 'capture') {
+          toolbar.classList.add('hide');
+          return;
+        }
+        toolbar.classList.remove('hide');
+        const tw = toolbar.offsetWidth || 330;
+        const th = toolbar.offsetHeight || 40;
+        const gap = 8;
+        let left = sel.x + sel.w / 2 - tw / 2;
+        left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+        let top = sel.y + sel.h + gap;
+        if (top + th > window.innerHeight - 8) top = sel.y - th - gap;
+        if (top < 8) top = Math.min(window.innerHeight - th - 8, sel.y + sel.h + gap);
+        toolbar.style.left = Math.round(left) + 'px';
+        toolbar.style.top = Math.round(top) + 'px';
+      }
+
+      function placeSizeTip() {
+        const sel = state.sel;
+        if (!sel) {
+          sizeTip.style.display = 'none';
+          return;
+        }
+        sizeTip.style.display = 'block';
+        sizeTip.textContent = Math.round(sel.w * sx()) + ' × ' + Math.round(sel.h * sy());
+        let top = sel.y - 24;
+        if (top < 4) top = sel.y + 6;
+        sizeTip.style.left = Math.round(sel.x) + 'px';
+        sizeTip.style.top = Math.round(top) + 'px';
+        hint.style.display = 'none';
+      }
+
+      function pointOf(e) { return { x: e.clientX, y: e.clientY }; }
+
+      function hitHandle(p) {
+        if (!state.sel || mode !== 'capture') return null;
+        return handlePoints(state.sel).find((h) => Math.abs(p.x - h.x) <= 7 && Math.abs(p.y - h.y) <= 7) || null;
+      }
+
+      function inside(p) {
+        const s = state.sel;
+        return s && p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h;
+      }
+
+      cv.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        const p = pointOf(e);
+        if (!state.sel) {
+          state.drag = { kind: 'new', start: p };
+          state.sel = { x: p.x, y: p.y, w: 0, h: 0 };
+          render();
+          return;
+        }
+        if (state.tool && inside(p)) {
+          startAnno(p);
+          return;
+        }
+        const h = hitHandle(p);
+        if (h) {
+          state.drag = { kind: 'resize', handle: h.id, start: p, orig: Object.assign({}, state.sel) };
+          return;
+        }
+        if (inside(p)) {
+          state.drag = { kind: 'move', start: p, orig: Object.assign({}, state.sel) };
+          return;
+        }
+        state.drag = { kind: 'new', start: p };
+        state.sel = { x: p.x, y: p.y, w: 0, h: 0 };
+        state.annos = [];
+        state.redo = [];
+        render();
+      });
+
+      cv.addEventListener('pointermove', (e) => {
+        const p = pointOf(e);
+        const d = state.drag;
+        if (!d) return;
+        if (d.kind === 'new') {
+          let dx = p.x - d.start.x;
+          let dy = p.y - d.start.y;
+          if (e.shiftKey) {
+            const side = Math.max(Math.abs(dx), Math.abs(dy));
+            dx = dx < 0 ? -side : side;
+            dy = dy < 0 ? -side : side;
+          }
+          const px = d.start.x + dx;
+          const py = d.start.y + dy;
+          state.sel = {
+            x: Math.min(d.start.x, px),
+            y: Math.min(d.start.y, py),
+            w: Math.abs(dx),
+            h: Math.abs(dy),
+          };
+          placeSizeTip();
+          render();
+        } else if (d.kind === 'move') {
+          const nx = Math.max(0, Math.min(window.innerWidth - d.orig.w, d.orig.x + (p.x - d.start.x)));
+          const ny = Math.max(0, Math.min(window.innerHeight - d.orig.h, d.orig.y + (p.y - d.start.y)));
+          state.sel = { x: nx, y: ny, w: d.orig.w, h: d.orig.h };
+          placeToolbar();
+          placeSizeTip();
+          render();
+        } else if (d.kind === 'resize') {
+          let x = d.orig.x;
+          let y = d.orig.y;
+          let w = d.orig.w;
+          let h = d.orig.h;
+          const dx = p.x - d.start.x;
+          const dy = p.y - d.start.y;
+          if (d.handle.indexOf('w') >= 0) { x = d.orig.x + dx; w = d.orig.w - dx; }
+          if (d.handle.indexOf('e') >= 0) { w = d.orig.w + dx; }
+          if (d.handle.indexOf('n') >= 0) { y = d.orig.y + dy; h = d.orig.h - dy; }
+          if (d.handle.indexOf('s') >= 0) { h = d.orig.h + dy; }
+          if (w < 8 || h < 8) return;
+          state.sel = { x, y, w, h };
+          placeToolbar();
+          placeSizeTip();
+          render();
+        } else if (d.kind === 'anno') {
+          updateAnno(p);
+        }
+      });
+
+      cv.addEventListener('pointerup', () => {
+        const d = state.drag;
+        state.drag = null;
+        if (!d) return;
+        if (d.kind === 'new') {
+          if (state.sel && (state.sel.w < 6 || state.sel.h < 6)) state.sel = null;
+          if (state.sel) {
+            hint.style.display = 'none';
+            placeToolbar();
+            placeSizeTip();
+          }
+          render();
+        } else if (d.kind === 'anno') {
+          commitAnno();
+        }
+      });
+
+      function selRel(p) { return { x: p.x - state.sel.x, y: p.y - state.sel.y }; }
+
+      function startAnno(p) {
+        const r = selRel(p);
+        const base = { color: COLOR, width: 3 };
+        if (state.tool === 'rect' || state.tool === 'ellipse' || state.tool === 'mosaic') {
+          state.preview = Object.assign({ type: state.tool, x: r.x, y: r.y, w: 0, h: 0 }, base);
+          state.drag = { kind: 'anno', start: r };
+        } else if (state.tool === 'arrow') {
+          state.preview = Object.assign({ type: 'arrow', x1: r.x, y1: r.y, x2: r.x, y2: r.y }, base);
+          state.drag = { kind: 'anno', start: r };
+        } else if (state.tool === 'pen') {
+          state.preview = Object.assign({ type: 'pen', points: [r] }, base);
+          state.drag = { kind: 'anno', start: r };
+        } else if (state.tool === 'text') {
+          openTextInput(p);
+        } else if (state.tool === 'num') {
+          const n = state.annos.filter((a) => a.type === 'num').length + 1;
+          state.annos.push({ type: 'num', x: r.x, y: r.y, n, color: COLOR });
+          state.redo = [];
+          render();
+          updateUndoState();
+        }
+        render();
+      }
+
+      function updateAnno(p) {
+        const r = selRel(p);
+        const a = state.preview;
+        if (!a) return;
+        if (a.type === 'rect' || a.type === 'ellipse' || a.type === 'mosaic') {
+          a.x = Math.min(state.drag.start.x, r.x);
+          a.y = Math.min(state.drag.start.y, r.y);
+          a.w = Math.abs(r.x - state.drag.start.x);
+          a.h = Math.abs(r.y - state.drag.start.y);
+        } else if (a.type === 'arrow') {
+          a.x2 = r.x;
+          a.y2 = r.y;
+        } else if (a.type === 'pen') {
+          a.points.push(r);
+        }
+        render();
+      }
+
+      function pixelate(rect) {
+        const w = Math.max(1, Math.round(rect.w));
+        const h = Math.max(1, Math.round(rect.h));
+        const block = 10;
+        const small = document.createElement('canvas');
+        small.width = Math.max(1, Math.round(w / block));
+        small.height = Math.max(1, Math.round(h / block));
+        const sc = small.getContext('2d');
+        if (bg.naturalWidth) {
+          sc.drawImage(bg, (state.sel.x + rect.x) * sx(), (state.sel.y + rect.y) * sy(), rect.w * sx(), rect.h * sy(), 0, 0, small.width, small.height);
+        }
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const cc = c.getContext('2d');
+        cc.imageSmoothingEnabled = false;
+        cc.drawImage(small, 0, 0, w, h);
+        return c;
+      }
+
+      function commitAnno() {
+        const a = state.preview;
+        state.preview = null;
+        if (!a) return;
+        if ((a.type === 'rect' || a.type === 'ellipse' || a.type === 'mosaic') && (a.w < 4 || a.h < 4)) {
+          render();
+          return;
+        }
+        if (a.type === 'mosaic') a.canvas = pixelate(a);
+        state.annos.push(a);
+        state.redo = [];
+        render();
+        updateUndoState();
+      }
+
+      function openTextInput(p) {
+        textOpen = true;
+        textInput.style.display = 'block';
+        textInput.style.left = Math.round(p.x - 2) + 'px';
+        textInput.style.top = Math.round(p.y - 4) + 'px';
+        textInput.style.width = Math.min(360, Math.max(120, window.innerWidth - p.x - 24)) + 'px';
+        textInput.value = '';
+        textInput.dataset.px = String(p.x - state.sel.x);
+        textInput.dataset.py = String(p.y - state.sel.y);
+        setTimeout(() => textInput.focus(), 20);
+      }
+
+      function commitText() {
+        const v = textInput.value.trim();
+        const px = Number(textInput.dataset.px || 0);
+        const py = Number(textInput.dataset.py || 0);
+        textInput.style.display = 'none';
+        textInput.value = '';
+        textOpen = false;
+        if (!v) {
+          render();
+          return;
+        }
+        state.annos.push({ type: 'text', text: v, x: px, y: py, color: COLOR, size: 20 });
+        state.redo = [];
+        render();
+        updateUndoState();
+      }
+
+      textInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') commitText();
+        if (e.key === 'Escape') {
+          textInput.style.display = 'none';
+          textInput.value = '';
+          textOpen = false;
+        }
+      });
+      textInput.addEventListener('blur', () => {
+        if (textOpen) commitText();
+      });
+
+      function updateUndoState() {
+        document.getElementById('tbUndo').disabled = !state.annos.length;
+      }
+
+      function closeTextInput() {
+        if (textOpen) commitText();
+      }
+
+      toolbar.addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        if (btn.dataset.tool) {
+          const t = btn.dataset.tool;
+          state.tool = state.tool === t ? null : t;
+          toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+          cv.style.cursor = state.tool ? 'crosshair' : 'default';
+          if (state.tool) closeTextInput();
+          return;
+        }
+        const id = btn.id;
+        if (id === 'tbUndo') {
+          if (!state.annos.length) return;
+          state.redo.push(state.annos.pop());
+          render();
+          updateUndoState();
+        } else if (id === 'tbSave') act('save');
+        else if (id === 'tbPin') act('pin');
+        else if (id === 'tbOcr') runOcrPanel();
+        else if (id === 'tbEdit') act('edit');
+        else if (id === 'tbCancel') cancel();
+        else if (id === 'tbDone') act('done');
+      });
+
+      function buildOutput() {
+        const sel = state.sel;
+        const kx = sx();
+        const ky = sy();
+        const sw = Math.max(1, Math.round(sel.w * kx));
+        const sh = Math.max(1, Math.round(sel.h * ky));
+        const out = document.createElement('canvas');
+        out.width = sw;
+        out.height = sh;
+        const c = out.getContext('2d');
+        if (bg.naturalWidth) c.drawImage(bg, sel.x * kx, sel.y * ky, sel.w * kx, sel.h * ky, 0, 0, sw, sh);
+        c.save();
+        c.scale(kx, ky);
+        state.annos.forEach((a) => drawAnno(c, a));
+        c.restore();
+        return { dataUrl: out.toDataURL('image/png'), width: sw, height: sh };
+      }
+
+      function act(kind) {
+        if (!state.sel) return;
+        closeTextInput();
+        const payload = buildOutput();
+        payload.rect = {
+          nx: state.sel.x / window.innerWidth,
+          ny: state.sel.y / window.innerHeight,
+          nw: state.sel.w / window.innerWidth,
+          nh: state.sel.h / window.innerHeight,
+          w: state.sel.w,
+          h: state.sel.h,
+        };
+        payload.action = kind;
+        window.api.overlayAction(payload).catch((e) => console.error('ACT_FAIL', e && e.message));
+      }
+
+      const ocrPanel = document.getElementById('ocrPanel');
+      const ocrText = document.getElementById('ocrText');
+      const ocrStatus = document.getElementById('ocrStatus');
+      const ocrMeta = document.getElementById('ocrMeta');
+
+      function placeOcrPanel() {
+        const sel = state.sel;
+        const w = 360;
+        const gap = 12;
+        const right = sel ? sel.x + sel.w + gap : window.innerWidth - w - 24;
+        const left = right + w + 24 > window.innerWidth ? (sel ? Math.max(12, sel.x - w - gap) : 24) : right;
+        ocrPanel.style.left = Math.round(left) + 'px';
+        ocrPanel.style.top = Math.round(sel ? Math.max(12, sel.y) : 80) + 'px';
+      }
+
+      async function runOcrPanel() {
+        if (!state.sel) return;
+        closeTextInput();
+        placeOcrPanel();
+        ocrPanel.classList.remove('hide');
+        ocrStatus.textContent = '识别中…';
+        ocrMeta.textContent = '';
+        ocrText.value = '';
+        const payload = buildOutput();
+        payload.action = 'ocr';
+        payload.rect = {
+          nx: state.sel.x / window.innerWidth,
+          ny: state.sel.y / window.innerHeight,
+          nw: state.sel.w / window.innerWidth,
+          nh: state.sel.h / window.innerHeight,
+          w: state.sel.w,
+          h: state.sel.h,
+        };
+        try {
+          const r = await window.api.overlayAction(payload);
+          if (r && r.ok && r.text) {
+            ocrText.value = r.text;
+            ocrStatus.textContent = '识别完成';
+            ocrMeta.textContent = `${r.text.length} 个字符 · ${r.ms || 0} ms`;
+          } else {
+            ocrStatus.textContent = '没有识别到文字';
+            ocrMeta.textContent = (r && (r.error || r.detail)) || '换一块文字更清晰的区域再试';
+          }
+        } catch (e) {
+          ocrStatus.textContent = '识别失败';
+          ocrMeta.textContent = (e && e.message) || String(e);
+        }
+      }
+
+      document.getElementById('ocrClose').addEventListener('click', () => {
+        ocrPanel.classList.add('hide');
+      });
+      document.getElementById('ocrCopy').addEventListener('click', async () => {
+        const txt = ocrText.value || '';
+        if (!txt) return;
+        try {
+          await navigator.clipboard.writeText(txt);
+          ocrMeta.textContent = '已复制到剪贴板';
+        } catch (_) {
+          ocrText.select();
+          document.execCommand('copy');
+          ocrMeta.textContent = '已复制到剪贴板';
+        }
+      });
+
+      function cancel() {
+        window.api.overlayCancel();
+      }
+
+      function toggleTool(t) { return state.tool === t ? null : t; }
+
+      window.addEventListener('keydown', (e) => {
+        if (textOpen) return;
+        if (e.key === 'Escape') {
+          if (state.sel) {
+            state.sel = null;
+            state.annos = [];
+            state.preview = null;
+            toolbar.classList.add('hide');
+            sizeTip.style.display = 'none';
+            hint.style.display = 'block';
+            render();
+          } else {
+            cancel();
+          }
+          return;
+        }
+        if (e.key === 'Enter') {
+          if (mode === 'select') {
+            if (state.sel) act('select');
+          } else if (state.sel) act('done');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+          if (state.annos.length) {
+            state.redo.push(state.annos.pop());
+            render();
+            updateUndoState();
+          }
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
+          if (state.sel) runOcrPanel();
+          return;
+        }
+        if (e.key === 'Escape' && !ocrPanel.classList.contains('hide')) {
+          ocrPanel.classList.add('hide');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          if (state.sel) act('save');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+          if (state.sel) act('done');
+          return;
+        }
+        const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+        if (arrows[e.key] && state.sel) {
+          const step = e.shiftKey ? 10 : 1;
+          state.sel.x += arrows[e.key][0] * step;
+          state.sel.y += arrows[e.key][1] * step;
+          render();
+          placeToolbar();
+          placeSizeTip();
+          return;
+        }
+        const map = { r: 'rect', e: 'ellipse', a: 'arrow', p: 'pen', m: 'mosaic', t: 'text', n: 'num' };
+        const key = e.key.toLowerCase();
+        if (map[key] && !e.ctrlKey && !e.metaKey) {
+          state.tool = toggleTool(map[key]);
+          toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+          cv.style.cursor = state.tool ? 'crosshair' : 'default';
+        }
+      });
+
+      function boot() {
+        if (imgPath) {
+          bg.onload = () => {
+            fitCanvas();
+            placeSizeTip();
+          };
+          bg.src = 'file:///' + encodeURI(imgPath.replace(/\\/g, '/')).replace(/^\/+/, '');
+        } else {
+          bg.style.display = 'none';
+          cv.style.background = '#0b0e14';
+        }
+        if (mode === 'select') {
+          hint.textContent = '拖动框选录制区域 · Enter 确认 · Esc 取消';
+          toolbar.querySelectorAll('[data-tool]').forEach((b) => (b.style.display = 'none'));
+        }
+        fitCanvas();
+        updateUndoState();
+      }
+
+      cv.addEventListener('dblclick', () => {
+        if (mode === 'capture' && state.sel) act('done');
+      });
+
+      window.addEventListener('resize', () => {
+        fitCanvas();
+        placeToolbar();
+        placeSizeTip();
+      });
+
+      boot();
+    </script>
+  </body>
+</html>

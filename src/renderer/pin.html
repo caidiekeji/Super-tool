@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>钉图 · DeskFlow</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+      body { display: grid; place-items: center; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+      #wrap {
+        position: relative; width: 100%; height: 100%;
+        border-radius: 8px; overflow: hidden;
+        box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      }
+      #img { width: 100%; height: 100%; object-fit: contain; display: block; background: #0b0e14; -webkit-user-drag: none; }
+      .tools {
+        position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; opacity: 0;
+        transition: opacity 160ms cubic-bezier(.4,0,.2,1);
+        -webkit-app-region: no-drag;
+      }
+      body:hover .tools { opacity: 1; }
+      button {
+        height: 24px; padding: 0 8px; font-size: 11px; color: #e9eef8; cursor: pointer;
+        background: rgba(12, 16, 24, 0.78); border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 6px; backdrop-filter: blur(6px);
+      }
+      button:hover { background: rgba(91, 147, 255, 0.85); border-color: transparent; }
+      .drag { position: absolute; inset: 0; -webkit-app-region: drag; }
+      .badge {
+        position: absolute; left: 6px; bottom: 6px; font-size: 10px; color: rgba(233, 240, 252, 0.75);
+        background: rgba(10, 14, 20, 0.7); padding: 2px 7px; border-radius: 999px; opacity: 0;
+        transition: opacity 160ms;
+      }
+      body:hover .badge { opacity: 1; }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <img id="img" alt="钉图" />
+      <div class="drag"></div>
+      <div class="tools">
+        <button id="btnThrough" title="开启后鼠标点击穿透到下层窗口">穿透</button>
+        <button id="btnTop">置顶</button>
+        <button id="btnCopy">复制</button>
+        <button id="btnClose">关闭</button>
+      </div>
+      <span class="badge" id="badge">钉图中 · Ctrl+Alt+P 切换穿透</span>
+    </div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const src = params.get('src') || '';
+      const img = document.getElementById('img');
+      img.src = 'file:///' + encodeURI(src.replace(/\\/g, '/')).replace(/^\/+/, '');
+      let through = false;
+      let onTop = true;
+
+      document.getElementById('btnThrough').addEventListener('click', async () => {
+        through = !through;
+        await window.api.pinToggleThrough(through);
+        document.getElementById('badge').textContent = through ? '已穿透 · Ctrl+Alt+P 恢复' : '钉图中 · Ctrl+Alt+P 切换穿透';
+      });
+      document.getElementById('btnTop').addEventListener('click', async () => {
+        onTop = !onTop;
+        await window.api.pinSetAlwaysOnTop(onTop);
+      });
+      document.getElementById('btnCopy').addEventListener('click', () => window.api.pinCopy(src));
+      document.getElementById('btnClose').addEventListener('click', () => window.api.pinClose());
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.api.pinClose();
+      });
+    </script>
+  </body>
+</html>
