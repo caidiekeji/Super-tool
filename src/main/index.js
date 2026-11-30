@@ -71,7 +71,12 @@ function createMainWindow() {
     mainWindow.webContents.on('console-message', (_e, level, message) => console.log('[renderer]', level, message));
     mainWindow.webContents.on('preload-error', (_e, p, err) => console.log('[preload-error]', p, err && err.message));
   }
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    try {
+      applyTitleTheme((store && store.getConfig().theme) || 'dark');
+    } catch (_) {}
+  });
   mainWindow.on('close', (e) => {
     const cfg = store ? store.getConfig() : {};
     if (!app.isQuitting && tray && cfg.closeToTray !== false) {
@@ -283,8 +288,28 @@ async function openOverlay(mode) {
     if (process.env.DESKFLOW_E2E) {
       overlayWindow.webContents.on('console-message', (ev, level, message) => console.log('[overlay]', message));
     }
+    const want = { x: display.bounds.x, y: display.bounds.y, width: display.bounds.width, height: display.bounds.height };
+    const coverDisplay = () => {
+      if (!overlayWindow || overlayWindow.isDestroyed()) return;
+      try {
+        overlayWindow.setBounds(want, false);
+      } catch (_) {}
+      const b = overlayWindow.getBounds();
+      // Windows 会把窗口高度夹到"工作区"（任务栏上方），于是覆盖层比屏幕矮 48px：
+      // 画面被压扁，底部露出真正的任务栏，看起来像"两个桌面"。这里重试一次，仍不行就退到真全屏。
+      if (b.height < want.height - 1 || b.width < want.width - 1) {
+        try {
+          overlayWindow.setFullScreen(true);
+        } catch (_) {}
+      }
+    };
     overlayWindow.once('ready-to-show', () => {
-      if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.show();
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        coverDisplay();
+        overlayWindow.show();
+        // show 之后 Windows 还可能再夹一次，再校正一遍
+        setTimeout(coverDisplay, 60);
+      }
     });
     overlayWindow.on('closed', () => {
       overlayWindow = null;
@@ -775,6 +800,8 @@ function refreshTray() {
 }
 
 let recHud = null;
+let hudMode = 'full';
+let hudHoldUntil = 0;
 
 function createRecHud() {
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -807,8 +834,13 @@ function createRecHud() {
     if (process.platform === 'win32') recHud.setContentProtection(true);
   } catch (_) {}
   recHud.loadFile(path.join(__dirname, '..', 'renderer', 'rec-hud.html'));
+  hudMode = 'full';
+  // 开录后先完整展示 3 秒，和渲染层里的 2.5 秒自动收起对齐，别让轮询抢跑
+  hudHoldUntil = Date.now() + 3000;
+  startHudWatch();
   recHud.on('closed', () => {
     recHud = null;
+    stopHudWatch();
   });
 }
 
@@ -817,17 +849,61 @@ const HUD_MINI = { w: 48, h: 48 };
 
 function setHudMode(mode) {
   if (!recHud || recHud.isDestroyed()) return;
-  const size = mode === 'mini' ? HUD_MINI : HUD_FULL;
+  hudMode = mode === 'mini' ? 'mini' : 'full';
+  const size = hudMode === 'mini' ? HUD_MINI : HUD_FULL;
   const b = recHud.getBounds();
   const display = screen.getDisplayMatching(b);
   const area = display.workArea || display.bounds;
   const margin = 24;
+  // 以右下角为锚点缩放，展开时向左上长，光标不会突然被"挤出"窗口
   const x = area.x + area.width - size.w - margin;
   const y = area.y + area.height - size.h - margin;
   recHud.setBounds({ x, y, width: size.w, height: size.h });
 }
 
+/* 悬浮条展开/收起改由主进程按光标位置驱动：
+   Windows 上透明置顶窗的 DOM mouseenter 经常不触发（窗口被内容保护/透明区域命中判定吃掉），
+   结果就是"缩成小红点之后鼠标划过去不弹出来，也点不到停止"。这里用 33ms 的光标轮询做接近检测，
+   光标离窗口边 28px 内就展开，离开 90px 才收起。 */
+let hudWatchTimer = null;
+
+function startHudWatch() {
+  stopHudWatch();
+  hudWatchTimer = setInterval(() => {
+    if (!recHud || recHud.isDestroyed()) return;
+    let cur;
+    try {
+      cur = screen.getCursorScreenPoint();
+    } catch (_) {
+      return;
+    }
+    const b = recHud.getBounds();
+    const near = cur.x >= b.x - 28 && cur.x <= b.x + b.width + 28 && cur.y >= b.y - 28 && cur.y <= b.y + b.height + 28;
+    const inside = cur.x >= b.x && cur.x <= b.x + b.width && cur.y >= b.y && cur.y <= b.y + b.height;
+    if (near && hudMode !== 'full') {
+      setHudMode('full');
+      if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:hudCollapse', false);
+      return;
+    }
+    // 渲染层主动展开（鼠标事件/点小红点）后给 4 秒宽限，别被位置轮询立刻收回
+    if (Date.now() < hudHoldUntil) return;
+    if (!near && hudMode === 'full' && !inside) {
+      const away = cur.x < b.x - 90 || cur.x > b.x + b.width + 90 || cur.y < b.y - 90 || cur.y > b.y + b.height + 90;
+      if (away) {
+        setHudMode('mini');
+        if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:hudCollapse', true);
+      }
+    }
+  }, 60);
+}
+
+function stopHudWatch() {
+  if (hudWatchTimer) clearInterval(hudWatchTimer);
+  hudWatchTimer = null;
+}
+
 function destroyRecHud() {
+  stopHudWatch();
   if (recHud && !recHud.isDestroyed()) {
     try {
       recHud.close();
@@ -905,6 +981,19 @@ function applyHotkeys() {
   return status;
 }
 
+function applyTitleTheme(theme) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (typeof mainWindow.setTitleBarOverlay !== 'function') return;
+  const light = theme === 'light';
+  try {
+    mainWindow.setTitleBarOverlay({
+      color: light ? '#eef2f8' : '#070a0f',
+      symbolColor: light ? '#4b5769' : '#93a0b4',
+      height: 40,
+    });
+  } catch (_) {}
+}
+
 function registerIpc() {
   ipcMain.handle('app:info', () => {
     const cfg = store.getConfig();
@@ -917,6 +1006,7 @@ function registerIpc() {
     return ok({
       config: cfg,
       stats: store.stats(),
+      version: app.getVersion(),
       platform: process.platform,
       versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
       paths: { appData: appDataDir, shots: path.join(appDataDir, 'shots'), journals: path.join(appDataDir, 'journals') },
@@ -953,6 +1043,12 @@ function registerIpc() {
       status,
       warning: usedFallback.length ? merged[usedFallback[0]] + ' 被其它软件占用，已改用 ' + status[usedFallback[0]].accel : '',
     });
+  });
+
+  // 原生标题栏随主题换色：setTitleBarOverlay 只在 Windows 上有效，其它平台静默跳过
+  ipcMain.handle('win:theme', (_e, theme) => {
+    applyTitleTheme(theme);
+    return ok({ theme });
   });
 
   ipcMain.handle('config:set', (_e, patch) => {
@@ -1366,7 +1462,9 @@ function registerIpc() {
     return ok({});
   });
   ipcMain.handle('rec:hudMode', (_e, mode) => {
-    setHudMode(mode === 'mini' ? 'mini' : 'full');
+    const next = mode === 'mini' ? 'mini' : 'full';
+    if (next === 'full') hudHoldUntil = Date.now() + 4000;
+    setHudMode(next);
     return ok();
   });
 

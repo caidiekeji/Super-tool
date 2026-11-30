@@ -208,10 +208,28 @@
       const dpr = window.devicePixelRatio || 1;
       if (capInfo) {
         const srcLabel = shotSrc === 'native' ? '物理像素' : '系统抓屏';
-        capInfo.textContent = shotW && shotH ? `${shotW}×${shotH} · ${srcLabel} · 缩放 ${Math.round(dpr * 100)}%` : '';
+        const vw = Math.round(window.innerWidth * dpr);
+        const vh = Math.round(window.innerHeight * dpr);
+        // 视口和抓到的图对不上，说明窗口没铺满屏幕（画面会被拉伸），直接标出来
+        const mismatch = shotW && shotH && (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3);
+        const why = mismatch ? ` · 窗口 ${vw}×${vh} 未铺满` : '';
+        capInfo.textContent = shotW && shotH ? `${shotW}×${shotH} · ${srcLabel} · 缩放 ${Math.round(dpr * 100)}%${why}` : '';
+        if (mismatch) capInfo.style.color = '#ffb4b4';
       }
 
       const bg = document.getElementById('bg');
+      // 窗口没铺满屏幕时，宁可把图按原始比例摆上、裁掉底部一点，也不要纵向压扁
+      bg.addEventListener('load', () => {
+        const dpr0 = window.devicePixelRatio || 1;
+        const vw = Math.round(window.innerWidth * dpr0);
+        const vh = Math.round(window.innerHeight * dpr0);
+        if (!shotW || !shotH) return;
+        if (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3) {
+          bg.style.width = shotW / dpr0 + 'px';
+          bg.style.height = shotH / dpr0 + 'px';
+          bg.style.objectFit = 'fill';
+        }
+      });
       const cv = document.getElementById('cv');
       const ctx = cv.getContext('2d');
       const toolbar = document.getElementById('toolbar');
@@ -230,8 +248,12 @@
         preview: null,
       };
 
-      function sx() { return bg.naturalWidth ? bg.naturalWidth / window.innerWidth : 1; }
-      function sy() { return bg.naturalHeight ? bg.naturalHeight / window.innerHeight : 1; }
+      // 用"实际显示的宽高"换算，而不是 innerWidth：万一窗口被系统压缩，
+      // 我们把图按 1:1 摆上去裁掉多余部分，这里仍然是准确的像素换算
+      function dispW() { const r = bg.getBoundingClientRect(); return r.width || window.innerWidth; }
+      function dispH() { const r = bg.getBoundingClientRect(); return r.height || window.innerHeight; }
+      function sx() { return bg.naturalWidth ? bg.naturalWidth / dispW() : 1; }
+      function sy() { return bg.naturalHeight ? bg.naturalHeight / dispH() : 1; }
 
       function fitCanvas() {
         const dpr = window.devicePixelRatio || 1;

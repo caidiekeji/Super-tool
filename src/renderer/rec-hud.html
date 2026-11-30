@@ -140,13 +140,24 @@
       // 开录后先留 2.5 秒让用户看清，然后自动收成小红点
       setTimeout(() => setCollapsed(true), 2500);
 
+      /* 主进程会按光标位置直接通知收起/展开（Windows 上透明窗口的 mouseenter 不可靠），
+         这里的 DOM 事件只作为兜底，且不再反向覆盖主进程的判断。 */
+      window.api.on('rec:hudCollapse', (mini) => {
+        if (collapseTimer) clearTimeout(collapseTimer);
+        document.body.classList.toggle('mini', !!mini);
+        collapsed = !!mini;
+      });
+
       document.body.addEventListener('mouseenter', () => {
         if (collapseTimer) clearTimeout(collapseTimer);
         if (collapsed) setCollapsed(false);
       });
+      document.body.addEventListener('mouseleave', () => scheduleCollapse(1600));
 
-      document.body.addEventListener('mouseleave', () => {
-        scheduleCollapse(1400);
+      // 小红点本身也当作"展开按钮"，点一下必开
+      document.querySelector('.mini').addEventListener('click', () => {
+        if (collapseTimer) clearTimeout(collapseTimer);
+        setCollapsed(false);
       });
 
       /* ---------- 计时与操作 ---------- */

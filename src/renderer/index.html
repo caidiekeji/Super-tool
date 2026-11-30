@@ -279,21 +279,30 @@
                 <p class="sub">整屏或框选区域录制，镜头跟着鼠标走、点击处有涟漪；开始后窗口自动隐藏，托盘或 <kbd>Alt + R</kbd> 停止。</p>
               </div>
             </header>
-            <div class="capture-grid">
+            <div class="rec-layout">
+              <div class="rec-start">
               <button class="capture-card" id="recFull">
                 <span class="cap-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 20h8" /></svg></span>
-                <b>整屏录制</b><span>当前光标所在屏幕 · 含麦克风开关</span>
+                <b>整屏录制</b><span>当前光标所在屏幕 · 含麦克风开关</span><em class="rec-go">开始 →</em>
               </button>
               <button class="capture-card" id="recRegion">
                 <span class="cap-icon"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /></svg></span>
-                <b>区域录制</b><span>先框选范围，只录这一块</span>
+                <b>区域录制</b><span>先框选范围，只录这一块</span><em class="rec-go">开始 →</em>
               </button>
+              </div>
               <div class="capture-card rec-options">
                 <div class="rec-row"><span>帧率</span>
                   <div class="seg" id="recFpsSeg">
                     <button class="seg-item" data-fps="24">24</button>
                     <button class="seg-item active" data-fps="30">30</button>
                     <button class="seg-item" data-fps="60">60</button>
+                  </div>
+                </div>
+                <div class="rec-row"><span>鼠标样式</span>
+                  <div class="seg" id="recCursorSeg">
+                    <button class="seg-item active" data-cursor="ring">圆环</button>
+                    <button class="seg-item" data-cursor="spot">光斑</button>
+                    <button class="seg-item" data-cursor="arrow">箭头</button>
                   </div>
                 </div>
                 <label class="check"><input type="checkbox" id="recMic" /> 录制麦克风</label>

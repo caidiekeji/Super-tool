@@ -38,6 +38,7 @@ function emptyData() {
       recSysAudio: false,
       recFollow: false,
       recCursorHi: true,
+      recCursorStyle: 'ring',
       lastCategoryId: null,
     },
     batches: [],

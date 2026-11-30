@@ -135,8 +135,13 @@ function openModal({ title, body, footer = [], width }) {
 
 /* ------------------------------ 主题 / 导航 ------------------------------ */
 function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
   $$('#themeSeg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.theme === (theme || 'dark')));
+  // 系统标题栏（最小化/最大化/关闭那块）是原生绘制的，必须同步换色，否则浅色主题下右上角还是一块黑
+  try {
+    if (window.api && window.api.setTitleTheme) window.api.setTitleTheme(t);
+  } catch (_) {}
 }
 
 function switchView(view) {
@@ -1032,15 +1037,19 @@ $('#historyList').addEventListener('click', async (e) => {
 });
 
 /* ------------------------------ 设置 ------------------------------ */
+let APPVER = '';
+function appVer() { return 'v' + (APPVER || '1.5.0'); }
+
 async function loadSettings() {
   const info = await API.info();
   if (!info.ok) return;
+  if (info.version) APPVER = info.version;
   state.stats = info.stats;
   $('#dataDir').textContent = info.paths.appData;
   $('#journalDir').textContent = info.paths.journals;
   const hk = (info.config.hotkeys && info.config.hotkeys.capture) || info.config.hotkey || 'Alt+A';
   if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel(hk);
-  const ver = 'v1.4.0';
+  const ver = appVer();
   if ($('#sbVersion')) $('#sbVersion').textContent = ver;
   renderStats();
 }
@@ -1134,6 +1143,76 @@ function pickRecMime() {
   return '';
 }
 
+/* ---------------- 录屏里的鼠标样式 ----------------
+   三种画法，都按输出宽度等比缩放，录制 4K 也不会糊：
+   ring  细环（默认，最不挡内容）
+   spot  光斑（大范围柔光，像聚光灯）
+   arrow 真箭头（最还原系统指针，汇报视频更自然）
+*/
+function angleOf(cur) {
+  return Number(cur && cur.angle) || 0;
+}
+
+function drawCursor(c2d, px, py, outW, angle) {
+  const style = state.config.recCursorStyle || 'ring';
+  const u = outW / 1000; // 统一缩放单位
+  c2d.save();
+  if (style === 'spot') {
+    const r = Math.max(18, 70 * u);
+    const g = c2d.createRadialGradient(px, py, 2, px, py, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.34)');
+    g.addColorStop(0.55, 'rgba(255,255,255,0.12)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    c2d.fillStyle = g;
+    c2d.beginPath();
+    c2d.arc(px, py, r, 0, Math.PI * 2);
+    c2d.fill();
+    c2d.beginPath();
+    c2d.arc(px, py, Math.max(3, 7 * u), 0, Math.PI * 2);
+    c2d.fillStyle = 'rgba(255,255,255,0.95)';
+    c2d.fill();
+  } else if (style === 'arrow') {
+    const k = Math.max(0.9, 1.9 * u);
+    c2d.translate(px, py);
+    c2d.scale(k, k);
+    c2d.beginPath();
+    c2d.moveTo(0, 0);
+    c2d.lineTo(0, 15);
+    c2d.lineTo(3.6, 11.4);
+    c2d.lineTo(6.2, 17);
+    c2d.lineTo(8.6, 15.9);
+    c2d.lineTo(6.1, 10.4);
+    c2d.lineTo(11, 10.2);
+    c2d.closePath();
+    c2d.fillStyle = 'rgba(255,255,255,0.96)';
+    c2d.fill();
+    c2d.lineWidth = 1.1;
+    c2d.strokeStyle = 'rgba(12,16,24,0.85)';
+    c2d.stroke();
+  } else {
+    const r = Math.max(8, 20 * u);
+    c2d.beginPath();
+    c2d.arc(px, py, r, 0, Math.PI * 2);
+    c2d.fillStyle = 'rgba(255,255,255,0.10)';
+    c2d.fill();
+    c2d.beginPath();
+    c2d.arc(px, py, r, 0, Math.PI * 2);
+    c2d.strokeStyle = 'rgba(255,255,255,0.95)';
+    c2d.lineWidth = Math.max(1.6, 2.4 * u);
+    c2d.stroke();
+    c2d.beginPath();
+    c2d.arc(px, py, r + Math.max(2, 4 * u), 0, Math.PI * 2);
+    c2d.strokeStyle = 'rgba(76,141,255,0.55)';
+    c2d.lineWidth = Math.max(1.2, 1.6 * u);
+    c2d.stroke();
+    c2d.beginPath();
+    c2d.arc(px, py, Math.max(2, 3.2 * u), 0, Math.PI * 2);
+    c2d.fillStyle = 'rgba(255,255,255,0.92)';
+    c2d.fill();
+  }
+  c2d.restore();
+}
+
 /**
  * 区域裁切 / 跟随取景 / 鼠标高亮：
  * 用 MediaStreamTrackProcessor 读原始帧 → 画进离屏 canvas（裁切 + 画高亮圈）→ canvas.captureStream 出视频轨。
@@ -1201,12 +1280,19 @@ async function cropTrack(track, rect, opts) {
           const now = Date.now();
 
           // 点击推近：最近 900ms 内有点击就放大 1.28x
+          let focusX = null;
+          let focusY = null;
           if (clicks.length) {
             const last = clicks[clicks.length - 1];
-            if (last && now - last.t < 120) zoomHoldUntil = Math.max(zoomHoldUntil, last.t + 900);
+            if (last && now - last.t < 120) zoomHoldUntil = Math.max(zoomHoldUntil, last.t + 700);
+            if (last && now - last.t < 700) {
+              focusX = last.x;
+              focusY = last.y;
+            }
           }
-          zoomTarget = now < zoomHoldUntil ? 1.28 : 1;
-          zoom += (zoomTarget - zoom) * 0.18;
+          // 推近幅度收到 1.16：1.28 在文档类画面上晃得太厉害，看久了晕
+          zoomTarget = now < zoomHoldUntil ? 1.16 : 1;
+          zoom += (zoomTarget - zoom) * 0.1;
 
           const sw = Math.max(32, Math.round(outW / zoom)) & ~1;
           const sh = Math.max(32, Math.round(outH / zoom)) & ~1;
@@ -1229,6 +1315,11 @@ async function cropTrack(track, rect, opts) {
             smoothY += (cur.y - smoothY) * 0.12;
             cx = smoothX;
             cy = smoothY;
+            // 点击的那一下，镜头中心加权偏向点击点，形成"focus follow"的观感
+            if (focusX != null) {
+              cx = cx * 0.55 + focusX * 0.45;
+              cy = cy * 0.55 + focusY * 0.45;
+            }
           } else {
             cx = rect.nx * w + (rect.nw * w) / 2;
             cy = rect.ny * h + (rect.nh * h) / 2;
@@ -1272,23 +1363,8 @@ async function cropTrack(track, rect, opts) {
           if (highlight && cur) {
             const px = mapX(cur.x);
             const py = mapY(cur.y);
-            if (px >= -30 && py >= -30 && px <= outW + 30 && py <= outH + 30) {
-              const r = Math.max(10, Math.round(outW / 52));
-              c2d.save();
-              c2d.beginPath();
-              c2d.arc(px, py, r, 0, Math.PI * 2);
-              c2d.strokeStyle = 'rgba(255,255,255,0.95)';
-              c2d.lineWidth = Math.max(2, Math.round(outW / 480));
-              c2d.stroke();
-              c2d.beginPath();
-              c2d.arc(px, py, r + 3, 0, Math.PI * 2);
-              c2d.strokeStyle = 'rgba(255,196,0,0.5)';
-              c2d.stroke();
-              c2d.beginPath();
-              c2d.arc(px, py, Math.max(2, Math.round(r / 3)), 0, Math.PI * 2);
-              c2d.fillStyle = 'rgba(255,255,255,0.85)';
-              c2d.fill();
-              c2d.restore();
+            if (px >= -80 && py >= -80 && px <= outW + 80 && py <= outH + 80) {
+              drawCursor(c2d, px, py, outW, angleOf(cur));
             }
           }
         } finally {
@@ -1546,6 +1622,16 @@ if ($('#recFull')) {
       toast(e.target.checked ? '区域录制将跟随鼠标移动取景' : '区域录制固定取景', 'info');
     });
   }
+  if ($('#recCursorSeg')) {
+    $$('#recCursorSeg .seg-item').forEach((b) =>
+      b.addEventListener('click', async () => {
+        $$('#recCursorSeg .seg-item').forEach((x) => x.classList.toggle('active', x === b));
+        state.config.recCursorStyle = b.dataset.cursor;
+        await API.setConfig({ recCursorStyle: b.dataset.cursor });
+        toast('鼠标样式：' + b.textContent, 'ok');
+      })
+    );
+  }
   if ($('#recCursorHi')) {
     $('#recCursorHi').addEventListener('change', async (e) => {
       state.config.recCursorHi = e.target.checked;
@@ -1734,6 +1820,7 @@ async function bindHotkeySettings() {
         if (out && out.ok) {
           const st = out.status || {};
           node.textContent = prettyAccel((st[key] && st[key].accel) || res.accel);
+          try { node.blur(); } catch (_) {}
           paintStatus(st);
           if (key === 'capture' && $('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel((st[key] && st[key].accel) || res.accel);
           toast(out.warning || '已改为 ' + prettyAccel(res.accel), out.warning ? 'warn' : 'ok');
@@ -1797,10 +1884,14 @@ async function init() {
     if ($('#recSysAudio')) $('#recSysAudio').checked = !!state.config.recSysAudio;
     if ($('#recFollow')) $('#recFollow').checked = !!state.config.recFollow;
     if ($('#recCursorHi')) $('#recCursorHi').checked = state.config.recCursorHi !== false;
+    if ($('#recCursorSeg')) {
+      const st = state.config.recCursorStyle || 'ring';
+      $$('#recCursorSeg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.cursor === st));
+    }
     $$('#recFpsSeg .seg-item').forEach((b) => b.classList.toggle('active', Number(b.dataset.fps) === (Number(state.config.recFps) || 30)));
     state.rules = Array.isArray(state.config.rules) && state.config.rules.length ? state.config.rules : (await API.rulesDefaults()).rules;
     renderStats();
-    if ($('#sbVersion')) $('#sbVersion').textContent = 'v1.4.0' + (info.versions && info.versions.electron ? ' · Electron ' + info.versions.electron : '');
+    if ($('#sbVersion')) $('#sbVersion').textContent = appVer() + (info.versions && info.versions.electron ? ' · Electron ' + info.versions.electron : '');
     if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel((state.config.hotkeys && state.config.hotkeys.capture) || state.config.hotkey || 'Alt+A');
   }
   renderRules();

@@ -2,11 +2,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'rec:click', 'toast'];
+    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
+  setTitleTheme: (theme) => ipcRenderer.invoke('win:theme', theme),
   getHotkeys: () => ipcRenderer.invoke('hotkeys:get'),
   setHotkeys: (next) => ipcRenderer.invoke('hotkeys:set', next),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
