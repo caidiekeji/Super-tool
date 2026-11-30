@@ -15,6 +15,7 @@ const organizer = require('./organizer');
 const { search } = require('./search');
 const { ShotService } = require('./shots');
 const { Recorder } = require('./recorder');
+const { Boards } = require('./boards');
 const ocrEngine = require('./ocr');
 
 const APP_NAME = 'DeskFlow 桌面效率工作台';
@@ -24,6 +25,8 @@ let mainWindow = null;
 let overlayWindow = null;
 let store = null;
 let shotService = null;
+let boards = null;
+let boardFloatWin = null;
 let appDataDir = null;
 const pinWindows = new Set();
 let pinClickThrough = false;
@@ -994,6 +997,60 @@ function applyTitleTheme(theme) {
   } catch (_) {}
 }
 
+/* ------------------------- 桌面浮窗（格子贴在桌面上） ------------------------- */
+
+function openBoardFloat(id) {
+  const b = boards.get(id);
+  if (!b) return { ok: false, error: '格子不存在' };
+  const saved = (store.getConfig().boardFloat || {});
+  if (boardFloatWin && !boardFloatWin.isDestroyed()) {
+    boardFloatWin.webContents.send('board:switch', id);
+    boardFloatWin.show();
+    return { ok: true };
+  }
+  boardFloatWin = new BrowserWindow({
+    width: saved.w || 320,
+    height: saved.h || 420,
+    x: typeof saved.x === 'number' ? saved.x : undefined,
+    y: typeof saved.y === 'number' ? saved.y : undefined,
+    minWidth: 220,
+    minHeight: 120,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: true,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  boardFloatWin.loadFile(path.join(__dirname, '..', 'renderer', 'board.html'), { query: { id } });
+  boardFloatWin.once('ready-to-show', () => {
+    boardFloatWin.showInactive();
+    try {
+      boardFloatWin.setAlwaysOnTop(true, 'floating');
+    } catch (_) {}
+  });
+  const remember = () => {
+    if (!boardFloatWin || boardFloatWin.isDestroyed()) return;
+    try {
+      const bd = boardFloatWin.getBounds();
+      store.setConfig({ boardFloat: { x: bd.x, y: bd.y, w: bd.width, h: bd.height } });
+    } catch (_) {}
+  };
+  boardFloatWin.on('moved', remember);
+  boardFloatWin.on('resized', remember);
+  boardFloatWin.on('closed', () => {
+    boardFloatWin = null;
+  });
+  return { ok: true };
+}
+
 function registerIpc() {
   ipcMain.handle('app:info', () => {
     const cfg = store.getConfig();
@@ -1614,6 +1671,70 @@ function registerIpc() {
     return ok(out);
   });
 
+  /* ---- 桌面格子（只做入口，不动文件） ---- */
+  ipcMain.handle('boards:list', () => {
+    const list = boards.all().map((b) => {
+      const r = boards.entries(b);
+      return Object.assign({}, b, { count: (r.entries || []).length, error: r.ok ? '' : r.error, target: b.kind === 'dir' ? b.path : '' });
+    });
+    return ok({ boards: list });
+  });
+
+  ipcMain.handle('boards:entries', async (_e, id) => {
+    const b = boards.get(id);
+    const r = boards.entries(b);
+    if (!r.ok) return fail(r.error || '读取失败');
+    const icons = await boards.iconsFor(r.entries);
+    const map = new Map(icons.map((i) => [i.path, i.icon]));
+    return ok({ entries: r.entries.map((e) => Object.assign({}, e, { icon: map.get(e.path) || '' })), boardPath: r.boardPath || '' });
+  });
+
+  ipcMain.handle('boards:create', (_e, opts) => {
+    const r = boards.create(opts || {});
+    return r.ok ? ok(r) : fail(r.error);
+  });
+  ipcMain.handle('boards:update', (_e, payload) => {
+    const r = boards.update(payload.id, payload.patch || {});
+    return r.ok ? ok(r) : fail(r.error);
+  });
+  ipcMain.handle('boards:remove', (_e, id) => {
+    const r = boards.remove(id);
+    return r.ok ? ok(r) : fail(r.error);
+  });
+  ipcMain.handle('boards:reorder', (_e, ids) => {
+    boards.reorder(ids || []);
+    return ok({});
+  });
+  ipcMain.handle('boards:addItems', (_e, payload) => {
+    const r = boards.addItems(payload.id, payload.paths || []);
+    return r.ok ? ok(r) : fail(r.error);
+  });
+  ipcMain.handle('boards:removeItem', (_e, payload) => {
+    const r = boards.removeItem(payload.id, payload.path);
+    return r.ok ? ok(r) : fail(r.error);
+  });
+  ipcMain.handle('boards:desktop', () => {
+    const r = boards.desktopBoard();
+    return r.ok ? ok(r) : fail(r.error);
+  });
+  ipcMain.handle('boards:open', async (_e, p) => {
+    const r = await boards.open(p);
+    return r.ok ? ok({}) : fail(r.error);
+  });
+  ipcMain.handle('boards:reveal', (_e, p) => ok(boards.reveal(p)));
+  ipcMain.handle('boards:copyPath', (_e, p) => {
+    clipboard.writeText(String(p || ''));
+    return ok({});
+  });
+  ipcMain.handle('boards:float', (_e, id) => {
+    const r = openBoardFloat(id);
+    return r.ok ? ok({}) : fail(r.error);
+  });
+  ipcMain.handle('boards:unfloat', () => {
+    if (boardFloatWin && !boardFloatWin.isDestroyed()) boardFloatWin.close();
+    return ok({});
+  });
+
   /* ---- 系统 ---- */
   ipcMain.handle('shell:reveal', (_e, p) => {
     shell.showItemInFolder(p);
@@ -1664,6 +1785,21 @@ async function runSmoke() {
     fs.writeFileSync(process.env.DESKFLOW_SMOKE_OUT, mainPng.toPNG());
 
     const dir = path.dirname(process.env.DESKFLOW_SMOKE_OUT);
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"desktop\"]').click()");
+    await wait(1200);
+    fs.writeFileSync(path.join(dir, 'desktop.png'), (await mainWindow.webContents.capturePage()).toPNG());
+
+    if (process.env.DESKFLOW_SMOKE_FLOAT) {
+      const first = boards.all()[0];
+      if (first) {
+        openBoardFloat(first.id);
+        await wait(1600);
+        if (boardFloatWin && !boardFloatWin.isDestroyed()) {
+          fs.writeFileSync(path.join(dir, 'board-float.png'), (await boardFloatWin.webContents.capturePage()).toPNG());
+        }
+      }
+    }
+
     await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"search\"]').click()");
     await mainWindow.webContents.executeJavaScript(`
       const i = document.querySelector('#searchInput');
@@ -1751,6 +1887,7 @@ if (!gotLock) {
     } catch (_) {}
     shotService = new ShotService({ store, appDataDir });
     recorder = new Recorder({ store, getDir: recordingsDir });
+    boards = new Boards({ store });
 
     // 屏幕录制：由主进程直接指定捕获源，不弹 Chromium 自带的选源框
     try {
@@ -1808,6 +1945,8 @@ if (!gotLock) {
         stopRecording,
         recorder,
         openOverlay,
+        boards,
+        openBoardFloat,
         trayRef: () => tray,
         overlayRef: () => overlayWindow,
         trayMenuLabels: () => buildTrayMenu().items.map((i) => i.label || ''),

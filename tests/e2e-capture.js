@@ -10,7 +10,7 @@ const OUT = process.env.DESKFLOW_E2E_OUT || '/tmp/deskflow-e2e';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 module.exports = async function run(ctx) {
-  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay } = ctx;
+  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay, boards, openBoardFloat } = ctx;
   fs.mkdirSync(OUT, { recursive: true });
   const results = {};
   const log = [];
@@ -372,6 +372,44 @@ module.exports = async function run(ctx) {
       })(),
     };
     return Object.assign(after, restored);
+  });
+
+  /* 11. 桌面格子：只做入口，不动文件 */
+  await step('boards', async () => {
+    const os = require('os');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-board-'));
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'hello');
+    fs.writeFileSync(path.join(dir, 'b.md'), '# hi');
+    fs.mkdirSync(path.join(dir, 'sub'));
+    const before = fs.readdirSync(dir).sort().join(',');
+    const created = boards.create({ kind: 'dir', dir, name: 'E2E' });
+    if (!created.ok) throw new Error('BOARD_CREATE_FAILED ' + created.error);
+    const entries = boards.entries(boards.get(created.board.id));
+    const createdPin = boards.create({ kind: 'pin', name: 'E2E-PIN' });
+    const added = boards.addItems(createdPin.board.id, [path.join(dir, 'a.txt')]);
+    const after = fs.readdirSync(dir).sort().join(',');
+    const pinEntries = boards.entries(boards.get(createdPin.board.id));
+    // 移除引用后文件必须还在
+    boards.removeItem(createdPin.board.id, path.join(dir, 'a.txt'));
+    const afterRemove = fs.existsSync(path.join(dir, 'a.txt'));
+    const boardCount = boards.all().length;
+    boards.remove(created.board.id);
+    boards.remove(createdPin.board.id);
+    if (openBoardFloat) {
+      const b2 = boards.create({ kind: 'dir', dir, name: 'FLOAT' });
+      const fr = openBoardFloat(b2.board.id);
+      await wait(900);
+      const win = BrowserWindow.getAllWindows().find((w) => /board\.html/.test(w.webContents.getURL()));
+      const floatOk = !!(fr.ok && win);
+      if (win) win.close();
+      boards.remove(b2.board.id);
+      return {
+        dirSame: before === after, afterRemove, added: added.added,
+        dirEntries: (entries.entries || []).length, pinEntries: (pinEntries.entries || []).length,
+        boardCount, floatOk,
+      };
+    }
+    return { dirSame: before === after, afterRemove, added: added.added, dirEntries: (entries.entries || []).length, pinEntries: (pinEntries.entries || []).length, boardCount };
   });
 
   results.log = log;

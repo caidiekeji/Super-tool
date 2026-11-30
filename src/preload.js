@@ -1,8 +1,8 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast'];
+    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -70,6 +70,28 @@ contextBridge.exposeInMainWorld('api', {
 
   overlayConfirm: (payload) => ipcRenderer.send('overlay:confirm', payload),
   overlayCancel: () => ipcRenderer.send('overlay:cancel'),
+
+  boardsList: () => ipcRenderer.invoke('boards:list'),
+  boardsEntries: (id) => ipcRenderer.invoke('boards:entries', id),
+  boardsCreate: (opts) => ipcRenderer.invoke('boards:create', opts),
+  boardsUpdate: (payload) => ipcRenderer.invoke('boards:update', payload),
+  boardsRemove: (id) => ipcRenderer.invoke('boards:remove', id),
+  boardsReorder: (ids) => ipcRenderer.invoke('boards:reorder', ids),
+  boardsAddItems: (id, paths) => ipcRenderer.invoke('boards:addItems', { id, paths }),
+  boardsRemoveItem: (id, path) => ipcRenderer.invoke('boards:removeItem', { id, path }),
+  boardsDesktop: () => ipcRenderer.invoke('boards:desktop'),
+  boardsOpen: (p) => ipcRenderer.invoke('boards:open', p),
+  boardsReveal: (p) => ipcRenderer.invoke('boards:reveal', p),
+  boardsCopyPath: (p) => ipcRenderer.invoke('boards:copyPath', p),
+  boardsFloat: (id) => ipcRenderer.invoke('boards:float', id),
+  boardsUnfloat: () => ipcRenderer.invoke('boards:unfloat'),
+  pathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch (_) {
+      return file && file.path ? file.path : '';
+    }
+  },
 
   reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
   open: (p) => ipcRenderer.invoke('shell:open', p),

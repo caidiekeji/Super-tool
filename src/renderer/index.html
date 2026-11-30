@@ -38,6 +38,10 @@
       <div class="shell">
         <nav class="rail" aria-label="主功能">
           <div class="rail-group">
+            <button class="nav-item" data-view="desktop" title="桌面格子">
+              <svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="12" rx="2" /><path d="M9 20.5h6M12 16.5v4" /></svg>
+              <span>桌面</span>
+            </button>
             <button class="nav-item active" data-view="organize" title="文件整理">
               <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2" /></svg>
               <span>整理</span>
@@ -78,6 +82,37 @@
         </nav>
 
         <main class="main">
+          <!-- 桌面格子 -->
+          <section class="view" id="view-desktop">
+            <header class="view-head">
+              <div class="vh-text">
+                <h1>桌面格子</h1>
+                <p class="sub">格子只是「看得见的入口」：文件仍然待在原来的位置，不移动、不复制、不改名。卸掉 DeskFlow 也不影响任何文件。</p>
+              </div>
+              <div class="head-actions">
+                <button class="btn ghost" id="btnBoardDesktop">把桌面收进格子</button>
+                <button class="btn ghost" id="btnBoardPin">新建收藏格子</button>
+                <button class="btn primary" id="btnBoardNew">
+                  <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+                  新建目录格子
+                </button>
+              </div>
+            </header>
+
+            <div class="board-note">
+              <i class="dot"></i>
+              <span><b>映射，不收纳。</b>目录格子直接读原目录，收藏格子只记路径；把文件拖进来只是多一个入口，原件一个字节都不动。</span>
+            </div>
+
+            <div class="board-grid" id="boardGrid"></div>
+            <div class="empty board-empty" id="boardEmpty">
+              <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6" /></svg>
+              <p>还没有格子</p>
+              <span>点「把桌面收进格子」立刻得到一个桌面映射格子，或者挑一个常用目录建格子。</span>
+            </div>
+            <div class="board-menu" id="boardMenu"></div>
+          </section>
+
           <!-- 整理 -->
           <section class="view active" id="view-organize">
             <header class="view-head">

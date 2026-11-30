@@ -148,11 +148,237 @@ function switchView(view) {
   state.view = view;
   $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
+  if (view === 'desktop') loadBoards();
   if (view === 'categories') loadCategories();
   if (view === 'shots') loadShots();
   if (view === 'record') loadRecordings();
   if (view === 'history') loadHistory();
   if (view === 'settings') loadSettings();
+}
+
+/* ---------------------------- 桌面格子 ---------------------------- */
+/* 只做入口：任何操作都只记路径，绝不调用 rename/copy/move。 */
+state.boards = [];
+state.boardEntries = {}; // id -> entries
+
+const BOARD_COLORS = {
+  blue: '#4c8dff', violet: '#8b7bf0', cyan: '#2bb6c8',
+  green: '#2fa36b', pink: '#e469a0', amber: '#e0a13b',
+};
+
+async function loadBoards() {
+  const res = await API.boardsList();
+  if (!res || !res.ok) {
+    toast(res && res.error ? res.error : '读取格子失败', 'bad');
+    return;
+  }
+  state.boards = res.boards || [];
+  state.boardEntries = {};
+  await Promise.all(
+    state.boards.map(async (b) => {
+      const r = await API.boardsEntries(b.id);
+      state.boardEntries[b.id] = r && r.ok ? r.entries || [] : [];
+    })
+  );
+  renderBoards();
+}
+
+function renderBoards() {
+  const grid = $('#boardGrid');
+  const empty = $('#boardEmpty');
+  if (!grid) return;
+  if (!state.boards.length) {
+    grid.innerHTML = '';
+    grid.classList.add('hidden');
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+  grid.classList.remove('hidden');
+  grid.innerHTML = state.boards
+    .map((b) => {
+      const entries = state.boardEntries[b.id] || [];
+      const tone = BOARD_COLORS[b.color] || BOARD_COLORS.blue;
+      const cells = entries.slice(0, 60).map((e) => `
+        <button class="board-cell${e.missing ? ' missing' : ''}" data-board="${b.id}" data-path="${esc(e.path)}" title="${esc(e.path)}">
+          ${e.icon ? `<img src="${e.icon}" alt="" />` : '<i class="cell-ph"></i>'}
+          <span>${esc(e.name)}</span>
+        </button>`).join('');
+      const more = entries.length > 60 ? `<div class="board-more">还有 ${entries.length - 60} 项，在资源管理器里看全部</div>` : '';
+      const body = b.collapsed
+        ? `<div class="board-capsule">${esc(b.name)} · ${entries.length} 项<span>展开</span></div>`
+        : `<div class="board-cells">${cells || `<div class="board-blank">${b.kind === 'dir' ? '这个目录是空的' : '把文件拖进来，或右键桌面文件「发送到」这里'}</div>`}</div>${more}`;
+      return `<section class="board-card${b.collapsed ? ' collapsed' : ''}${b.error ? ' has-error' : ''}" data-board="${b.id}" style="--tone:${tone}">
+        <header class="board-head">
+          <i class="board-dot"></i>
+          <b class="board-name" data-act="rename" title="双击改名">${esc(b.name)}</b>
+          <span class="board-meta">${b.kind === 'dir' ? '映射目录' : '收藏'} · ${entries.length} 项</span>
+          <div class="board-acts">
+            <button class="icon-btn sm" data-act="float" title="浮到桌面（置顶小窗）">浮窗</button>
+            <button class="icon-btn sm" data-act="reveal" title="在资源管理器中打开原目录">目录</button>
+            <button class="icon-btn sm" data-act="refresh" title="刷新">↻</button>
+            <button class="icon-btn sm" data-act="collapse" title="${b.collapsed ? '展开' : '收成胶囊'}">${b.collapsed ? '展开' : '胶囊'}</button>
+            <button class="icon-btn sm" data-act="remove" title="删除格子（不影响文件）">✕</button>
+          </div>
+        </header>
+        ${b.error ? `<div class="board-err">${esc(b.error)}</div>` : ''}
+        ${body}
+        <footer class="board-foot">${b.kind === 'dir' ? esc(b.path) : '只记录路径，原件留在原处'} · 拖文件进来不会移动任何文件</footer>
+      </section>`;
+    })
+    .join('');
+}
+
+function boardById(id) {
+  return state.boards.find((b) => b.id === id) || null;
+}
+
+async function refreshBoard(id) {
+  const r = await API.boardsEntries(id);
+  if (r && r.ok) state.boardEntries[id] = r.entries || [];
+  const res = await API.boardsList();
+  if (res && res.ok) state.boards = res.boards || [];
+  renderBoards();
+}
+
+async function newBoard(kind) {
+  if (kind === 'pin') {
+    const r = await API.boardsCreate({ kind: 'pin', name: '收藏' });
+    if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'bad');
+    await loadBoards();
+    return toast('收藏格子已创建，把文件拖进去即可', 'ok');
+  }
+  const pick = await API.pickFolder();
+  if (!pick || !pick.ok || !pick.path) return;
+  const r = await API.boardsCreate({ kind: 'dir', dir: pick.path, name: pick.path.split(/[\\/]/).filter(Boolean).pop() });
+  if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'bad');
+  await loadBoards();
+  toast('目录格子已创建，只是映射，文件没动', 'ok');
+}
+
+async function useDesktopBoard() {
+  const r = await API.boardsDesktop();
+  if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'bad');
+  await loadBoards();
+  toast(r.existed ? '桌面格子已经在了' : '桌面已收进格子，文件仍在桌面原位', 'ok');
+}
+
+function bindBoardEvents() {
+  const grid = $('#boardGrid');
+  if (!grid || grid.dataset.bound) return;
+  grid.dataset.bound = '1';
+
+  grid.addEventListener('click', async (e) => {
+    const card = e.target.closest('.board-card');
+    if (!card) return;
+    const id = card.dataset.board;
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      const a = act.dataset.act;
+      if (a === 'float') {
+        const r = await API.boardsFloat(id);
+        if (r && r.ok === false) toast(r.error || '打不开浮窗', 'bad');
+      } else if (a === 'reveal') {
+        const b = boardById(id);
+        if (b && b.path) API.boardsReveal(b.path);
+      } else if (a === 'refresh') {
+        refreshBoard(id);
+      } else if (a === 'collapse') {
+        const b = boardById(id);
+        await API.boardsUpdate({ id, patch: { collapsed: !b.collapsed } });
+        await refreshBoard(id);
+      } else if (a === 'remove') {
+        const b = boardById(id);
+        if (!window.confirm(`删除格子「${b.name}」？只是移除这个入口，磁盘上的文件不会动。`)) return;
+        await API.boardsRemove(id);
+        await loadBoards();
+      } else if (a === 'rename') {
+        const b = boardById(id);
+        const next = window.prompt('格子名称', b.name);
+        if (!next) return;
+        await API.boardsUpdate({ id, patch: { name: next.trim() } });
+        await refreshBoard(id);
+      }
+      return;
+    }
+    const cell = e.target.closest('.board-cell');
+    if (cell) e.preventDefault();
+  });
+
+  grid.addEventListener('dblclick', (e) => {
+    const cell = e.target.closest('.board-cell');
+    if (!cell) return;
+    API.boardsOpen(cell.dataset.path);
+  });
+
+  grid.addEventListener('contextmenu', (e) => {
+    const cell = e.target.closest('.board-cell');
+    if (!cell) return;
+    e.preventDefault();
+    showBoardMenu(e.clientX, e.clientY, cell.dataset.board, cell.dataset.path);
+  });
+
+  grid.addEventListener('dragover', (e) => {
+    const card = e.target.closest('.board-card');
+    if (card) card.classList.add('drop');
+    e.preventDefault();
+  });
+  grid.addEventListener('dragleave', (e) => {
+    const card = e.target.closest('.board-card');
+    if (card) card.classList.remove('drop');
+  });
+  grid.addEventListener('drop', async (e) => {
+    const card = e.target.closest('.board-card');
+    if (!card) return;
+    e.preventDefault();
+    card.classList.remove('drop');
+    const id = card.dataset.board;
+    const paths = Array.from(e.dataTransfer.files || [])
+      .map((f) => (API.pathForFile ? API.pathForFile(f) : f.path))
+      .filter(Boolean);
+    if (!paths.length) return;
+    const r = await API.boardsAddItems(id, paths);
+    if (!r || !r.ok) return toast((r && r.error) || '添加失败', 'bad');
+    await refreshBoard(id);
+    toast(`已固定 ${r.added} 个位置，文件没有被移动`, 'ok');
+  });
+
+  document.addEventListener('click', (e) => {
+    const menu = $('#boardMenu');
+    if (menu && !menu.contains(e.target)) menu.classList.remove('open');
+  });
+}
+
+function showBoardMenu(x, y, boardId, p) {
+  const menu = $('#boardMenu');
+  const b = boardById(boardId);
+  if (!menu) return;
+  const items = [
+    ['open', '打开'],
+    ['reveal', '打开所在文件夹'],
+    ['copy', '复制路径'],
+  ];
+  if (b && b.kind === 'pin') items.push(['unpin', '从格子移除（不删文件）']);
+  menu.innerHTML = items.map(([k, t]) => `<button data-act="${k}">${t}</button>`).join('');
+  menu.style.left = Math.min(x, window.innerWidth - 200) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - 140) + 'px';
+  menu.classList.add('open');
+  menu.onclick = async (ev) => {
+    const act = ev.target.dataset.act;
+    if (!act) return;
+    menu.classList.remove('open');
+    if (act === 'open') API.boardsOpen(p);
+    if (act === 'reveal') API.boardsReveal(p);
+    if (act === 'copy') {
+      await API.boardsCopyPath(p);
+      toast('路径已复制', 'ok');
+    }
+    if (act === 'unpin') {
+      await API.boardsRemoveItem(boardId, p);
+      await refreshBoard(boardId);
+      toast('已从格子移除，文件还在原处', 'ok');
+    }
+  };
 }
 
 /* ------------------------------ 规则 ------------------------------ */
@@ -471,6 +697,10 @@ $('#btnPickRoot').addEventListener('click', async () => {
   toast('目标目录已切换', 'ok');
 });
 $('#btnOpenRoot').addEventListener('click', () => API.open(state.config.rootDir));
+$('#btnBoardNew').addEventListener('click', () => newBoard('dir'));
+$('#btnBoardPin').addEventListener('click', () => newBoard('pin'));
+$('#btnBoardDesktop').addEventListener('click', useDesktopBoard);
+bindBoardEvents();
 $('#btnSeedDemo').addEventListener('click', async () => {
   const res = await API.seedDemo();
   if (!res.ok) return toast(res.error, 'err');
@@ -1038,7 +1268,7 @@ $('#historyList').addEventListener('click', async (e) => {
 
 /* ------------------------------ 设置 ------------------------------ */
 let APPVER = '';
-function appVer() { return 'v' + (APPVER || '1.5.0'); }
+function appVer() { return 'v' + (APPVER || '1.6.0'); }
 
 async function loadSettings() {
   const info = await API.info();
@@ -1870,6 +2100,7 @@ function bindNav() {
 
 async function init() {
   bindNav();
+  bindBoardEvents();
   bindBehaviorSettings();
   await bindHotkeySettings();
   const info = await API.info();
