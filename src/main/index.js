@@ -7,6 +7,7 @@ const { app, BrowserWindow, ipcMain, dialog, screen, desktopCapturer, globalShor
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { spawn } = require('child_process');
 
 const { Store } = require('./store');
 const rules = require('./rules');
@@ -49,11 +50,11 @@ function createMainWindow() {
     minWidth: 1040,
     minHeight: 680,
     show: false,
-    backgroundColor: '#0d1017',
+    backgroundColor: '#0b0e14',
     title: APP_NAME,
     icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#0d1017', symbolColor: '#c9d2e3', height: 40 },
+    titleBarOverlay: { color: '#070a0f', symbolColor: '#93a0b4', height: 40 },
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -120,6 +121,77 @@ async function captureScreenOfDisplay(display) {
   return sources[0];
 }
 
+/**
+ * 物理像素直接抓屏（Windows）：调 capture.ps1 用 GDI CopyFromScreen 取屏幕缓冲区原图。
+ * 相比 desktopCapturer 的好处：不经过 Chromium 的缩略图缩放，尺寸/位置一对一，
+ * 200% DPI 或多屏也不会出现错位、重复任务栏这类"看起来像另一个桌面"的问题。
+ * 非 Windows 或脚本失败时返回 null，调用方回退到 desktopCapturer。
+ */
+function nativeScript(name) {
+  // 打包后 ps1 在 app.asar.unpacked 里（见 build.asarUnpack），asar 里的路径 powershell 读不到
+  const base = __dirname.includes('app.asar') ? __dirname.replace('app.asar', 'app.asar.unpacked') : __dirname;
+  return path.join(base, '..', 'native', name);
+}
+
+function captureDisplayNative(display) {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  const script = nativeScript('capture.ps1');
+  if (!fs.existsSync(script)) return Promise.resolve(null);
+  const b = display.bounds || { x: 0, y: 0 };
+  const scale = display.scaleFactor || 1;
+  const px = Math.round(b.x * scale);
+  const py = Math.round(b.y * scale);
+  const pw = Math.max(2, Math.round((display.size ? display.size.width : b.width) * scale));
+  const ph = Math.max(2, Math.round((display.size ? display.size.height : b.height) * scale));
+  const out = path.join(os.tmpdir(), `deskflow-native-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`);
+
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      resolve(v);
+    };
+    let child;
+    try {
+      child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-X', String(px), '-Y', String(py), '-W', String(pw), '-H', String(ph), '-Out', out],
+        { windowsHide: true }
+      );
+    } catch (_) {
+      return finish(null);
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch (_) {}
+      finish(null);
+    }, 6000);
+    child.on('error', () => {
+      clearTimeout(timer);
+      finish(null);
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      try {
+        const st = fs.statSync(out);
+        if (st.size < 1024) throw new Error('empty');
+        const probe = nativeImage.createFromPath(out);
+        const sz = probe.getSize();
+        // 尺寸必须与物理像素一致，否则宁可回退，也不要显示一张错位的图
+        if (Math.abs(sz.width - pw) > 2 || Math.abs(sz.height - ph) > 2) throw new Error(`size mismatch ${sz.width}x${sz.height} != ${pw}x${ph}`);
+        finish({ file: out, width: sz.width, height: sz.height, scale, source: 'native' });
+      } catch (_) {
+        try {
+          fs.unlinkSync(out);
+        } catch (_) {}
+        finish(null);
+      }
+    });
+  });
+}
+
 let overlayMode = 'capture';
 let overlayResolve = null;
 let overlayConsumed = false;
@@ -149,7 +221,19 @@ async function openOverlay(mode) {
 
   const source = await captureScreenOfDisplay(display);
   let tmp = '';
-  if (source && !source.thumbnail.isEmpty()) {
+  let shotW = 0;
+  let shotH = 0;
+  let shotSource = 'capturer';
+  const native = await captureDisplayNative(display).catch(() => null);
+  if (native && native.file) {
+    tmp = native.file;
+    shotW = native.width;
+    shotH = native.height;
+    shotSource = 'native';
+  } else if (source && !source.thumbnail.isEmpty()) {
+    const sz = source.thumbnail.getSize();
+    shotW = sz.width;
+    shotH = sz.height;
     tmp = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}.png`);
     try {
       fs.writeFileSync(tmp, source.thumbnail.toPNG());
@@ -185,7 +269,16 @@ async function openOverlay(mode) {
     overlayWindow.setAlwaysOnTop(true, 'screen-saver');
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     overlayWindow.loadFile(path.join(__dirname, '..', 'renderer', 'overlay.html'), {
-      query: { mode, img: tmp, w: String(display.size.width), h: String(display.size.height) },
+      query: {
+        mode,
+        img: tmp,
+        w: String(display.size.width),
+        h: String(display.size.height),
+        scale: String(display.scaleFactor || 1),
+        sw: String(shotW || 0),
+        sh: String(shotH || 0),
+        src: shotSource,
+      },
     });
     if (process.env.DESKFLOW_E2E) {
       overlayWindow.webContents.on('console-message', (ev, level, message) => console.log('[overlay]', message));
@@ -222,10 +315,21 @@ async function startFullscreenCapture() {
   if (wasVisible) mainWindow.hide();
   await wait(200);
   let source = null;
+  let nativeShot = null;
   try {
-    source = await captureScreenOfDisplay(display);
+    nativeShot = await captureDisplayNative(display).catch(() => null);
+    if (!nativeShot) source = await captureScreenOfDisplay(display);
   } finally {
     if (wasVisible && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  }
+  if (nativeShot) {
+    const buf = fs.readFileSync(nativeShot.file);
+    try {
+      fs.unlinkSync(nativeShot.file);
+    } catch (_) {}
+    const shot = shotService.create({ buffer: buf, source: 'fullscreen', width: nativeShot.width, height: nativeShot.height });
+    openEditor(shot.id);
+    return shot;
   }
   if (!source) throw new Error('未能获取屏幕画面：可能被安全软件拦截，或当前会话没有可捕获的桌面（在「设置 → 运行自检」里可以看到详情）');
   const size = source.thumbnail.getSize();
@@ -288,13 +392,35 @@ function openEditor(shotId) {
 /* ------------------------- 钉图 ------------------------- */
 
 function createPinWindow({ imagePath, width, height }) {
-  const maxW = 460;
-  const ratio = width && height ? height / width : 0.62;
-  const w = Math.min(maxW, Math.max(180, Math.round(width || 360)));
-  const h = Math.max(120, Math.round(w * ratio));
+  /* 钉图必须 1:1：以前把宽度硬截到 460px，宽图会被整体缩小，看起来"一钉就变小"。
+     现在按图片的逻辑尺寸（物理像素 / 缩放比）铺开，只在超过工作区 80% 时才等比收缩。 */
+  let cursor = { x: 0, y: 0 };
+  try {
+    cursor = screen.getCursorScreenPoint();
+  } catch (_) {}
+  let disp = null;
+  try {
+    disp = screen.getDisplayNearestPoint(cursor);
+  } catch (_) {}
+  const scale = (disp && disp.scaleFactor) || 1;
+  const work = (disp && disp.workArea) || { x: 0, y: 0, width: 1920, height: 1080 };
+  const logicalW = Math.max(24, Math.round((width || 360) / scale));
+  const logicalH = Math.max(24, Math.round((height || 220) / scale));
+  const capW = Math.max(160, Math.round(work.width * 0.8));
+  const capH = Math.max(120, Math.round(work.height * 0.8));
+  const fit = Math.min(1, capW / logicalW, capH / logicalH);
+  const w = Math.max(80, Math.round(logicalW * fit));
+  const h = Math.max(60, Math.round(logicalH * fit));
+  // 贴光标右下开，越界就往回收，尽量出现在用户刚刚截的位置
+  const x = Math.round(Math.min(Math.max(work.x, cursor.x - w / 2), work.x + work.width - w));
+  const y = Math.round(Math.min(Math.max(work.y, cursor.y - h / 2), work.y + work.height - h));
   const win = new BrowserWindow({
+    x,
+    y,
     width: w,
     height: h,
+    minWidth: 80,
+    minHeight: 60,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -309,7 +435,9 @@ function createPinWindow({ imagePath, width, height }) {
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'pin.html'), { query: { src: imagePath } });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'pin.html'), {
+    query: { src: imagePath, w: String(logicalW), h: String(logicalH), scale: String(scale) },
+  });
   pinWindows.add(win);
   win.on('closed', () => pinWindows.delete(win));
   return win;
@@ -395,6 +523,7 @@ let cursorTimer = null;
 
 function startCursorFeed() {
   if (cursorTimer) clearInterval(cursorTimer);
+  startClickFeed();
   cursorTimer = setInterval(() => {
     if (!recSession) return;
     let cur;
@@ -441,6 +570,79 @@ function startCursorFeed() {
 function stopCursorFeed() {
   if (cursorTimer) clearInterval(cursorTimer);
   cursorTimer = null;
+  stopClickFeed();
+}
+
+/* ---- 点击事件：录制时给画面加涟漪 + 局部放大（recordly 那种"跟着点击走"的手感） ---- */
+let clickProc = null;
+
+function recBroadcast(channel, payload) {
+  if (recHud && !recHud.isDestroyed()) {
+    try {
+      recHud.webContents.send(channel, payload);
+    } catch (_) {}
+  }
+  BrowserWindow.getAllWindows().forEach((w) => {
+    if (w.isDestroyed()) return;
+    const url = w.webContents.getURL();
+    if (/\/(index|overlay)\.html/.test(url)) {
+      try {
+        w.webContents.send(channel, payload);
+      } catch (_) {}
+    }
+  });
+}
+
+function clickPoint() {
+  let cur;
+  let disp;
+  try {
+    cur = screen.getCursorScreenPoint();
+    disp = screen.getDisplayNearestPoint(cur);
+  } catch (_) {
+    return null;
+  }
+  if (!cur || !disp) return null;
+  const b = disp.bounds || { x: 0, y: 0, width: 1920, height: 1080 };
+  return { x: cur.x, y: cur.y, dx: b.x, dy: b.y, dw: b.width, dh: b.height, dispId: disp.id, t: Date.now() };
+}
+
+function startClickFeed() {
+  if (process.platform !== 'win32' || clickProc) return;
+  const script = nativeScript('mouse.ps1');
+  if (!fs.existsSync(script)) return;
+  try {
+    clickProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { windowsHide: true });
+  } catch (_) {
+    clickProc = null;
+    return;
+  }
+  let buf = '';
+  clickProc.stdout.on('data', (d) => {
+    buf += d.toString('utf8');
+    const parts = buf.split(/\r?\n/);
+    buf = parts.pop() || '';
+    parts.forEach((line) => {
+      const btn = line.trim();
+      if (btn !== 'L' && btn !== 'R') return;
+      const p = clickPoint();
+      if (p) recBroadcast('rec:click', Object.assign({ button: btn }, p));
+    });
+  });
+  clickProc.on('error', () => {
+    clickProc = null;
+  });
+  clickProc.on('exit', () => {
+    clickProc = null;
+  });
+}
+
+function stopClickFeed() {
+  if (!clickProc) return;
+  try {
+    clickProc.kill();
+  } catch (_) {}
+  clickProc = null;
 }
 
 function finishRecUi(payload) {
@@ -643,14 +845,34 @@ function fail(error) {
   return { ok: false, error: error && error.message ? error.message : String(error) };
 }
 
+/* 默认键位对齐截图工具的肌肉记忆：Alt+A 截图（微信同款）、Alt+W 钉图、Alt+R 停止录制。
+   如果被别的软件占用（微信、QQ 都可能抢 Alt+A），按候选链自动降级，并把真实生效的键位回显到界面上，
+   绝不让用户面对"按了没反应也不知道为什么"。 */
+const HOTKEY_DEFAULTS = { capture: 'Alt+A', pin: 'Alt+W', stopRec: 'Alt+R' };
+const HOTKEY_FALLBACKS = {
+  capture: ['Alt+Shift+A', 'Control+Shift+A', 'Control+Alt+S'],
+  pin: ['Alt+Shift+W', 'Control+Alt+P'],
+  stopRec: ['Alt+Shift+R', 'Control+Alt+R'],
+};
+
 function hotkeySet() {
   const cfg = store.getConfig();
   const h = Object.assign({}, cfg.hotkeys || {});
   return {
-    capture: h.capture || cfg.hotkey || 'Control+Shift+A',
-    pin: h.pin || 'Control+Alt+P',
-    stopRec: h.stopRec || 'Control+Alt+R',
+    capture: h.capture || cfg.hotkey || HOTKEY_DEFAULTS.capture,
+    pin: h.pin || HOTKEY_DEFAULTS.pin,
+    stopRec: h.stopRec || HOTKEY_DEFAULTS.stopRec,
   };
+}
+
+function tryRegister(accel, handler) {
+  try {
+    if (!accel) return false;
+    if (globalShortcut.isRegistered(accel)) return false;
+    return !!globalShortcut.register(accel, handler);
+  } catch (_) {
+    return false;
+  }
 }
 
 function applyHotkeys() {
@@ -665,17 +887,19 @@ function applyHotkeys() {
   const accels = [];
   const status = {};
   Object.keys(h).forEach((k) => {
-    try {
-      if (!h[k]) {
-        status[k] = { accel: '', ok: false };
-        return;
+    const want = h[k];
+    const chain = [want].concat((HOTKEY_FALLBACKS[k] || []).filter((a) => a !== want));
+    let ok = false;
+    let used = '';
+    for (const a of chain) {
+      if (tryRegister(a, handlers[k])) {
+        ok = true;
+        used = a;
+        accels.push(a);
+        break;
       }
-      const ok = globalShortcut.register(h[k], handlers[k]);
-      status[k] = { accel: h[k], ok: !!ok };
-      if (ok) accels.push(h[k]);
-    } catch (e) {
-      status[k] = { accel: h[k], ok: false, error: e && e.message };
     }
+    status[k] = { requested: want, accel: used || want, ok, fallback: ok && used !== want, blocked: !ok };
   });
   global.__hotkeyAccels = accels;
   return status;
@@ -696,7 +920,7 @@ function registerIpc() {
       platform: process.platform,
       versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
       paths: { appData: appDataDir, shots: path.join(appDataDir, 'shots'), journals: path.join(appDataDir, 'journals') },
-      hotkeyRegistered: !!globalShortcut.isRegistered(cfg.hotkey || 'Control+Shift+A'),
+      hotkeyRegistered: !!globalShortcut.isRegistered((cfg.hotkeys && cfg.hotkeys.capture) || cfg.hotkey || 'Alt+A'),
       recordings: store.listRecordings({ limit: 1 }).length,
       recording: !!recSession,
       pinClickThrough,
@@ -715,15 +939,20 @@ function registerIpc() {
     if (dup.length) return { ok: false, error: '两个功能不能用同一个快捷键：' + dup[0] };
     store.setConfig({ hotkeys: merged });
     const status = applyHotkeys();
-    const bad = Object.keys(status).filter((k) => merged[k] && !status[k].ok);
+    const bad = Object.keys(status).filter((k) => !status[k].ok);
     if (bad.length) {
-      // 回滚：注册失败（被其它软件占用 / 非法组合）
+      // 全链都注册不上（非法组合 / 被独占）：回滚到上一组可用键位
       store.setConfig({ hotkeys: prev });
       applyHotkeys();
       return { ok: false, error: '这个组合被占用或不可用：' + merged[bad[0]], status };
     }
+    const usedFallback = Object.keys(status).filter((k) => status[k].fallback);
     send('hotkeys:changed', { hotkeys: merged, status });
-    return ok({ hotkeys: merged, status });
+    return ok({
+      hotkeys: merged,
+      status,
+      warning: usedFallback.length ? merged[usedFallback[0]] + ' 被其它软件占用，已改用 ' + status[usedFallback[0]].accel : '',
+    });
   });
 
   ipcMain.handle('config:set', (_e, patch) => {
@@ -1047,6 +1276,17 @@ function registerIpc() {
     if (win) win.setAlwaysOnTop(!!flag, 'screen-saver');
     return ok({});
   });
+  // 钉图缩放：保持图片比例改窗口大小（窗口本身不缩放画面，1px 对 1px 最清晰）
+  ipcMain.handle('pin:zoom', (e, { zoom, baseW, baseH }) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (!win || win.isDestroyed()) return ok({});
+    const z = Math.min(4, Math.max(0.25, Number(zoom) || 1));
+    const w = Math.max(80, Math.round((baseW || win.getBounds().width) * z));
+    const h = Math.max(56, Math.round((baseH || win.getBounds().height / z) * z));
+    const b = win.getBounds();
+    win.setBounds({ x: b.x, y: b.y, width: w, height: h });
+    return ok({ zoom: z, width: w, height: h });
+  });
 
   /* ---- overlay ---- */
   ipcMain.handle('overlay:action', async (_e, payload) => {
@@ -1339,6 +1579,14 @@ async function runSmoke() {
     await wait(900);
     fs.writeFileSync(path.join(dir, 'shots.png'), (await mainWindow.webContents.capturePage()).toPNG());
 
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"record\"]').click()");
+    await wait(700);
+    fs.writeFileSync(path.join(dir, 'record.png'), (await mainWindow.webContents.capturePage()).toPNG());
+
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"settings\"]').click()");
+    await wait(900);
+    fs.writeFileSync(path.join(dir, 'settings.png'), (await mainWindow.webContents.capturePage()).toPNG());
+
     if (process.env.DESKFLOW_SMOKE_EDITOR_OUT) {
       const sample = path.join(__dirname, '..', '..', 'assets', 'sample-screenshot.png');
       if (fs.existsSync(sample)) {
@@ -1391,6 +1639,18 @@ if (!gotLock) {
     appDataDir = path.join(app.getPath('userData'), 'data');
     fs.mkdirSync(appDataDir, { recursive: true });
     store = new Store(path.join(appDataDir, 'db.json'));
+    // 1.4.0 迁移：旧版默认键位和微信抢 Alt 组合，老用户配置里还留着 Ctrl+Shift+A，
+    // 只有确认没被手动改过，才升级到新默认，避免悄悄改掉别人的自定义键位。
+    try {
+      const cfg0 = store.getConfig();
+      if (!cfg0.hotkeyMigrated) {
+        const hk = cfg0.hotkeys || {};
+        const isOldDefault = hk.capture === 'Control+Shift+A' && hk.pin === 'Control+Alt+P' && hk.stopRec === 'Control+Alt+R';
+        if (isOldDefault || !hk.capture) store.setConfig({ hotkeys: Object.assign({}, HOTKEY_DEFAULTS) });
+        store.setConfig({ hotkeyMigrated: true, hotkey: (store.getConfig().hotkeys || {}).capture || HOTKEY_DEFAULTS.capture });
+        store.flush && store.flush();
+      }
+    } catch (_) {}
     shotService = new ShotService({ store, appDataDir });
     recorder = new Recorder({ store, getDir: recordingsDir });
 

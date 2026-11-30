@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'toast'];
+    'rec:cursor', 'rec:click', 'toast'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('api', {
   pinClose: () => ipcRenderer.invoke('pin:close'),
   pinCopy: (p) => ipcRenderer.invoke('pin:copy', p),
   pinSetAlwaysOnTop: (flag) => ipcRenderer.invoke('pin:setAlwaysOnTop', flag),
+  pinZoom: (opts) => ipcRenderer.invoke('pin:zoom', opts),
 
   recBegin: (opts) => ipcRenderer.invoke('rec:begin', opts),
   recChunk: (buf) => ipcRenderer.send('rec:chunk', buf),

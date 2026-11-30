@@ -45,6 +45,13 @@
       }
       #toolbar.hide { display: none; }
 
+      #capInfo {
+        position: fixed; left: 14px; top: 12px; padding: 4px 10px; border-radius: 999px;
+        background: rgba(12, 16, 24, 0.72); color: rgba(232, 240, 252, 0.72);
+        font: 11px/1.4 "Cascadia Mono", Consolas, monospace; letter-spacing: 0.02em;
+        pointer-events: none;
+      }
+
       /* ---------- 提取文字面板：点一下就地出结果，不再关窗+弹窗二次提示 ---------- */
       #ocrPanel {
         position: fixed;
@@ -158,6 +165,7 @@
     <img id="bg" alt="" />
     <canvas id="cv"></canvas>
     <div id="hint">拖动框选区域 · Enter 完成 · Esc 取消</div>
+    <div id="capInfo"></div>
     <div id="sizeTip"></div>
     <input id="textInput" spellcheck="false" />
 
@@ -191,6 +199,17 @@
       const params = new URLSearchParams(location.search);
       const imgPath = params.get('img');
       const mode = params.get('mode') === 'select' ? 'select' : 'capture';
+
+      // 抓屏来源自检：物理像素直取时这里会显示真实像素，便于核对"抓到的到底是不是这块屏"
+      const capInfo = document.getElementById('capInfo');
+      const shotW = Number(params.get('sw')) || 0;
+      const shotH = Number(params.get('sh')) || 0;
+      const shotSrc = params.get('src') || '';
+      const dpr = window.devicePixelRatio || 1;
+      if (capInfo) {
+        const srcLabel = shotSrc === 'native' ? '物理像素' : '系统抓屏';
+        capInfo.textContent = shotW && shotH ? `${shotW}×${shotH} · ${srcLabel} · 缩放 ${Math.round(dpr * 100)}%` : '';
+      }
 
       const bg = document.getElementById('bg');
       const cv = document.getElementById('cv');

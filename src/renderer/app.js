@@ -1038,18 +1038,24 @@ async function loadSettings() {
   state.stats = info.stats;
   $('#dataDir').textContent = info.paths.appData;
   $('#journalDir').textContent = info.paths.journals;
-  $('#hotkeyText').textContent = (info.config.hotkey || 'Control+Shift+A').replace('Control', 'Ctrl');
+  const hk = (info.config.hotkeys && info.config.hotkeys.capture) || info.config.hotkey || 'Alt+A';
+  if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel(hk);
+  const ver = 'v1.4.0';
+  if ($('#sbVersion')) $('#sbVersion').textContent = ver;
   renderStats();
 }
 
 function renderStats() {
   const s = state.stats || {};
-  $('#settingsStats').innerHTML = `
+  const grid = $('#settingsStats');
+  if (grid) {
+    grid.innerHTML = `
     <div><b>${s.files || 0}</b><span>已索引文件</span></div>
     <div><b>${s.ocrIndexed || 0}</b><span>含 OCR 文本</span></div>
     <div><b>${s.shots || 0}</b><span>截图</span></div>
     <div><b>${s.batches || 0}</b><span>执行批次</span></div>`;
-  $('#miniStats').innerHTML = `<div><b>${s.files || 0}</b><span>已索引</span></div><div><b>${s.shots || 0}</b><span>截图</span></div>`;
+  }
+  if ($('#sbStats')) $('#sbStats').textContent = `已索引 ${s.files || 0} · 截图 ${s.shots || 0}`;
 }
 
 $('#btnOpenData').addEventListener('click', async () => {
@@ -1114,6 +1120,7 @@ const rec = {
   height: 0,
   clockTimer: null,
   cursor: null,
+  clicks: [],
 };
 
 function pickRecMime() {
@@ -1171,6 +1178,16 @@ async function cropTrack(track, rect, opts) {
   const outTrack = stream.getVideoTracks()[0];
 
   let stopped = false;
+  const getClicks = typeof o.getClicks === 'function' ? o.getClicks : () => [];
+
+  /* recordly 式取景：镜头有缓动、有死区，点击时轻轻推近再回弹，点击处落一圈涟漪。
+     以前是"每帧把光标硬钉在画面正中"，鼠标一抖镜头就跟着抽搐，录出来像坐船。 */
+  let smoothX = null;
+  let smoothY = null;
+  let zoom = 1;
+  let zoomTarget = 1;
+  let zoomHoldUntil = 0;
+
   (async () => {
     try {
       while (!stopped) {
@@ -1180,24 +1197,83 @@ async function cropTrack(track, rect, opts) {
           const w = frame.displayWidth;
           const h = frame.displayHeight;
           const cur = getCursor(w, h);
-          let sx;
-          let sy;
-          if (follow && cur) {
-            sx = cur.x - outW / 2;
-            sy = cur.y - outH / 2;
-          } else {
-            sx = rect.nx * w;
-            sy = rect.ny * h;
+          const clicks = getClicks(w, h) || [];
+          const now = Date.now();
+
+          // 点击推近：最近 900ms 内有点击就放大 1.28x
+          if (clicks.length) {
+            const last = clicks[clicks.length - 1];
+            if (last && now - last.t < 120) zoomHoldUntil = Math.max(zoomHoldUntil, last.t + 900);
           }
-          sx = Math.round(Math.max(0, Math.min(Math.max(0, w - outW), sx))) & ~1;
-          sy = Math.round(Math.max(0, Math.min(Math.max(0, h - outH), sy))) & ~1;
-          c2d.drawImage(frame, sx, sy, Math.min(outW, w), Math.min(outH, h), 0, 0, outW, outH);
+          zoomTarget = now < zoomHoldUntil ? 1.28 : 1;
+          zoom += (zoomTarget - zoom) * 0.18;
+
+          const sw = Math.max(32, Math.round(outW / zoom)) & ~1;
+          const sh = Math.max(32, Math.round(outH / zoom)) & ~1;
+
+          let cx;
+          let cy;
+          if (follow && cur) {
+            // 死区：光标在画面内圈活动时不推镜头，避免高频小幅抖动
+            if (smoothX === null) {
+              smoothX = cur.x;
+              smoothY = cur.y;
+            }
+            const deadX = sw * 0.18;
+            const deadY = sh * 0.18;
+            const dx = cur.x - smoothX;
+            const dy = cur.y - smoothY;
+            if (Math.abs(dx) > deadX) smoothX += dx - Math.sign(dx) * deadX;
+            if (Math.abs(dy) > deadY) smoothY += dy - Math.sign(dy) * deadY;
+            smoothX += (cur.x - smoothX) * 0.12;
+            smoothY += (cur.y - smoothY) * 0.12;
+            cx = smoothX;
+            cy = smoothY;
+          } else {
+            cx = rect.nx * w + (rect.nw * w) / 2;
+            cy = rect.ny * h + (rect.nh * h) / 2;
+            if (cur && highlight) {
+              cx = rect.nx * w + (rect.nw * w) / 2;
+              cy = rect.ny * h + (rect.nh * h) / 2;
+            }
+          }
+
+          let sx = Math.round(cx - sw / 2);
+          let sy = Math.round(cy - sh / 2);
+          sx = Math.max(0, Math.min(Math.max(0, w - sw), sx)) & ~1;
+          sy = Math.max(0, Math.min(Math.max(0, h - sh), sy)) & ~1;
+          c2d.drawImage(frame, sx, sy, Math.min(sw, w), Math.min(sh, h), 0, 0, outW, outH);
+
+          const mapX = (px) => ((px - sx) * outW) / sw;
+          const mapY = (py) => ((py - sy) * outH) / sh;
+
+          // 点击涟漪：从点击点扩散的一圈白环，随镜头一起缩放
+          clicks.forEach((c) => {
+            const age = now - c.t;
+            if (age < 0 || age > 620) return;
+            const k = age / 620;
+            const px = mapX(c.x);
+            const py = mapY(c.y);
+            if (px < -80 || py < -80 || px > outW + 80 || py > outH + 80) return;
+            const base = Math.max(14, outW / 40);
+            c2d.save();
+            c2d.beginPath();
+            c2d.arc(px, py, base * (0.5 + k * 1.6), 0, Math.PI * 2);
+            c2d.strokeStyle = `rgba(255,255,255,${0.85 * (1 - k)})`;
+            c2d.lineWidth = Math.max(2, outW / 400);
+            c2d.stroke();
+            c2d.beginPath();
+            c2d.arc(px, py, base * (0.5 + k * 1.6) + 4, 0, Math.PI * 2);
+            c2d.strokeStyle = `rgba(59,130,246,${0.5 * (1 - k)})`;
+            c2d.stroke();
+            c2d.restore();
+          });
 
           if (highlight && cur) {
-            const px = cur.x - sx;
-            const py = cur.y - sy;
+            const px = mapX(cur.x);
+            const py = mapY(cur.y);
             if (px >= -30 && py >= -30 && px <= outW + 30 && py <= outH + 30) {
-              const r = Math.max(10, Math.round(outW / 45));
+              const r = Math.max(10, Math.round(outW / 52));
               c2d.save();
               c2d.beginPath();
               c2d.arc(px, py, r, 0, Math.PI * 2);
@@ -1210,7 +1286,7 @@ async function cropTrack(track, rect, opts) {
               c2d.stroke();
               c2d.beginPath();
               c2d.arc(px, py, Math.max(2, Math.round(r / 3)), 0, Math.PI * 2);
-              c2d.fillStyle = 'rgba(255,255,255,0.8)';
+              c2d.fillStyle = 'rgba(255,255,255,0.85)';
               c2d.fill();
               c2d.restore();
             }
@@ -1296,6 +1372,16 @@ async function startRecording(mode) {
         if (!c || !c.dw) return null;
         const sc = w / c.dw;
         return { x: (c.x - c.dx) * sc, y: (c.y - c.dy) * sc };
+      },
+      getClicks: (w) => {
+        const out = [];
+        const now = Date.now();
+        rec.clicks.forEach((c) => {
+          if (now - c.t > 1500 || !c.dw) return;
+          const sc = w / c.dw;
+          out.push({ x: (c.x - c.dx) * sc, y: (c.y - c.dy) * sc, t: c.t });
+        });
+        return out;
       },
     });
     if (cropped) {
@@ -1542,7 +1628,7 @@ function bindBehaviorSettings() {
 }
 
 /* ---------------- 快捷键自定义 ---------------- */
-const HK_DEFAULT = { capture: 'Control+Shift+A', pin: 'Control+Alt+P', stopRec: 'Control+Alt+R' };
+const HK_DEFAULT = { capture: 'Alt+A', pin: 'Alt+W', stopRec: 'Alt+R' };
 
 function accelFromEvent(e) {
   const mods = [];
@@ -1575,16 +1661,40 @@ async function bindHotkeySettings() {
   const nodes = $$('kbd.hk');
   if (!nodes.length) return;
   let status = {};
+  const paintStatus = (st) => {
+    nodes.forEach((n) => {
+      const k = n.dataset.hk;
+      const it = (st || {})[k];
+      n.classList.toggle('bad', !!(it && !it.ok));
+      n.classList.toggle('warn', !!(it && it.ok && it.fallback));
+      const hint = !it ? '点一下改键' : !it.ok ? '整条候选链都被占用，请换一个组合' : it.fallback ? `原键位 ${prettyAccel(it.requested)} 被占用，已临时改用 ${prettyAccel(it.accel)}` : '点一下改键';
+      n.title = hint;
+      const row = n.closest('.hk-row');
+      if (row) {
+        const dot = row.querySelector('.hk-state');
+        if (dot) {
+          dot.dataset.state = !it ? 'unknown' : !it.ok ? 'blocked' : it.fallback ? 'fallback' : 'ok';
+          dot.textContent = !it ? '未注册' : !it.ok ? '被占用' : it.fallback ? '降级生效' : '已生效';
+        }
+      }
+    });
+  };
   try {
     const r = await API.getHotkeys();
     if (r && r.ok) {
       status = r.status || {};
       nodes.forEach((n) => {
         const k = n.dataset.hk;
-        n.textContent = prettyAccel((r.hotkeys || {})[k] || HK_DEFAULT[k]);
-        n.classList.toggle('bad', !!(status[k] && !status[k].ok));
-        n.title = status[k] && !status[k].ok ? '这个组合当前没注册成功（可能被占用）' : '点一下改键';
+        const it = status[k];
+        n.textContent = prettyAccel((it && it.accel) || (r.hotkeys || {})[k] || HK_DEFAULT[k]);
       });
+      paintStatus(status);
+      if ($('#sbHotkey')) {
+        const c = status.capture || {};
+        const el = $('#sbHotkey');
+        el.dataset.state = !c.ok ? 'blocked' : c.fallback ? 'fallback' : 'ok';
+        el.textContent = !c.ok ? '截图热键未生效' : c.fallback ? `截图键降级为 ${prettyAccel(c.accel)}` : `截图 ${prettyAccel(c.accel)}`;
+      }
     }
   } catch (_) {}
 
@@ -1622,10 +1732,11 @@ async function bindHotkeySettings() {
         finish();
         const out = await API.setHotkeys({ [key]: res.accel });
         if (out && out.ok) {
-          node.textContent = prettyAccel(res.accel);
-          node.classList.remove('bad');
-          if (key === 'capture' && $('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel(res.accel);
-          toast('已改为 ' + prettyAccel(res.accel), 'ok');
+          const st = out.status || {};
+          node.textContent = prettyAccel((st[key] && st[key].accel) || res.accel);
+          paintStatus(st);
+          if (key === 'capture' && $('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel((st[key] && st[key].accel) || res.accel);
+          toast(out.warning || '已改为 ' + prettyAccel(res.accel), out.warning ? 'warn' : 'ok');
         } else {
           node.textContent = before;
           toast((out && out.error) || '改键失败', 'danger');
@@ -1689,6 +1800,8 @@ async function init() {
     $$('#recFpsSeg .seg-item').forEach((b) => b.classList.toggle('active', Number(b.dataset.fps) === (Number(state.config.recFps) || 30)));
     state.rules = Array.isArray(state.config.rules) && state.config.rules.length ? state.config.rules : (await API.rulesDefaults()).rules;
     renderStats();
+    if ($('#sbVersion')) $('#sbVersion').textContent = 'v1.4.0' + (info.versions && info.versions.electron ? ' · Electron ' + info.versions.electron : '');
+    if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel((state.config.hotkeys && state.config.hotkeys.capture) || state.config.hotkey || 'Alt+A');
   }
   renderRules();
   renderPreview();
@@ -1713,6 +1826,13 @@ async function init() {
   });
   API.on('rec:cursor', (p) => {
     rec.cursor = p;
+  });
+  API.on('rec:click', (p) => {
+    if (!p) return;
+    const now = Date.now();
+    rec.clicks.push({ x: p.x, y: p.y, dx: p.dx, dy: p.dy, dw: p.dw, dh: p.dh, button: p.button, t: p.t || now });
+    // 只保留 1.5s 内的点击，避免长录制时数组无限膨胀
+    while (rec.clicks.length && now - rec.clicks[0].t > 1500) rec.clicks.shift();
   });
   API.on('rec:stop', () => finishRecording(false));
   API.on('rec:cancel', () => finishRecording(true));
