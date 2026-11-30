@@ -41,8 +41,8 @@ async fn grab_screen(state: tauri::State<'_, AppState>) -> Result<GrabResult, St
     let (img, logical_w, logical_h) = tauri::async_runtime::spawn_blocking(|| {
         let screens = screenshots::Screen::all().map_err(|e| format!("枚举屏幕失败: {e}"))?;
         let screen = screens.into_iter().next().ok_or("没有找到可捕获的屏幕")?;
-        let lw = screen.display_info.width as f64 / screen.display_info.scale_factor;
-        let lh = screen.display_info.height as f64 / screen.display_info.scale_factor;
+        let lw = screen.display_info.width as f64 / screen.display_info.scale_factor as f64;
+        let lh = screen.display_info.height as f64 / screen.display_info.scale_factor as f64;
         let img = screen.capture().map_err(|e| format!("抓屏失败: {e}"))?;
         Ok::<_, String>((img, lw, lh))
     })
@@ -129,8 +129,8 @@ fn open_overlay(app: &tauri::AppHandle) -> Result<(), String> {
         let screens = screenshots::Screen::all().map_err(|e| format!("枚举屏幕失败: {e}"))?;
         let s = screens.into_iter().next().ok_or("没有可捕获的屏幕")?;
         (
-            s.display_info.width as f64 / s.display_info.scale_factor,
-            s.display_info.height as f64 / s.display_info.scale_factor,
+            s.display_info.width as f64 / s.display_info.scale_factor as f64,
+            s.display_info.height as f64 / s.display_info.scale_factor as f64,
         )
     };
     WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
