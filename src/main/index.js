@@ -146,6 +146,154 @@ function nativeScript(name) {
   return path.join(base, '..', 'native', name);
 }
 
+/**
+ * 常驻抓屏宿主：把"一次截图起一个 powershell"改成"一直开着一个"。
+ * 冷启动 + Add-Type + GDI+ 装载是 1~2 秒延迟的大头，去掉它之后单次只剩 BitBlt + PNG 编码。
+ */
+const capHost = {
+  child: null,
+  ready: false,
+  pending: null,
+  buf: '',
+  starting: null,
+  broken: 0,
+
+  script() {
+    return nativeScript('capture-host.ps1');
+  },
+
+  ensure() {
+    if (process.platform !== 'win32') return Promise.resolve(false);
+    if (this.child && this.ready) return Promise.resolve(true);
+    if (this.starting) return this.starting;
+    const script = this.script();
+    if (!fs.existsSync(script)) return Promise.resolve(false);
+    this.starting = new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        this.starting = null;
+        resolve(v);
+      };
+      let child;
+      try {
+        child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
+          windowsHide: true,
+        });
+      } catch (_) {
+        return done(false);
+      }
+      this.child = child;
+      this.ready = false;
+      this.buf = '';
+      const to = setTimeout(() => {
+        try {
+          child.kill();
+        } catch (_) {}
+        done(false);
+      }, 5000);
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        this.buf += chunk;
+        let idx;
+        while ((idx = this.buf.indexOf('\n')) >= 0) {
+          const line = this.buf.slice(0, idx).trim();
+          this.buf = this.buf.slice(idx + 1);
+          if (!line) continue;
+          if (line === 'READY') {
+            clearTimeout(to);
+            this.ready = true;
+            done(true);
+            continue;
+          }
+          const pend = this.pending;
+          this.pending = null;
+          if (!pend) continue;
+          if (line.startsWith('OK')) pend.resolve(line.split(/\s+/).slice(1).map(Number));
+          else pend.reject(new Error(line.replace(/^ERR\s*/, '') || 'capture failed'));
+        }
+      });
+      child.on('error', () => {
+        clearTimeout(to);
+        this.ready = false;
+        this.child = null;
+        done(false);
+      });
+      child.on('close', () => {
+        clearTimeout(to);
+        this.ready = false;
+        this.child = null;
+        this.starting = null;
+        const pend = this.pending;
+        this.pending = null;
+        if (pend) pend.reject(new Error('capture host exited'));
+        done(false);
+      });
+    });
+    return this.starting;
+  },
+
+  async warm() {
+    if (process.platform !== 'win32') return false;
+    if (this.ready) return true;
+    return this.ensure().catch(() => false);
+  },
+
+  async capture(px, py, pw, ph, out) {
+    if (!(await this.ensure())) throw new Error('no host');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending && this.pending.reject === reject) this.pending = null;
+        this.broken += 1;
+        try {
+          if (this.child) this.child.kill();
+        } catch (_) {}
+        reject(new Error('capture timeout'));
+      }, 4000);
+      this.pending = {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      };
+      try {
+        this.child.stdin.write(`${px} ${py} ${pw} ${ph} ${out}\n`);
+      } catch (e) {
+        clearTimeout(timer);
+        this.pending = null;
+        reject(e);
+      }
+    });
+  },
+};
+
+function captureDisplayHosted(display) {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  const b = display.bounds || { x: 0, y: 0 };
+  const scale = display.scaleFactor || 1;
+  const px = Math.round(b.x * scale);
+  const py = Math.round(b.y * scale);
+  const pw = Math.max(2, Math.round((display.size ? display.size.width : b.width) * scale));
+  const ph = Math.max(2, Math.round((display.size ? display.size.height : b.height) * scale));
+  const out = path.join(os.tmpdir(), `deskflow-native-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`);
+  return capHost
+    .capture(px, py, pw, ph, out)
+    .then(() => {
+      const st = fs.statSync(out);
+      if (st.size < 1024) throw new Error('empty');
+      const probe = nativeImage.createFromPath(out);
+      const sz = probe.getSize();
+      if (Math.abs(sz.width - pw) > 2 || Math.abs(sz.height - ph) > 2) throw new Error('size mismatch');
+      return { file: out, width: sz.width, height: sz.height, scale, source: 'native' };
+    })
+    .catch(() => null);
+}
+
 function captureDisplayNative(display) {
   if (process.platform !== 'win32') return Promise.resolve(null);
   const script = nativeScript('capture.ps1');
@@ -207,6 +355,9 @@ function captureDisplayNative(display) {
 
 let overlayMode = 'capture';
 let overlayResolve = null;
+let overlayShown = false;
+let lastCapturePerf = null;
+let pendingMarkShown = null;
 let overlayConsumed = false;
 
 function settleOverlay(result) {
@@ -216,6 +367,8 @@ function settleOverlay(result) {
 }
 
 async function openOverlay(mode) {
+  const t0 = Date.now();
+  const perf = { start: t0 };
   if (overlayWindow) {
     // 上一次截图窗还挂着：直接收掉再开新的（连点截图不应该被"上一张还没关"挡住）
     try {
@@ -227,34 +380,43 @@ async function openOverlay(mode) {
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
 
-  // 先把主窗口藏起来再抓屏，避免把工作台自己截进去
+  // 先把主窗口藏起来再抓屏，避免把工作台自己截进去。
+  // 以前这里固定等 200ms，其实窗口 hide 是一帧内的事，等 60ms 足够，省下 140ms 的"手感延迟"。
   const wasVisible = !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
   if (wasVisible) mainWindow.hide();
-  await wait(200);
+  await wait(60);
 
-  const source = await captureScreenOfDisplay(display);
   let tmp = '';
   let shotW = 0;
   let shotH = 0;
   let shotSource = 'capturer';
-  const native = await captureDisplayNative(display).catch(() => null);
+  // Windows 上只用常驻宿主的 GDI 物理像素抓屏；以前还先跑一遍 desktopCapturer，
+  // 两条链路串行跑，desktopCapturer 那 200~500ms 完全白等。
+  const tCap = Date.now();
+  const hosted = await captureDisplayHosted(display).catch(() => null);
+  const native = hosted || (process.platform === 'win32' ? null : await captureDisplayNative(display).catch(() => null));
   if (native && native.file) {
     tmp = native.file;
     shotW = native.width;
     shotH = native.height;
     shotSource = 'native';
-  } else if (source && !source.thumbnail.isEmpty()) {
-    const sz = source.thumbnail.getSize();
-    shotW = sz.width;
-    shotH = sz.height;
-    tmp = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}.png`);
-    try {
-      fs.writeFileSync(tmp, source.thumbnail.toPNG());
-    } catch (_) {
-      tmp = '';
+  } else {
+    const source = await captureScreenOfDisplay(display);
+    if (source && !source.thumbnail.isEmpty()) {
+      const sz = source.thumbnail.getSize();
+      shotW = sz.width;
+      shotH = sz.height;
+      tmp = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}.png`);
+      try {
+        fs.writeFileSync(tmp, source.thumbnail.toPNG());
+      } catch (_) {
+        tmp = '';
+      }
     }
   }
 
+  perf.capture = Date.now() - tCap;
+  perf.prepare = Date.now() - t0;
   overlayMode = mode;
   return new Promise((resolve) => {
     overlayResolve = resolve;
@@ -281,21 +443,8 @@ async function openOverlay(mode) {
     });
     overlayWindow.setAlwaysOnTop(true, 'screen-saver');
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    overlayWindow.loadFile(path.join(__dirname, '..', 'renderer', 'overlay.html'), {
-      query: {
-        mode,
-        img: tmp,
-        w: String(display.size.width),
-        h: String(display.size.height),
-        scale: String(display.scaleFactor || 1),
-        sw: String(shotW || 0),
-        sh: String(shotH || 0),
-        src: shotSource,
-      },
-    });
-    if (process.env.DESKFLOW_E2E) {
-      overlayWindow.webContents.on('console-message', (ev, level, message) => console.log('[overlay]', message));
-    }
+    overlayShown = false;
+
     const want = { x: display.bounds.x, y: display.bounds.y, width: display.bounds.width, height: display.bounds.height };
     const coverDisplay = () => {
       if (!overlayWindow || overlayWindow.isDestroyed()) return;
@@ -311,14 +460,48 @@ async function openOverlay(mode) {
         } catch (_) {}
       }
     };
-    overlayWindow.once('ready-to-show', () => {
-      if (overlayWindow && !overlayWindow.isDestroyed()) {
-        coverDisplay();
-        overlayWindow.show();
-        // show 之后 Windows 还可能再夹一次，再校正一遍
-        setTimeout(coverDisplay, 60);
+    overlayWindow.__wantBounds = want;
+    const markShown = () => {
+      if (perf.visible) return;
+      perf.visible = Date.now() - t0;
+      lastCapturePerf = perf;
+      if (process.env.DESKFLOW_PERF || process.env.DESKFLOW_E2E) {
+        console.log('[perf] overlay', JSON.stringify(perf));
       }
+    };
+    pendingMarkShown = markShown;
+    const reveal = () => {
+      if (!overlayWindow || overlayWindow.isDestroyed() || overlayShown) return;
+      overlayShown = true;
+      markShown();
+      coverDisplay();
+      overlayWindow.show();
+      setTimeout(coverDisplay, 60);
+    };
+
+    // 窗口和抓屏并行跑：以前是"抓完才建窗"，白白多等一整套窗口创建 + 页面加载。
+    overlayWindow.loadFile(path.join(__dirname, '..', 'renderer', 'overlay.html'), {
+      query: {
+        mode,
+        img: '',
+        w: String(display.size.width),
+        h: String(display.size.height),
+        scale: String(display.scaleFactor || 1),
+      },
     });
+    if (process.env.DESKFLOW_E2E) {
+      overlayWindow.webContents.on('console-message', (ev, level, message) => console.log('[overlay]', message));
+    }
+    overlayWindow.once('ready-to-show', () => {
+      // 正常流程等渲染层把图画上屏后自己喊 ready；这里只做兜底，别让一次读图失败把截图卡住
+      setTimeout(reveal, 1500);
+    });
+    overlayWindow.webContents.once('did-finish-load', () => {
+      try {
+        overlayWindow.webContents.send('overlay:image', { path: tmp, sw: shotW, sh: shotH, src: shotSource });
+      } catch (_) {}
+    });
+
     overlayWindow.on('closed', () => {
       overlayWindow = null;
       // 只有"当前这次"的 resolve 还挂着时才结算；否则会把下一次开窗的 Promise 提前打回 null
@@ -1418,6 +1601,19 @@ function registerIpc() {
   });
 
   /* ---- 模块 B ---- */
+  // 渲染层把抓到的图画上屏后会喊一声，这时才把覆盖层显示出来（避免先闪一帧黑底）
+  ipcMain.on('overlay:ready', () => {
+    if (!overlayWindow || overlayWindow.isDestroyed() || overlayShown) return;
+    overlayShown = true;
+    if (pendingMarkShown) pendingMarkShown();
+    try {
+      overlayWindow.show();
+    } catch (_) {}
+    try {
+      overlayWindow.setBounds(overlayWindow.__wantBounds || overlayWindow.getBounds(), false);
+    } catch (_) {}
+  });
+
   ipcMain.handle('overlay:region', async () => {
     try {
       const rect = await openOverlay('select');
@@ -1724,6 +1920,7 @@ function registerIpc() {
       arch: process.arch,
       packaged: app.isPackaged,
       appVersion: app.getVersion(),
+      lastCapturePerf,
       versions: process.versions,
       paths: { appData: appDataDir, recordings: recordingsDir(), shots: path.join(appDataDir, 'shots') },
       hotkeys: [],
@@ -2056,6 +2253,10 @@ if (!gotLock) {
     shotService = new ShotService({ store, appDataDir });
     recorder = new Recorder({ store, getDir: recordingsDir });
     boards = new Boards({ store });
+    // 启动时就把抓屏宿主热起来，第一次按截图键不用再等 PowerShell 冷启动
+    setTimeout(() => {
+      capHost.warm().catch(() => {});
+    }, 800);
 
     // 屏幕录制：由主进程直接指定捕获源，不弹 Chromium 自带的选源框
     try {

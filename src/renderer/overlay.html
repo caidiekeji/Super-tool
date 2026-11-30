@@ -202,11 +202,12 @@
 
       // 抓屏来源自检：物理像素直取时这里会显示真实像素，便于核对"抓到的到底是不是这块屏"
       const capInfo = document.getElementById('capInfo');
-      const shotW = Number(params.get('sw')) || 0;
-      const shotH = Number(params.get('sh')) || 0;
-      const shotSrc = params.get('src') || '';
+      let shotW = Number(params.get('sw')) || 0;
+      let shotH = Number(params.get('sh')) || 0;
+      let shotSrc = params.get('src') || '';
       const dpr = window.devicePixelRatio || 1;
-      if (capInfo) {
+      function paintCapInfo() {
+        if (!capInfo) return;
         const srcLabel = shotSrc === 'native' ? '物理像素' : '系统抓屏';
         const vw = Math.round(window.innerWidth * dpr);
         const vh = Math.round(window.innerHeight * dpr);
@@ -214,8 +215,10 @@
         const mismatch = shotW && shotH && (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3);
         const why = mismatch ? ` · 窗口 ${vw}×${vh} 未铺满` : '';
         capInfo.textContent = shotW && shotH ? `${shotW}×${shotH} · ${srcLabel} · 缩放 ${Math.round(dpr * 100)}%${why}` : '';
-        if (mismatch) capInfo.style.color = '#ffb4b4';
+        capInfo.style.color = mismatch ? '#ffb4b4' : '';
       }
+      paintCapInfo();
+      window.__paintCapInfo = paintCapInfo;
 
       const bg = document.getElementById('bg');
       // 窗口没铺满屏幕时，宁可把图按原始比例摆上、裁掉底部一点，也不要纵向压扁
@@ -835,16 +838,34 @@
         }
       });
 
+      function applyShot(payload) {
+        const p = (payload && payload.path) || '';
+        if (!p) return;
+        shotW = Number(payload.sw) || 0;
+        shotH = Number(payload.sh) || 0;
+        shotSrc = payload.src || 'native';
+        if (window.__paintCapInfo) window.__paintCapInfo();
+        bg.onload = () => {
+          fitCanvas();
+          placeSizeTip();
+          // 图画上屏了再让主进程显示覆盖层，避免先闪一帧黑底
+          if (window.api && window.api.overlayReady) window.api.overlayReady();
+        };
+        bg.src = 'file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/^\/+/, '');
+      }
+
+      // 主进程先把窗口建好并加载本页，抓屏完成后通过 IPC 把图推过来（省掉"抓完再建窗"的等待）
+      if (window.api && window.api.on) window.api.on('overlay:image', applyShot);
+
       function boot() {
         if (imgPath) {
-          bg.onload = () => {
-            fitCanvas();
-            placeSizeTip();
-          };
-          bg.src = 'file:///' + encodeURI(imgPath.replace(/\\/g, '/')).replace(/^\/+/, '');
+          applyShot({ path: imgPath, sw: shotW, sh: shotH, src: shotSrc });
         } else {
           bg.style.display = 'none';
           cv.style.background = '#0b0e14';
+          setTimeout(() => {
+            if (window.api && window.api.overlayReady) window.api.overlayReady();
+          }, 40);
         }
         if (mode === 'select') {
           hint.textContent = '拖动框选录制区域 · Enter 确认 · Esc 取消';

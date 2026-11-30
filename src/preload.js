@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot'];
+    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld('api', {
   overlayRegion: () => ipcRenderer.invoke('overlay:region'),
 
   overlayAction: (payload) => ipcRenderer.invoke('overlay:action', payload),
+  overlayReady: () => ipcRenderer.send('overlay:ready'),
   recHudStop: () => ipcRenderer.invoke('rec:hudStop'),
   recHudCancel: () => ipcRenderer.invoke('rec:hudCancel'),
   recHudMode: (mode) => ipcRenderer.invoke('rec:hudMode', mode),

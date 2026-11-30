@@ -1289,7 +1289,7 @@ $('#historyList').addEventListener('click', async (e) => {
 
 /* ------------------------------ 设置 ------------------------------ */
 let APPVER = '';
-function appVer() { return 'v' + (APPVER || '1.7.0'); }
+function appVer() { return 'v' + (APPVER || '1.8.0'); }
 
 async function loadSettings() {
   const info = await API.info();
