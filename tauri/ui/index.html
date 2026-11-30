@@ -29,12 +29,13 @@
   </head>
   <body>
     <div class="card">
-      <h1>DeskFlow · Tauri 内核<span class="tag">M0</span></h1>
-      <p class="sub">这是换壳后的第一个可运行里程碑：只验证外壳能力，功能模块正在迁移。</p>
+      <h1>DeskFlow · Tauri 内核<span class="tag">M1</span></h1>
+      <p class="sub">托盘 + 热键 + 区域截图（物理像素抓屏，无二次压缩）已经跑在 Tauri 里；录屏与文件整理在迁移中。</p>
       <ul>
-        <li>托盘常驻：关闭窗口收进托盘，菜单可打开主界面 / 退出<span class="tag">已通</span></li>
-        <li>全局热键 <b>Ctrl + Shift + A</b>：唤起主界面<span class="tag">已通</span></li>
-        <li>区域截图 / 录屏 / 文件整理：迁移中（Electron 1.3.1 继续可用）</li>
+        <li>托盘常驻：关闭窗口收进托盘，菜单可打开主界面 / 区域截图 / 退出<span class="tag">已通</span></li>
+        <li>全局热键 <b>Ctrl + Shift + A</b>：开区域截图（也能从托盘菜单开）<span class="tag">已通</span></li>
+        <li>区域截图：抓整屏物理像素 → 覆盖层框选 → 按原始像素裁切 → 写剪贴板 + 存到 图片\DeskFlow<span class="tag">已通</span></li>
+        <li>录屏 / 文件整理 / OCR：迁移中（Electron 1.3.1 继续可用）</li>
       </ul>
       <div class="foot">体积对比：这个内核的安装包通常在 3–8MB；Electron 版约 113MB。</div>
     </div>

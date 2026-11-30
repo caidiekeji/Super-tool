@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>DeskFlow 截图</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #000; cursor: crosshair; user-select: none; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+      #shot { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
+      canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+      #tip {
+        position: fixed; display: none; padding: 3px 7px; border-radius: 5px;
+        background: rgba(12,16,24,0.9); color: #fff; font: 12px/1.4 Consolas, monospace;
+        pointer-events: none;
+      }
+      #bar {
+        position: fixed; display: none; align-items: center; gap: 6px; padding: 5px 7px;
+        border-radius: 8px; background: #fff; box-shadow: 0 8px 26px -8px rgba(0,0,0,0.5);
+      }
+      #bar button {
+        height: 30px; min-width: 34px; padding: 0 10px; border: 0; border-radius: 6px;
+        background: transparent; color: #2b2f36; font-size: 12px; cursor: pointer;
+      }
+      #bar button:hover { background: #eef1f5; }
+      #bar #ok { background: #2f7cff; color: #fff; }
+      #bar #ok:hover { background: #1f6cf0; }
+      #bar #cancel { color: #b42318; }
+      #hint {
+        position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
+        padding: 7px 14px; border-radius: 999px; background: rgba(12,16,24,0.86);
+        color: #dbe4f3; font-size: 12.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <img id="shot" />
+    <canvas id="cv"></canvas>
+    <div id="tip"></div>
+    <div id="bar"><button id="ok">完成</button><button id="cancel">取消</button></div>
+    <div id="hint">拖动框选 · Enter 完成 · Esc 取消</div>
+    <script>
+      const invoke = window.__TAURI__.core.invoke;
+      const img = document.getElementById('shot');
+      const cv = document.getElementById('cv');
+      const ctx = cv.getContext('2d');
+      const tip = document.getElementById('tip');
+      const bar = document.getElementById('bar');
+      const hint = document.getElementById('hint');
+      let sel = null, drag = null, ready = false;
+
+      function fit() {
+        const dpr = window.devicePixelRatio || 1;
+        cv.width = Math.round(innerWidth * dpr);
+        cv.height = Math.round(innerHeight * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        draw();
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, innerWidth, innerHeight);
+        if (!sel) return;
+        ctx.fillStyle = 'rgba(4,7,12,0.45)';
+        ctx.fillRect(0, 0, innerWidth, sel.y);
+        ctx.fillRect(0, sel.y + sel.h, innerWidth, innerHeight - sel.y - sel.h);
+        ctx.fillRect(0, sel.y, sel.x, sel.h);
+        ctx.fillRect(sel.x + sel.w, sel.y, innerWidth - sel.x - sel.w, sel.h);
+        ctx.strokeStyle = '#12b76a';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(sel.x + 0.5, sel.y + 0.5, sel.w - 1, sel.h - 1);
+      }
+
+      function placeBar() {
+        if (!sel) return;
+        const bw = 120, bh = 42, gap = 8;
+        let left = Math.min(Math.max(8, sel.x), innerWidth - bw - 8);
+        let top = sel.y + sel.h + gap;
+        if (top + bh > innerHeight - 8) top = Math.max(8, sel.y - bh - gap);
+        bar.style.left = Math.round(left) + 'px';
+        bar.style.top = Math.round(top) + 'px';
+        bar.style.display = 'flex';
+        tip.style.display = 'block';
+        tip.textContent = Math.round(sel.w) + ' × ' + Math.round(sel.h);
+        tip.style.left = Math.round(sel.x) + 'px';
+        tip.style.top = Math.max(2, Math.round(sel.y) - 22) + 'px';
+        hint.style.display = 'none';
+      }
+
+      cv.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        drag = { x: e.clientX, y: e.clientY };
+        sel = { x: e.clientX, y: e.clientY, w: 0, h: 0 };
+        draw();
+      });
+      cv.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        sel = {
+          x: Math.min(drag.x, e.clientX),
+          y: Math.min(drag.y, e.clientY),
+          w: Math.abs(e.clientX - drag.x),
+          h: Math.abs(e.clientY - drag.y),
+        };
+        draw();
+      });
+      cv.addEventListener('pointerup', () => {
+        drag = null;
+        if (sel && (sel.w < 6 || sel.h < 6)) { sel = null; bar.style.display = 'none'; tip.style.display = 'none'; hint.style.display = 'block'; draw(); return; }
+        if (sel) placeBar();
+      });
+
+      async function confirm() {
+        if (!sel) return;
+        bar.style.display = 'none';
+        try {
+          await invoke('crop_save', { x: sel.x, y: sel.y, w: sel.w, h: sel.h, save: true });
+        } catch (e) {
+          alert('保存失败：' + e);
+        }
+        await invoke('close_overlay');
+      }
+
+      document.getElementById('ok').addEventListener('click', confirm);
+      document.getElementById('cancel').addEventListener('click', () => invoke('close_overlay'));
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') invoke('close_overlay');
+        if (e.key === 'Enter') confirm();
+      });
+      window.addEventListener('resize', fit);
+
+      (async () => {
+        try {
+          const r = await invoke('grab_screen');
+          img.src = r.data_url;
+          ready = true;
+        } catch (e) {
+          hint.textContent = '抓屏失败：' + e;
+        }
+        fit();
+      })();
+    </script>
+  </body>
+</html>
