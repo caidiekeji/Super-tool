@@ -176,32 +176,38 @@ textarea:focus-visible,
 .app { height: 100%; display: grid; grid-template-rows: var(--topbar-h) 1fr var(--status-h); }
 
 .titlebar {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
+  position: relative;
+  display: flex;
   align-items: center;
-  gap: var(--s-4);
-  padding: 0 var(--s-4);
+  height: 40px;
+  padding: 0 148px 0 var(--s-4);
   background: var(--bg-deep);
   border-bottom: 1px solid var(--line);
   -webkit-app-region: drag;
 }
-/* 整条标题栏可拖：显式给所有子元素声明 drag，再把交互元素改回 no-drag。
-   只在父级写 drag 时，部分子元素（内联 span、flex 容器）在 Windows 上会退化成不可拖。 */
-.titlebar,
-.titlebar .tb-brand,
-.titlebar .tb-brand > *,
-.titlebar .tb-left,
-.titlebar .tb-hints { -webkit-app-region: drag; }
+/* 整条标题栏的拖动热区：必须是一层真实元素。
+   只给 header 写 drag 时，Chromium 在 Windows 上会按"有绘制内容的子元素"算热区，
+   结果只有 logo/标题那一小块能拖（用户反馈的"只有左上角有效"）。 */
+.tb-drag {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: rgba(0, 0, 0, 0.001);
+  -webkit-app-region: drag;
+  pointer-events: auto;
+}
+.tb-brand,
+.tb-brand > * { -webkit-app-region: drag; }
+.tb-brand { position: relative; z-index: 1; pointer-events: none; }
 .titlebar button,
 .titlebar input,
 .titlebar select,
 .titlebar a,
 .titlebar .no-drag,
-.titlebar .no-drag *,
-.titlebar .tb-right,
-.titlebar .tb-right * { -webkit-app-region: no-drag; }
+.titlebar .no-drag * { -webkit-app-region: no-drag; }
 .no-drag { -webkit-app-region: no-drag; }
 .tb-brand { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+.tb-drag + .tb-brand { margin-left: 0; }
 .logo-wrap {
   width: 22px; height: 22px; display: grid; place-items: center;
   border-radius: var(--r-1); background: var(--accent-soft);
@@ -253,11 +259,12 @@ textarea:focus-visible,
 .nav-item {
   position: relative;
   display: flex; flex-direction: column; align-items: center; gap: 3px;
-  padding: 7px 0 6px;
+  padding: 9px 0 8px;
   color: var(--text-3);
   font-size: 11px; font-family: inherit; cursor: pointer;
 }
-.nav-item svg { width: 19px; height: 19px; stroke-width: 1.6; color: var(--tone, currentColor); opacity: .82; transition: opacity var(--dur-2) var(--ease-standard); }
+.nav-item svg { width: 22px; height: 22px; stroke-width: 1.65; color: var(--tone, currentColor); opacity: .9; transition: opacity var(--dur-2) var(--ease-standard); }
+.nav-item svg * { vector-effect: non-scaling-stroke; }
 
 /* ---- 组件层：毛玻璃导航（主流做法：中性半透明 + 1px 细线 + 柔和投影，不做彩虹高光） ---- */
 :root {

@@ -239,6 +239,32 @@ module.exports = async function run(ctx) {
     };
   });
 
+  /* 1.12 外壳：整条标题栏有拖动热区；已按用户要求移除"本地运行"与夜间模式；导航图标 22px */
+  await step('uiShell', async () => {
+    const w = mainWin();
+    if (!w) throw new Error('MAIN_WINDOW_NOT_FOUND');
+    if (!w.isVisible()) w.show();
+    await wait(400);
+    const info = await w.webContents.executeJavaScript(`(async () => {
+      const drag = document.querySelector('.tb-drag');
+      const navs = Array.from(document.querySelectorAll('.nav-item'));
+      const svg = navs[0] && navs[0].querySelector('svg');
+      const auto = await window.api.autoLaunch();
+      return {
+        dragRegion: drag ? getComputedStyle(drag).webkitAppRegion : '',
+        dragSize: drag ? [drag.getBoundingClientRect().width, drag.getBoundingClientRect().height] : null,
+        barWidth: document.querySelector('.titlebar').getBoundingClientRect().width,
+        navCount: navs.length,
+        navIcon: svg ? [svg.getBoundingClientRect().width, getComputedStyle(svg).strokeWidth] : null,
+        hasThemeBtn: !!document.getElementById('btnTheme'),
+        hasPrivacyPill: !!document.querySelector('.privacy-pill'),
+        hasLocalRunText: document.body.innerText.includes('本地运行'),
+        autoLaunch: auto && { supported: !!auto.supported, enabled: !!auto.enabled },
+      };
+    })()`);
+    return info;
+  });
+
   /* 2. 编辑器 */
   await step('editor', async () => {
     const ed = BrowserWindow.getAllWindows().find((w) => /editor\.html/.test(w.webContents.getURL()));

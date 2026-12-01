@@ -58,6 +58,43 @@ function notify(title, body) {
   } catch (_) {}
 }
 
+/* ------------------------- 开机自启（登录项） ------------------------- */
+/**
+ * Windows 上就是写 HKCU\...\Run，不需要管理员权限。
+ * 关键点：登录启动必须带 `--hidden`，否则每次开机都会把工作台窗口弹出来。
+ * 写完立刻回读，避免"界面显示已开启、系统里其实没写进去"（安全软件会静默拦截）。
+ */
+function loginItemState() {
+  if (process.platform !== 'win32') return { supported: false, openAtLogin: false };
+  try {
+    const st = app.getLoginItemSettings();
+    return { supported: true, openAtLogin: !!st.openAtLogin, executable: st.executableWillLaunchAtLogin !== false };
+  } catch (_) {
+    return { supported: false, openAtLogin: false };
+  }
+}
+
+function setAutoLaunch(enabled, hiddenArg = '--hidden') {
+  if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持开机自启', supported: false };
+  if (!app.isPackaged) {
+    return { ok: false, error: '开发模式不写登录项（打包安装后可用）', supported: false };
+  }
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: !!enabled,
+      path: process.execPath,
+      args: enabled ? [hiddenArg] : [],
+    });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e), supported: true };
+  }
+  const st = loginItemState();
+  if (!!st.openAtLogin !== !!enabled) {
+    return { ok: false, error: '系统没有接受这次设置（可能被安全软件拦截），请手动在「任务管理器 → 启动」里开启', supported: true, openAtLogin: st.openAtLogin };
+  }
+  return { ok: true, supported: true, openAtLogin: st.openAtLogin };
+}
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -88,9 +125,10 @@ function createMainWindow() {
   }
   mainWindow.once('ready-to-show', () => {
     // 冷启动就带 --action=capture / record 时不要亮窗口：亮了就会被截进去
-    if (startupAction !== 'capture' && startupAction !== 'record') mainWindow.show();
+    const quiet = startupHidden || startupAction === 'capture' || startupAction === 'record';
+    if (!quiet) mainWindow.show();
     try {
-      applyTitleTheme((store && store.getConfig().theme) || 'dark');
+      applyTitleTheme('light');
     } catch (_) {}
   });
   mainWindow.on('close', (e) => {
@@ -448,6 +486,7 @@ let overlayShown = false;
 let lastCapturePerf = null;
 let pendingMarkShown = null;
 let overlayConsumed = false;
+let overlayReplacing = false;
 let pendingOverlayShot = null;
 let currentShotFile = '';
 let protocolReady = false;
@@ -463,6 +502,9 @@ async function openOverlay(mode) {
   const perf = { start: t0 };
   if (overlayWindow) {
     // 上一次截图窗还挂着：直接收掉再开新的（连点截图不应该被"上一张还没关"挡住）
+    // 注意：destroy() 会触发旧窗口的 closed 处理器，那里会把主窗口/桌面浮层"还原"回来 ——
+    // 正在开的新一轮截图就会把它们拍进去。用 overlayReplacing 让它这一次只做清理、不做还原。
+    overlayReplacing = true;
     try {
       if (!overlayWindow.isDestroyed()) overlayWindow.destroy();
     } catch (_) {}
@@ -605,7 +647,7 @@ async function openOverlay(mode) {
       const r = await capPromise;
       if (!r || !r.file) return { ok: false };
       currentShotFile = r.file;
-      return { ok: true, path: r.file, w: r.w, sh: r.h, src: r.source, url: 'deskflow://shot/current.png' };
+      return { ok: true, path: r.file, sw: r.w, sh: r.h, src: r.source, url: 'deskflow://shot/current.png' };
     };
     const sendImage = async () => {
       if (imgSent) return;
@@ -628,8 +670,12 @@ async function openOverlay(mode) {
       sendImage();
     });
 
+    // 记下"这个窗口是谁"：连点截图时旧窗口是 destroy() 掉的，它的 closed 事件会在新窗口建好之后
+    // 才派发。如果这时无条件 overlayWindow = null，就会把新窗口的引用抹掉（覆盖层关不掉、
+    // 取消没反应、下一次截图判断"还挂着窗口"）。所以只清理属于自己的那份状态。
+    const selfWin = overlayWindow;
     overlayWindow.on('closed', () => {
-      overlayWindow = null;
+      if (overlayWindow === selfWin) overlayWindow = null;
       if (overlayResolve === resolve) settleOverlay(null);
       capPromise.then((r) => {
         if (r && r.file) {
@@ -638,8 +684,11 @@ async function openOverlay(mode) {
           } catch (_) {}
         }
       });
-      if (wasVisible && !overlayConsumed && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
-      restoreAuxAfterCapture(hidAux);
+      if (!overlayReplacing) {
+        if (wasVisible && !overlayConsumed && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+        restoreAuxAfterCapture(hidAux);
+      }
+      overlayReplacing = false;
       overlayConsumed = false;
     });
   });
@@ -1220,6 +1269,23 @@ function buildTrayMenu() {
       },
     },
     {
+      label: '开机自动启动（静默到托盘）',
+      type: 'checkbox',
+      checked: !!loginItemState().openAtLogin,
+      click: (item) => {
+        const r = setAutoLaunch(!!item.checked);
+        if (r.ok) {
+          store.setConfig({ autoLaunch: !!item.checked });
+          store.flush && store.flush();
+          notify(item.checked ? '已加入开机启动' : '已取消开机启动', item.checked ? '登录后静默待在托盘，不弹窗口' : '');
+        } else {
+          item.checked = !item.checked;
+          notify('开机启动设置失败', r.error || '系统拒绝写入');
+        }
+        if (tray) tray.setContextMenu(buildTrayMenu());
+      },
+    },
+    {
       label: 'Windows 右键菜单',
       type: 'checkbox',
       checked: !!(store.getConfig().shellMenu),
@@ -1469,7 +1535,7 @@ function hotkeyLabel(accel) {
 function applyTitleTheme(theme) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (typeof mainWindow.setTitleBarOverlay !== 'function') return;
-  const light = theme === 'light';
+  const light = theme !== 'dark'; // 1.13.2 起界面固定浅色
   try {
     mainWindow.setTitleBarOverlay({
       color: light ? '#eef2f8' : '#070a0f',
@@ -1770,6 +1836,26 @@ function exportContextMenuReg() {
  * 系统在"另一个实例被启动时"把 argv 交给我们（右键菜单/开始菜单带参数唤起）。
  * 主窗口已经存在时不再开新进程，直接在当前实例里执行对应动作。
  */
+/** 冷启动时 renderer 可能还没加载完，send 会被静默丢掉；这里等它 ready 再发 */
+function waitForRenderer(timeout = 4000) {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve(false);
+  if (!mainWindow.webContents.isLoading()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      resolve(v);
+    };
+    try {
+      mainWindow.webContents.once('did-finish-load', () => finish(true));
+    } catch (_) {
+      return finish(false);
+    }
+    setTimeout(() => finish(false), timeout);
+  });
+}
+
 /** 从 argv 里取 --action=（右键菜单 / 快捷方式冷启动都走这里） */
 function readActionArgv(argv) {
   const list = Array.isArray(argv) ? argv : [];
@@ -1778,6 +1864,7 @@ function readActionArgv(argv) {
 }
 
 let startupAction = '';
+let startupHidden = false;
 
 /**
  * 右键菜单 / 快捷方式唤起。
@@ -1800,6 +1887,7 @@ async function handleActionArgv(argv) {
   }
   if (action === 'record') {
     await hideMainForCapture();
+    await waitForRenderer();
     requestRecording('full', { silent: true });
     return;
   }
@@ -2072,7 +2160,10 @@ function registerIpc() {
     });
   });
 
-  ipcMain.handle('hotkeys:get', () => ok({ hotkeys: hotkeySet(), status: hotkeyStatus(), trayAccel: hotkeyLabel(hotkeyStatus().capture.accel) }));
+  ipcMain.handle('hotkeys:get', (_e, refresh) => {
+    const st = hotkeyStatus(!!refresh);
+    return ok({ hotkeys: hotkeySet(), status: st, trayAccel: hotkeyLabel(st.capture.accel) });
+  });
 
   ipcMain.handle('hotkeys:set', (_e, next) => {
     const prev = hotkeySet();
@@ -2109,6 +2200,18 @@ function registerIpc() {
   ipcMain.handle('win:theme', (_e, theme) => {
     applyTitleTheme(theme);
     return ok({ theme });
+  });
+
+  ipcMain.handle('app:autoLaunch', (_e, enabled) => {
+    if (typeof enabled === 'boolean') {
+      const r = setAutoLaunch(enabled);
+      if (r.ok) {
+        store.setConfig({ autoLaunch: enabled });
+        store.flush && store.flush();
+      }
+      return r.ok ? ok(Object.assign({ enabled }, r)) : Object.assign({ ok: false }, r);
+    }
+    return ok(Object.assign({ enabled: loginItemState().openAtLogin }, loginItemState()));
   });
 
   ipcMain.handle('config:set', (_e, patch) => {
@@ -2481,7 +2584,16 @@ function registerIpc() {
   ipcMain.handle('win:moveBy', (_e, { dx, dy }) => {
     if (!mainWindow || mainWindow.isDestroyed() || !winDrag) return ok({});
     const b = winDrag.bounds;
-    mainWindow.setBounds({ x: Math.round(b.x + dx), y: Math.round(b.y + dy), width: b.width, height: b.height });
+    // 别把标题栏拖到屏幕外：留 24px 让用户还能抓回来
+    let x = Math.round(b.x + dx);
+    let y = Math.round(b.y + dy);
+    try {
+      const disp = screen.getDisplayNearestPoint({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+      const wa = disp.workArea;
+      x = Math.min(Math.max(x, wa.x - b.width + 120), wa.x + wa.width - 120);
+      y = Math.min(Math.max(y, wa.y), wa.y + wa.height - 40);
+    } catch (_) {}
+    mainWindow.setBounds({ x, y, width: b.width, height: b.height });
     return ok({});
   });
   ipcMain.handle('win:toggleMax', () => {
@@ -2750,12 +2862,16 @@ function registerIpc() {
     } catch (e) {
       out.screensError = e.message;
     }
-    const hk = store.getConfig().hotkey || 'Control+Shift+A';
-    out.hotkeys = [
-      { name: '区域截图', accel: hk, registered: globalShortcut.isRegistered(hk) },
-      { name: '停止录制', accel: 'Control+Alt+R', registered: globalShortcut.isRegistered('Control+Alt+R') },
-      { name: '钉图穿透', accel: 'Control+Alt+P', registered: globalShortcut.isRegistered('Control+Alt+P') },
-    ];
+    // 自检必须报告「真正生效」的键位：以前读的是遗留字段 config.hotkey，
+    // 用户改过键之后这里还显示旧值，看起来像"热键没生效"（其实生效的是另一组）。
+    const hkStatus = hotkeyStatus();
+    out.hotkeys = ['capture', 'stopRec', 'pin'].map((k) => ({
+      name: { capture: '区域截图', stopRec: '停止录制', pin: '钉图穿透' }[k],
+      accel: hkStatus[k].accel,
+      requested: hkStatus[k].requested,
+      registered: !!hkStatus[k].ok,
+      fallback: !!hkStatus[k].fallback,
+    }));
     try {
       // 抓屏分辨率体检：请求的是物理像素，实际给回来的可能被系统压小（HiDPI 常见）
       let captureCheck = null;
@@ -3189,6 +3305,7 @@ if (!gotLock) {
     registerIpc();
     // 先读一次 --action=，让 createMainWindow 知道"这次是截图/录屏唤起的，别亮窗口"
     startupAction = process.env.DESKFLOW_E2E || process.env.DESKFLOW_SMOKE_OUT ? '' : readActionArgv(process.argv);
+    startupHidden = !process.env.DESKFLOW_E2E && !process.env.DESKFLOW_SMOKE_OUT && process.argv.some((a) => a === '--hidden' || a === '--silent');
     createMainWindow();
     createTray();
 

@@ -134,10 +134,10 @@ function openModal({ title, body, footer = [], width }) {
 }
 
 /* ------------------------------ 主题 / 导航 ------------------------------ */
-function applyTheme(theme) {
-  const t = theme === 'light' ? 'light' : 'dark';
+function applyTheme() {
+  // 1.13.2 起只保留浅色：用户明确要求去掉夜间模式，界面与原生窗口按钮统一浅色
+  const t = 'light';
   document.documentElement.setAttribute('data-theme', t);
-  $$('#themeSeg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.theme === (theme || 'dark')));
   // 系统标题栏（最小化/最大化/关闭那块）是原生绘制的，必须同步换色，否则浅色主题下右上角还是一块黑
   try {
     if (window.api && window.api.setTitleTheme) window.api.setTitleTheme(t);
@@ -2365,7 +2365,8 @@ async function bindHotkeySettings() {
     });
   };
   try {
-    const r = await API.getHotkeys();
+    // 打开设置时强制重注册一次：别的软件可能在上次注册之后抢走了某个键
+    const r = await API.getHotkeys(true);
     if (r && r.ok) {
       status = r.status || {};
       nodes.forEach((n) => {
@@ -2443,25 +2444,45 @@ async function bindHotkeySettings() {
   }
 }
 
-function bindNav() {
-  $$('.nav-item').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
-  $('#btnTheme').addEventListener('click', async () => {
-    const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-    applyTheme(next);
-    await API.setConfig({ theme: next });
-  });
-  $$('#themeSeg .seg-item').forEach((b) =>
+async function bindAutoLaunch() {
+  const seg = $('#autoLaunchSeg');
+  const state = $('#autoLaunchState');
+  if (!seg) return;
+  const paint = (r) => {
+    const on = !!(r && r.enabled);
+    seg.querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', (b.dataset.auto === 'on') === on));
+    if (!state) return;
+    if (r && r.supported === false) {
+      state.textContent = r.error || '当前系统不支持（仅 Windows 安装版可用）';
+      state.dataset.state = 'off';
+    } else {
+      state.textContent = on ? '已写入系统登录项：下次开机静默进入托盘' : '未开启：只能手动启动';
+      state.dataset.state = on ? 'on' : 'off';
+    }
+  };
+  try {
+    paint(await API.autoLaunch());
+  } catch (_) {}
+  seg.querySelectorAll('.seg-item').forEach((b) =>
     b.addEventListener('click', async () => {
-      applyTheme(b.dataset.theme);
-      await API.setConfig({ theme: b.dataset.theme });
+      const want = b.dataset.auto === 'on';
+      const r = await API.autoLaunch(want);
+      paint(Object.assign({ enabled: want }, r));
+      if (r && r.ok) toast(want ? '已加入开机启动，登录后静默在托盘' : '已取消开机启动', 'ok');
+      else toast((r && r.error) || '设置失败', 'danger');
     })
   );
+}
+
+function bindNav() {
+  $$('.nav-item').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
 }
 
 async function init() {
   bindNav();
   bindBoardEvents();
   bindBehaviorSettings();
+  await bindAutoLaunch();
   await bindHotkeySettings();
   const info = await API.info();
   if (info.ok) {
@@ -2473,7 +2494,7 @@ async function init() {
         $('#sbVersion').textContent = 'v' + info.version + (info.versions && info.versions.electron ? ' · Electron ' + info.versions.electron : '');
       }
     }
-    applyTheme(state.config.theme || 'dark');
+    applyTheme();
     $('#rootPath').textContent = state.config.rootDir || '（未选择）';
     $$('#shotAfterSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.shotAfterAction || 'done') === b.dataset.after));
     $$('#closeSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.closeToTray !== false) === (b.dataset.close === 'tray')));
