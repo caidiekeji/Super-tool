@@ -2304,6 +2304,43 @@ function accelFromEvent(e) {
 }
 
 const prettyAccel = (a) => String(a || '').replace(/Control/g, 'Ctrl').replace(/Super/g, 'Win');
+let PIN_KEY = 'Alt+W';
+
+/**
+ * 快捷键显示只认一份数据：主进程 hotkeys:get 回来的 status。
+ * status[k] = { requested（用户设的）, accel（真正生效的）, ok, fallback, blocked }
+ * 以前状态栏读实际键位、设置页读 config、托盘写死，降级后三处不一致。
+ */
+function paintHotkeyLabels(status) {
+  const st = status || {};
+  $$('kbd.hk').forEach((n) => {
+    const it = st[n.dataset.hk];
+    if (!it) return;
+    n.textContent = prettyAccel(it.accel || it.requested);
+    n.dataset.requested = prettyAccel(it.requested || '');
+    n.title = it.fallback
+      ? `原键位 ${prettyAccel(it.requested)} 被占用，实际使用 ${prettyAccel(it.accel)}`
+      : it.ok
+        ? '点一下改键'
+        : '这个组合注册失败，请换一个';
+  });
+  const cap = st.capture || {};
+  const label = prettyAccel(cap.accel || cap.requested || '');
+  const hkText = $('#hotkeyText');
+  if (hkText) {
+    hkText.textContent = cap.fallback ? `${prettyAccel(cap.requested)} → ${label}（已降级）` : label;
+    hkText.classList.toggle('warn', !!cap.fallback);
+    hkText.classList.toggle('bad', !!cap.blocked || cap.ok === false);
+  }
+  PIN_KEY = prettyAccel((st.pin && st.pin.accel) || 'Alt+W');
+  const recKey = $('#recStopKey');
+  if (recKey) recKey.textContent = prettyAccel((st.stopRec && st.stopRec.accel) || 'Alt+R');
+  const sb = $('#sbHotkey');
+  if (sb) {
+    sb.dataset.state = cap.blocked ? 'blocked' : cap.fallback ? 'fallback' : 'ok';
+    sb.textContent = cap.blocked ? '截图热键未生效' : cap.fallback ? `截图键降级为 ${label}` : `截图 ${label}`;
+  }
+}
 
 async function bindHotkeySettings() {
   const nodes = $$('kbd.hk');
@@ -2334,15 +2371,10 @@ async function bindHotkeySettings() {
       nodes.forEach((n) => {
         const k = n.dataset.hk;
         const it = status[k];
-        n.textContent = prettyAccel((it && it.accel) || (r.hotkeys || {})[k] || HK_DEFAULT[k]);
+        if (!it) n.textContent = prettyAccel((r.hotkeys || {})[k] || HK_DEFAULT[k]);
       });
+      paintHotkeyLabels(status);
       paintStatus(status);
-      if ($('#sbHotkey')) {
-        const c = status.capture || {};
-        const el = $('#sbHotkey');
-        el.dataset.state = !c.ok ? 'blocked' : c.fallback ? 'fallback' : 'ok';
-        el.textContent = !c.ok ? '截图热键未生效' : c.fallback ? `截图键降级为 ${prettyAccel(c.accel)}` : `截图 ${prettyAccel(c.accel)}`;
-      }
     }
   } catch (_) {}
 
@@ -2381,10 +2413,9 @@ async function bindHotkeySettings() {
         const out = await API.setHotkeys({ [key]: res.accel });
         if (out && out.ok) {
           const st = out.status || {};
-          node.textContent = prettyAccel((st[key] && st[key].accel) || res.accel);
           try { node.blur(); } catch (_) {}
+          paintHotkeyLabels(st);
           paintStatus(st);
-          if (key === 'capture' && $('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel((st[key] && st[key].accel) || res.accel);
           toast(out.warning || '已改为 ' + prettyAccel(res.accel), out.warning ? 'warn' : 'ok');
         } else {
           node.textContent = before;
@@ -2402,11 +2433,8 @@ async function bindHotkeySettings() {
     reset.addEventListener('click', async () => {
       const out = await API.setHotkeys(HK_DEFAULT);
       if (out && out.ok) {
-        nodes.forEach((n) => {
-          n.textContent = prettyAccel(HK_DEFAULT[n.dataset.hk]);
-          n.classList.remove('bad');
-        });
-        if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel(HK_DEFAULT.capture);
+        nodes.forEach((n) => n.classList.remove('bad'));
+        paintHotkeyLabels(out.status || {});
         toast('已恢复默认快捷键', 'ok');
       } else {
         toast((out && out.error) || '恢复失败', 'danger');
@@ -2461,7 +2489,9 @@ async function init() {
     state.rules = Array.isArray(state.config.rules) && state.config.rules.length ? state.config.rules : (await API.rulesDefaults()).rules;
     renderStats();
     if ($('#sbVersion')) $('#sbVersion').textContent = appVer() + (info.versions && info.versions.electron ? ' · Electron ' + info.versions.electron : '');
-    if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel((state.config.hotkeys && state.config.hotkeys.capture) || state.config.hotkey || 'Alt+A');
+    // 不要用 config 里的"请求值"覆盖：降级时它会和状态栏的真实键位打架
+    const hkInfo = await API.getHotkeys().catch(() => null);
+    if (hkInfo && hkInfo.ok) paintHotkeyLabels(hkInfo.status || {});
   }
   renderRules();
   renderPreview();
@@ -2505,7 +2535,8 @@ async function init() {
     }
   });
   API.on('pin:through', (on) => {
-    toast(on ? '钉图已开启鼠标穿透（Ctrl+Alt+P 取消）' : '钉图已恢复可交互', 'info');
+    if (on) toast(`钉图已开启鼠标穿透（${PIN_KEY} 取消）`, 'info');
+    else toast('钉图已恢复可交互', 'info');
   });
 }
 

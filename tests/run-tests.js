@@ -14,6 +14,7 @@ const rules = require('../src/main/rules');
 const organizer = require('../src/main/organizer');
 const { search, normalizeText } = require('../src/main/search');
 const { hashFileSync } = require('../src/main/hash');
+const guard = require('../src/main/capture-guard');
 
 const results = [];
 let failed = 0;
@@ -305,6 +306,38 @@ function write(p, content) {
     assert.strictEqual(again.items.length, 0);
     assert(!fs.existsSync(path.join(dir, 'clipboard.json')) || JSON.parse(fs.readFileSync(path.join(dir, 'clipboard.json'), 'utf8')).items.length === 0);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await test('抓屏体检：全黑帧判废、深色壁纸不误判', () => {
+    const w = 40;
+    const h = 30;
+    const black = Buffer.alloc(w * h * 4, 0);
+    for (let i = 3; i < black.length; i += 4) black[i] = 255;
+    const stBlack = guard.lumaStats(black);
+    assert(guard.isMostlyBlack(stBlack), '全黑帧应判为废片');
+    assert(stBlack.mean < 1);
+
+    // 深色壁纸：整体很暗，但图标/任务栏有亮像素
+    const dark = Buffer.alloc(w * h * 4, 8);
+    for (let i = 3; i < dark.length; i += 4) dark[i] = 255;
+    for (let i = 0; i < 220; i += 1) {
+      const o = i * 4;
+      dark[o] = 200;
+      dark[o + 1] = 200;
+      dark[o + 2] = 200;
+    }
+    assert(!guard.isMostlyBlack(guard.lumaStats(dark)), '深色壁纸不应被判为黑屏');
+    assert(guard.isMostlyBlack(guard.lumaStats(Buffer.alloc(0))), '空帧应按废片处理');
+  });
+
+  await test('快捷键校验：Shift+Z 这类会抢打字的组合必须拒收', () => {
+    assert.strictEqual(guard.checkAccel('Alt+A').ok, true);
+    assert.strictEqual(guard.checkAccel('Control+Shift+A').ok, true);
+    assert.strictEqual(guard.checkAccel('Shift+Z').ok, false);
+    assert.strictEqual(guard.checkAccel('Z').ok, false);
+    assert.strictEqual(guard.checkAccel('').ok, false);
+    assert.strictEqual(guard.needsMigration('Shift+Z'), true);
+    assert.strictEqual(guard.needsMigration('Alt+A'), false);
   });
 
   await test('哈希：BLAKE3 输出稳定且为 64 位十六进制', () => {

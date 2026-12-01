@@ -20,6 +20,7 @@ const { Boards } = require('./boards');
 const { ClipStore } = require('./clip');
 const clipImg = require('./clipboard-image');
 const ocrEngine = require('./ocr');
+const guard = require('./capture-guard');
 
 const APP_NAME = 'DeskFlow 桌面效率工作台';
 app.setName(APP_NAME);
@@ -86,7 +87,8 @@ function createMainWindow() {
     mainWindow.webContents.on('preload-error', (_e, p, err) => console.log('[preload-error]', p, err && err.message));
   }
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
+    // 冷启动就带 --action=capture / record 时不要亮窗口：亮了就会被截进去
+    if (startupAction !== 'capture' && startupAction !== 'record') mainWindow.show();
     try {
       applyTitleTheme((store && store.getConfig().theme) || 'dark');
     } catch (_) {}
@@ -117,6 +119,87 @@ function dataUrlToBuffer(dataUrl) {
 
 function wait(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * 抓屏前把主窗口"真正"从合成层上摘掉。
+ *
+ * 以前的写法是 `if (visible) mainWindow.hide()` 然后立刻抓屏 —— hide() 只是向 DWM 提请求，
+ * Windows 还会把最后一帧合成 100~200ms，于是截图里经常出现半透明的 DeskFlow 窗口，
+ * 偶尔干脆是一整帧黑色（DWM 正在切换）。这里先把窗口透明度归零再 hide，等合成层稳定，
+ * 并且把等待时间记进 perf，出问题能一眼看出是"藏窗没藏干净"还是"抓屏本身失败"。
+ */
+async function hideMainForCapture() {
+  if (!mainWindow || mainWindow.isDestroyed()) return { hidden: false, waited: 0 };
+  if (!mainWindow.isVisible()) return { hidden: false, waited: 0 };
+  const t0 = Date.now();
+  try {
+    mainWindow.setOpacity(0);
+  } catch (_) {}
+  try {
+    mainWindow.hide();
+  } catch (_) {}
+  await wait(process.platform === 'win32' ? 200 : 80);
+  try {
+    mainWindow.setOpacity(1);
+  } catch (_) {}
+  return { hidden: true, waited: Date.now() - t0 };
+}
+
+/** 抓屏时顺手把"贴在桌面上的自家浮层"收起来：桌面格子层、格子浮窗会被一起拍进去 */
+function hideAuxForCapture() {
+  const hidden = [];
+  [deskLayerWin, boardFloatWin].forEach((w) => {
+    try {
+      if (w && !w.isDestroyed() && w.isVisible()) {
+        w.hide();
+        hidden.push(w);
+      }
+    } catch (_) {}
+  });
+  return hidden;
+}
+
+function restoreAuxAfterCapture(hidden) {
+  (hidden || []).forEach((w) => {
+    try {
+      if (w && !w.isDestroyed()) w.showInactive();
+    } catch (_) {}
+  });
+}
+
+/** 拿一张 PNG 判"是不是废片"（全黑帧） */
+function frameHealth(file) {
+  try {
+    const img = nativeImage.createFromPath(file);
+    if (!img || img.isEmpty()) return { black: true, sampled: 0, reason: 'decode' };
+    const size = img.getSize();
+    // 2880×1800 全量遍历太慢，缩到 640 宽再抽样
+    const small = size.width > 640 ? img.resize({ width: 640, quality: 'good' }) : img;
+    const stats = guard.lumaStats(small.toBitmap());
+    return Object.assign({ black: guard.isMostlyBlack(stats) }, stats);
+  } catch (_) {
+    return { black: false, sampled: 0 };
+  }
+}
+
+/** 单次抓屏：宿主脚本 → 原生 → desktopCapturer，任一条成功即返回 */
+async function grabDisplayOnce(display) {
+  const hosted = await captureDisplayHosted(display).catch(() => null);
+  const native = hosted || (process.platform === 'win32' ? null : await captureDisplayNative(display).catch(() => null));
+  if (native && native.file) return native;
+  const source = await captureScreenOfDisplay(display);
+  if (source && !source.thumbnail.isEmpty()) {
+    const sz = source.thumbnail.getSize();
+    const file = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`);
+    try {
+      fs.writeFileSync(file, source.thumbnail.toPNG());
+      return { file, width: sz.width, height: sz.height, scale: display.scaleFactor || 1, source: 'capturer' };
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
 }
 
 /** 取指定显示器的屏幕源；display_id 为空时按显示器顺序回退 */
@@ -389,37 +472,45 @@ async function openOverlay(mode) {
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
 
-  // 先把主窗口藏起来再抓屏，避免把工作台自己截进去。
+  // 先把主窗口藏起来再抓屏，避免把工作台自己截进去（hide 要等 DWM 真的摘掉窗口，见 hideMainForCapture）
   const wasVisible = !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
-  if (wasVisible) mainWindow.hide();
+  const hid = await hideMainForCapture();
+  const hidAux = hideAuxForCapture();
 
   // 抓屏和建窗现在真正并行：以前是 await 抓屏 → 再建窗 → 再加载页面，
   // 三段串行就是用户感觉到的"按了键 1~2 秒才出东西"。
   const tCap = Date.now();
   const shot = { file: '', w: 0, h: 0, source: 'capturer', tCap };
+  perf.hideWait = hid.waited;
   const capPromise = (async () => {
-    await wait(60);
-    const hosted = await captureDisplayHosted(display).catch(() => null);
-    const native = hosted || (process.platform === 'win32' ? null : await captureDisplayNative(display).catch(() => null));
-    if (native && native.file) {
-      shot.file = native.file;
-      shot.w = native.width;
-      shot.h = native.height;
-      shot.source = 'native';
-    } else {
-      const source = await captureScreenOfDisplay(display);
-      if (source && !source.thumbnail.isEmpty()) {
-        const sz = source.thumbnail.getSize();
-        shot.w = sz.width;
-        shot.h = sz.height;
-        shot.file = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}.png`);
-        try {
-          fs.writeFileSync(shot.file, source.thumbnail.toPNG());
-        } catch (_) {
-          shot.file = '';
-        }
+    const attempts = [];
+    for (let i = 0; i < 3; i += 1) {
+      // 第一次抓得快一点（藏窗已经等过了），重抓才多留时间给 DWM
+      await wait(i === 0 ? 40 : 160);
+      let got = null;
+      try {
+        got = await grabDisplayOnce(display);
+      } catch (_) {}
+      if (!got || !got.file) {
+        attempts.push({ i, got: false });
+        continue;
       }
+      const health = frameHealth(got.file);
+      attempts.push({ i, got: true, src: got.source, black: !!health.black, mean: Math.round(health.mean || 0) });
+      // 全黑帧：留最后一次的结果兜底，但先再抓一遍（DWM 切换/锁屏回来最常见的形态）
+      if (health.black && i < 2) {
+        try {
+          fs.unlinkSync(got.file);
+        } catch (_) {}
+        continue;
+      }
+      shot.file = got.file;
+      shot.w = got.width;
+      shot.h = got.height;
+      shot.source = got.source;
+      break;
     }
+    perf.attempts = attempts;
     perf.capture = Date.now() - tCap;
     return shot;
   })();
@@ -548,6 +639,7 @@ async function openOverlay(mode) {
         }
       });
       if (wasVisible && !overlayConsumed && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+      restoreAuxAfterCapture(hidAux);
       overlayConsumed = false;
     });
   });
@@ -761,7 +853,7 @@ function createPinWindow({ imagePath, width, height }) {
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.loadFile(path.join(__dirname, '..', 'renderer', 'pin.html'), {
-    query: { src: imagePath, w: String(logicalW), h: String(logicalH), scale: String(scale) },
+    query: { src: imagePath, w: String(logicalW), h: String(logicalH), scale: String(scale), hk: hotkeyLabel(hotkeyStatus().pin.accel) },
   });
   pinWindows.add(win);
   win.on('closed', () => pinWindows.delete(win));
@@ -1073,12 +1165,13 @@ function showMain() {
   mainWindow.focus();
 }
 
-function requestRecording(mode) {
+function requestRecording(mode, opts = {}) {
   if (recSession) {
     stopRecording();
     return;
   }
-  showMain();
+  // silent：从右键菜单/托盘进来时窗口必须保持隐藏，否则录制画面里会出现工作台
+  if (!opts.silent) showMain();
   send('rec:startRequest', { mode });
 }
 
@@ -1111,7 +1204,7 @@ function buildTrayMenu() {
     { label: '历史截图', click: () => { showMain(); send('nav:go', 'shots'); } },
     { label: `历史剪贴板（${clipStore ? clipStore.items.length : 0}）`, click: () => { showMain(); send('nav:go', 'clipboard'); } },
     { type: 'separator' },
-    { label: '区域截图', accelerator: 'Control+Shift+A', click: () => startRegionCapture() },
+    { label: '区域截图', accelerator: hotkeyLabel(hotkeyStatus().capture.accel) || undefined, click: () => startRegionCapture() },
     { label: '整屏截图', click: () => startFullscreenCapture().catch(() => {}) },
     { type: 'separator' },
     { label: recSession ? '停止录制' : '开始整屏录制', click: () => (recSession ? stopRecording() : requestRecording('full')) },
@@ -1353,7 +1446,24 @@ function applyHotkeys() {
     status[k] = { requested: want, accel: used || want, ok, fallback: ok && used !== want, blocked: !ok };
   });
   global.__hotkeyAccels = accels;
+  hotkeyStatusCache = status;
   return status;
+}
+
+/**
+ * 快捷键的"唯一事实来源"。
+ * 以前界面上有三套值在跑：设置页读 config（用户请求的键位）、状态栏读 applyHotkeys 的
+ * 实际键位、托盘菜单干脆写死 Control+Shift+A —— 一旦某个键被微信/输入法占用触发降级，
+ * 三处显示就对不上。现在所有出口都从这里取：requested 是用户设的，accel 是真正生效的。
+ */
+let hotkeyStatusCache = null;
+function hotkeyStatus(force) {
+  if (!force && hotkeyStatusCache) return hotkeyStatusCache;
+  return applyHotkeys();
+}
+
+function hotkeyLabel(accel) {
+  return String(accel || '').replace(/Control/g, 'Ctrl').replace(/Super/g, 'Win');
 }
 
 function applyTitleTheme(theme) {
@@ -1660,19 +1770,42 @@ function exportContextMenuReg() {
  * 系统在"另一个实例被启动时"把 argv 交给我们（右键菜单/开始菜单带参数唤起）。
  * 主窗口已经存在时不再开新进程，直接在当前实例里执行对应动作。
  */
-function handleActionArgv(argv) {
+/** 从 argv 里取 --action=（右键菜单 / 快捷方式冷启动都走这里） */
+function readActionArgv(argv) {
   const list = Array.isArray(argv) ? argv : [];
   const hit = list.find((a) => typeof a === 'string' && a.startsWith('--action='));
-  if (!hit) {
+  return hit ? String(hit.split('=')[1] || '').trim() : '';
+}
+
+let startupAction = '';
+
+/**
+ * 右键菜单 / 快捷方式唤起。
+ *
+ * 1.12 及以前这里第一句就是 showMain()：于是"右键 → 截图"会先把工作台弹出来，
+ * 400ms 后才开始抓屏，窗口还在 DWM 合成里就被拍进去（用户看到的"截到了软件窗口"）。
+ * 现在 capture / record 一律不抬主窗口；如果窗口本来开着，先按 hideMainForCapture 的
+ * 节奏藏干净再动手。只有"历史截图 / 历史剪贴板"这种纯展示动作才开窗。
+ */
+async function handleActionArgv(argv) {
+  const action = readActionArgv(argv);
+  if (!action) {
     showMain();
     return;
   }
-  const action = hit.split('=')[1];
+  if (action === 'capture') {
+    await hideMainForCapture();
+    startRegionCapture().catch(() => {});
+    return;
+  }
+  if (action === 'record') {
+    await hideMainForCapture();
+    requestRecording('full', { silent: true });
+    return;
+  }
   showMain();
   setTimeout(() => {
-    if (action === 'capture') startRegionCapture().catch(() => {});
-    else if (action === 'record') requestRecording('full');
-    else if (action === 'history') send('nav:go', 'shots');
+    if (action === 'history') send('nav:go', 'shots');
     else if (action === 'clipboard') send('nav:go', 'clipboard');
   }, 400);
 }
@@ -1939,7 +2072,7 @@ function registerIpc() {
     });
   });
 
-  ipcMain.handle('hotkeys:get', () => ok({ hotkeys: hotkeySet(), status: applyHotkeys() }));
+  ipcMain.handle('hotkeys:get', () => ok({ hotkeys: hotkeySet(), status: hotkeyStatus(), trayAccel: hotkeyLabel(hotkeyStatus().capture.accel) }));
 
   ipcMain.handle('hotkeys:set', (_e, next) => {
     const prev = hotkeySet();
@@ -1949,6 +2082,11 @@ function registerIpc() {
     });
     const dup = Object.values(merged).filter((v, i, arr) => v && arr.indexOf(v) !== i);
     if (dup.length) return { ok: false, error: '两个功能不能用同一个快捷键：' + dup[0] };
+    // 全局快捷键必须带 Ctrl/Alt/Win：只有 Shift 的组合（Shift+Z）会抢走全系统正常打字
+    for (const k of Object.keys(merged)) {
+      const chk = guard.checkAccel(merged[k]);
+      if (!chk.ok) return { ok: false, error: chk.error + '（' + merged[k] + '）' };
+    }
     store.setConfig({ hotkeys: merged });
     const status = applyHotkeys();
     const bad = Object.keys(status).filter((k) => !status[k].ok);
@@ -2969,11 +3107,15 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv) => {
-    if (mainWindow) {
+    // 截图/录屏唤起时绝对不能先 focus：focus 会把窗口抬到最前，紧接着再 hide，
+    // 中间那几帧就会被抓进截图里（"每次都会弹出软件窗口"就是这么来的）。
+    const act = readActionArgv(argv);
+    const quiet = act === 'capture' || act === 'record';
+    if (!quiet && mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
       mainWindow.focus();
     }
-    // 右键菜单 / 快捷方式带 --action= 唤起时，在当前实例里执行，不开新窗口
     handleActionArgv(argv);
   });
 
@@ -2989,9 +3131,25 @@ if (!gotLock) {
       if (!cfg0.hotkeyMigrated) {
         const hk = cfg0.hotkeys || {};
         const isOldDefault = hk.capture === 'Control+Shift+A' && hk.pin === 'Control+Alt+P' && hk.stopRec === 'Control+Alt+R';
-        if (isOldDefault || !hk.capture) store.setConfig({ hotkeys: Object.assign({}, HOTKEY_DEFAULTS) });
+        const badCombo = Object.keys(HOTKEY_DEFAULTS).some((k) => hk[k] && !guard.checkAccel(hk[k]).ok);
+        if (isOldDefault || !hk.capture || badCombo) store.setConfig({ hotkeys: Object.assign({}, HOTKEY_DEFAULTS) });
         store.setConfig({ hotkeyMigrated: true, hotkey: (store.getConfig().hotkeys || {}).capture || HOTKEY_DEFAULTS.capture });
         store.flush && store.flush();
+      }
+      // 1.13.1：老用户可能已经把截图键改成了 Shift+Z 这类"会抢打字"的组合（hotkeyMigrated 已是 true，
+      // 上面的分支不会再跑）。这里单独把非法组合换回默认值，并明确告知，不再静默。
+      const cur = store.getConfig();
+      const curHk = Object.assign({}, cur.hotkeys || {});
+      const badKeys = Object.keys(HOTKEY_DEFAULTS).filter((k) => curHk[k] && !guard.checkAccel(curHk[k]).ok);
+      if (badKeys.length) {
+        badKeys.forEach((k) => {
+          curHk[k] = HOTKEY_DEFAULTS[k];
+        });
+        store.setConfig({ hotkeys: curHk, hotkey: curHk.capture });
+        store.flush && store.flush();
+        setTimeout(() => {
+          notify('快捷键已修正', `「${badKeys.map((k) => k).join(' / ')}」里只有 Shift 的组合会抢走正常打字，已恢复默认（截图 ${curHk.capture}）`);
+        }, 1200);
       }
     } catch (_) {}
     shotService = new ShotService({ store, appDataDir });
@@ -3029,6 +3187,8 @@ if (!gotLock) {
     }
 
     registerIpc();
+    // 先读一次 --action=，让 createMainWindow 知道"这次是截图/录屏唤起的，别亮窗口"
+    startupAction = process.env.DESKFLOW_E2E || process.env.DESKFLOW_SMOKE_OUT ? '' : readActionArgv(process.argv);
     createMainWindow();
     createTray();
 
@@ -3046,10 +3206,7 @@ if (!gotLock) {
     }
 
     // 冷启动：由右键菜单 / 带 --action= 的快捷方式拉起（进程原本没在跑）
-    if (!process.env.DESKFLOW_E2E && !process.env.DESKFLOW_SMOKE_OUT) {
-      const actionArg = process.argv.find((a) => typeof a === 'string' && a.startsWith('--action='));
-      if (actionArg) setTimeout(() => handleActionArgv(process.argv), 800);
-    }
+    if (startupAction) setTimeout(() => handleActionArgv(process.argv), 600);
 
     if (process.platform === 'win32') {
       Menu.setApplicationMenu(null);
@@ -3090,6 +3247,15 @@ if (!gotLock) {
         overlayRef: () => overlayWindow,
         trayMenuLabels: () => buildTrayMenu().items.map((i) => i.label || ''),
         hudRef: () => recHud,
+        hotkeyStatus: () => hotkeyStatus(true),
+        hotkeyLabel,
+        trayAccel: () => {
+          const it = buildTrayMenu().items.find((i) => (i.label || '').includes('区域截图'));
+          return (it && it.accelerator) || '';
+        },
+        hideMainForCapture,
+        startupActionRef: () => startupAction,
+        frameHealth,
       })).catch((e) => console.error('E2E_HOOK_FAILED', e && (e.stack || e.message)));
     }
   });

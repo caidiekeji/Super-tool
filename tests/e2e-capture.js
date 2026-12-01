@@ -10,7 +10,7 @@ const OUT = process.env.DESKFLOW_E2E_OUT || '/tmp/deskflow-e2e';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 module.exports = async function run(ctx) {
-  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay, boards, openBoardFloat, openDeskLayer, closeDeskLayer, clipboard, isRecording, stopRecordingNow } = ctx;
+  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay, boards, openBoardFloat, openDeskLayer, closeDeskLayer, clipboard, isRecording, stopRecordingNow, hotkeyStatus, hotkeyLabel, trayAccel, frameHealth } = ctx;
   fs.mkdirSync(OUT, { recursive: true });
   const results = {};
   const log = [];
@@ -177,6 +177,66 @@ module.exports = async function run(ctx) {
     await wait(400);
     const after = win.getBounds();
     return { before: { x: before.x, y: before.y }, after: { x: after.x, y: after.y }, dx: after.x - before.x, dy: after.y - before.y, moved: after.x !== before.x || after.y !== before.y };
+  });
+
+  /* 1.10 截图前必须真的把主窗口藏掉：以前先 showMain 再抓屏，窗口被截进图里 */
+  await step('captureHidesMain', async () => {
+    const win = mainWin();
+    if (!win) throw new Error('MAIN_WINDOW_NOT_FOUND');
+    if (!win.isVisible()) win.show();
+    await wait(300);
+    const visibleBefore = win.isVisible();
+    const p = startRegionCapture();
+    await wait(1200);
+    const visibleDuring = win.isVisible();
+    const overlay = BrowserWindow.getAllWindows().find((w) => /overlay\.html/.test(w.webContents.getURL()));
+    let shotHealth = null;
+    if (overlay) {
+      const img = await overlay.webContents.executeJavaScript(`(() => { const b = document.getElementById('bg'); return { nw: b.naturalWidth, nh: b.naturalHeight }; })()`);
+      shotHealth = img;
+    }
+    // 收掉覆盖层，避免影响后续用例
+    try {
+      if (overlay) overlay.close();
+    } catch (_) {}
+    if (p && p.catch) p.catch(() => {});
+    await wait(600);
+    return { visibleBefore, visibleDuring, hidden: visibleBefore && !visibleDuring, shot: shotHealth };
+  });
+
+  /* 1.11 快捷键三处显示必须一致（设置 / 状态栏 / 托盘），且拒收会抢打字的组合 */
+  await step('hotkeyConsistency', async () => {
+    const win = mainWin();
+    if (!win) throw new Error('MAIN_WINDOW_NOT_FOUND');
+    if (!win.isVisible()) win.show();
+    await wait(300);
+    const st = hotkeyStatus();
+    const accel = hotkeyLabel(st.capture.accel);
+    const tray = trayAccel();
+    const ui = await win.webContents.executeJavaScript(`(async () => {
+      const info = await window.api.getHotkeys();
+      const kbd = document.querySelector('kbd.hk[data-hk="capture"]');
+      const txt = document.getElementById('hotkeyText');
+      const sb = document.getElementById('sbHotkey');
+      const rejected = await window.api.setHotkeys({ capture: 'Shift+Z' });
+      return {
+        kbd: kbd ? kbd.textContent.trim() : '',
+        hotkeyText: txt ? txt.textContent.trim() : '',
+        statusbar: sb ? sb.textContent.trim() : '',
+        statusAccel: info && info.status ? info.status.capture.accel : '',
+        rejectOk: !!(rejected && rejected.ok === false),
+        rejectMsg: (rejected && rejected.error) || '',
+      };
+    })()`);
+    return {
+      accel,
+      tray,
+      ...ui,
+      trayMatches: tray === accel,
+      settingsMatches: ui.kbd === accel,
+      statusbarMatches: ui.statusbar.includes(accel),
+      hotkeyTextMatches: ui.hotkeyText.includes(accel),
+    };
   });
 
   /* 2. 编辑器 */

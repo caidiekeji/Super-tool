@@ -62,6 +62,7 @@
       const src = params.get('src') || '';
       const baseW = Number(params.get('w')) || 0;
       const baseH = Number(params.get('h')) || 0;
+      const PIN_HK = params.get('hk') || document.body.dataset.pinHk || 'Alt+W';
       const img = document.getElementById('img');
       const badge = document.getElementById('badge');
       img.src = 'file:///' + encodeURI(src.replace(/\\/g, '/')).replace(/^\/+/, '');
@@ -71,7 +72,7 @@
       let zoom = 1;
 
       function paintBadge() {
-        const extra = through ? ' · 已穿透（点顶部按钮或按 Alt+W 取消）' : '';
+        const extra = through ? ` · 已穿透（点顶部按钮或按 ${PIN_HK} 取消）` : '';
         badge.textContent = Math.round(zoom * 100) + '% · ' + baseW + '×' + baseH + extra;
       }
 
