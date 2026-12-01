@@ -258,12 +258,47 @@ async function newBoard(kind) {
 
 
 async function autoGroupDesktop() {
-  busy(true, '正在扫描桌面…');
+  busy(true, '正在整理桌面…');
+  // 1. 先保证有一个"整个桌面"的映射格子，桌面上的东西一个都不能漏
+  await API.boardsDesktop();
+  // 2. 按类型再建几个引用格子（只记路径，不动文件）
   const r = await API.boardsAutoGroup();
+  // 3. 铺到桌面 + 收起原生图标，这样桌面上"看起来"才是整理过的
+  const layer = await API.deskToggle(true);
+  const icons = await API.deskIcons(false);
   busy(false);
   if (!r || !r.ok) return toast((r && r.error) || '整理失败', 'bad');
   await loadBoards();
-  toast(`已分到 ${r.boards} 个格子，收了 ${r.linked} 个入口；文件一个都没动`, 'ok');
+  deskLayerOn = true;
+  const btn = $('#btnDeskLayer');
+  if (btn) btn.classList.add('primary');
+  updateDeskActions(icons && icons.ok ? true : false);
+  toast(
+    icons && icons.ok
+      ? `桌面已整理：生成 ${r.boards} 个类型格子，原生图标已收起（文件一个没动）`
+      : `已生成 ${r.boards} 个类型格子；收起原生图标失败：${(icons && icons.error) || '未知原因'}`,
+    icons && icons.ok ? 'ok' : 'bad'
+  );
+}
+
+/** 桌面图标当前是否被收起：决定按钮显示"整理桌面"还是"还原桌面" */
+function updateDeskActions(hidden) {
+  const restore = $('#btnRestoreDesk');
+  if (restore) restore.classList.toggle('hidden', !hidden);
+  const group = $('#btnAutoGroup');
+  if (group) group.classList.toggle('hidden', !!hidden);
+}
+
+async function restoreDesktop() {
+  busy(true, '正在还原桌面…');
+  await API.deskIcons(true);
+  const r = await API.deskToggle(false);
+  busy(false);
+  deskLayerOn = false;
+  const btn = $('#btnDeskLayer');
+  if (btn) btn.classList.remove('primary');
+  updateDeskActions(false);
+  toast(r && r.ok ? '桌面已还原：原生图标回来了' : '还原失败', r && r.ok ? 'ok' : 'bad');
 }
 
 let deskLayerOn = false;
@@ -273,7 +308,14 @@ async function toggleDeskLayer() {
   deskLayerOn = !deskLayerOn;
   const btn = $('#btnDeskLayer');
   if (btn) btn.classList.toggle('primary', deskLayerOn);
-  toast(deskLayerOn ? '桌面层已铺上：鼠标移到格子上会展开，可按名字搜索' : '桌面层已收起', 'ok');
+  if (deskLayerOn) {
+    // 铺到桌面 = 让桌面真的只有格子：顺手把原生图标收起（还原按钮会出现）
+    const icons = await API.deskIcons(false);
+    updateDeskActions(!!(icons && icons.ok));
+    toast('桌面层已铺上：原生图标已收起，鼠标移到格子上会展开，可按名字搜索', 'ok');
+  } else {
+    toast('桌面层已收起（原生图标请点「还原桌面」）', 'ok');
+  }
 }
 
 async function useDesktopBoard() {
@@ -721,6 +763,13 @@ $('#btnBoardPin').addEventListener('click', () => newBoard('pin'));
 $('#btnAutoGroup').addEventListener('click', autoGroupDesktop);
 $('#btnDeskLayer').addEventListener('click', toggleDeskLayer);
 if ($('#btnOrganizeRules')) $('#btnOrganizeRules').addEventListener('click', () => switchView('organize'));
+if ($('#btnRestoreDesk')) $('#btnRestoreDesk').addEventListener('click', restoreDesktop);
+// 启动时对齐真实状态：上次退出前如果桌面图标还收着，按钮要直接显示"还原桌面"
+if (API.deskIconsState) {
+  API.deskIconsState().then((r) => {
+    if (r && r.ok) updateDeskActions(!!r.hidden);
+  }).catch(() => {});
+}
 bindBoardEvents();
 $('#btnSeedDemo').addEventListener('click', async () => {
   const res = await API.seedDemo();

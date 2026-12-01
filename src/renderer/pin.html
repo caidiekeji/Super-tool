@@ -71,7 +71,7 @@
       let zoom = 1;
 
       function paintBadge() {
-        const extra = through ? ' · 已穿透' : '';
+        const extra = through ? ' · 已穿透（点顶部按钮或按 Alt+W 取消）' : '';
         badge.textContent = Math.round(zoom * 100) + '% · ' + baseW + '×' + baseH + extra;
       }
 
@@ -87,6 +87,13 @@
       });
       document.getElementById('btnCopy').addEventListener('click', () => window.api.pinCopy(src));
       document.getElementById('btnClose').addEventListener('click', () => window.api.pinClose());
+      // 主进程切的穿透状态要回显，否则用户不知道现在点不动是正常的
+      if (window.api && window.api.on) {
+        window.api.on('pin:through', (v) => {
+          through = !!v;
+          paintBadge();
+        });
+      }
 
       /* 滚轮缩放：改窗口大小而不是拉伸画面，保持 1:1 像素，放大后不糊 */
       window.addEventListener('wheel', async (e) => {

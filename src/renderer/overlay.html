@@ -840,7 +840,13 @@
 
       function applyShot(payload) {
         const p = (payload && payload.path) || '';
-        if (!p) return;
+        if (!p) {
+          // 图没到：把兜底报一次，让主进程别一直等（至少能看到提示层）
+          if (window.api && window.api.overlayReady) window.api.overlayReady();
+          return;
+        }
+        // 关键：boot() 在没有初始图时把 bg 隐藏了，图后到时必须显回来，否则整屏黑
+        bg.style.display = 'block';
         shotW = Number(payload.sw) || 0;
         shotH = Number(payload.sh) || 0;
         shotSrc = payload.src || 'native';

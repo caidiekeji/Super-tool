@@ -89,6 +89,8 @@ contextBridge.exposeInMainWorld('api', {
   boardsUnfloat: () => ipcRenderer.invoke('boards:unfloat'),
   deskToggle: (on) => ipcRenderer.invoke('desk:toggle', on),
   deskRects: (rects) => ipcRenderer.invoke('desk:rects', rects),
+  deskIcons: (visible) => ipcRenderer.invoke('desk:icons', visible),
+  deskIconsState: () => ipcRenderer.invoke('desk:iconsState'),
   pathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file);

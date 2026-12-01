@@ -83,7 +83,7 @@
             <header class="view-head">
               <div class="vh-text">
                 <h1>桌面整理</h1>
-                <p class="sub">整理桌面 = 把桌面上的文件收进格子，按类型分好、鼠标一过就展开。文件仍然待在原来的位置，不移动、不复制、不改名。</p>
+                <p class="sub">整理桌面 = 收起桌面上的原生图标，改成桌面右上角的格子，按类型分好、鼠标一过就展开。文件仍待在原位，不移动、不复制、不改名；点「还原桌面」随时把图标要回来。</p>
               </div>
               <div class="head-actions">
                 <button class="btn ghost" id="btnOrganizeRules" title="会真的移动文件，另一套用法">按规则归档</button>
@@ -96,19 +96,20 @@
                   <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10" /></svg>
                   整理桌面
                 </button>
+                <button class="btn ghost hidden" id="btnRestoreDesk">还原桌面</button>
               </div>
             </header>
 
             <div class="board-note">
               <i class="dot"></i>
-              <span><b>映射，不收纳。</b>目录格子直接读原目录，收藏格子只记路径；把文件拖进来只是多一个入口，原件一个字节都不动。</span>
+              <span><b>映射，不收纳。</b>格子直接读原目录，只记路径；桌面图标被收起期间文件一个字节都没动，应用退出会自动恢复。想真正把文件分类进文件夹，用上面的「按规则归档」。</span>
             </div>
 
             <div class="board-grid" id="boardGrid"></div>
             <div class="empty board-empty" id="boardEmpty">
               <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6" /></svg>
               <p>还没有格子</p>
-              <span>点「整理桌面」按类型把桌面的文件收进格子；文件不会移动，只是多了一层入口。</span>
+              <span>点「整理桌面」：收起桌面原生图标，按类型生成格子；文件不会移动，随时可还原。</span>
             </div>
             <div class="board-menu" id="boardMenu"></div>
           </section>

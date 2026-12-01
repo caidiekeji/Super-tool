@@ -32,6 +32,7 @@ let deskWatchTimer = null;
 let deskHotId = '';
 let deskHits = [];
 let deskIgnoring = true;
+let desktopIconsHidden = false;
 let appDataDir = null;
 const pinWindows = new Set();
 let pinClickThrough = false;
@@ -381,42 +382,41 @@ async function openOverlay(mode) {
   const display = screen.getDisplayNearestPoint(cursor);
 
   // 先把主窗口藏起来再抓屏，避免把工作台自己截进去。
-  // 以前这里固定等 200ms，其实窗口 hide 是一帧内的事，等 60ms 足够，省下 140ms 的"手感延迟"。
   const wasVisible = !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
   if (wasVisible) mainWindow.hide();
-  await wait(60);
 
-  let tmp = '';
-  let shotW = 0;
-  let shotH = 0;
-  let shotSource = 'capturer';
-  // Windows 上只用常驻宿主的 GDI 物理像素抓屏；以前还先跑一遍 desktopCapturer，
-  // 两条链路串行跑，desktopCapturer 那 200~500ms 完全白等。
+  // 抓屏和建窗现在真正并行：以前是 await 抓屏 → 再建窗 → 再加载页面，
+  // 三段串行就是用户感觉到的"按了键 1~2 秒才出东西"。
   const tCap = Date.now();
-  const hosted = await captureDisplayHosted(display).catch(() => null);
-  const native = hosted || (process.platform === 'win32' ? null : await captureDisplayNative(display).catch(() => null));
-  if (native && native.file) {
-    tmp = native.file;
-    shotW = native.width;
-    shotH = native.height;
-    shotSource = 'native';
-  } else {
-    const source = await captureScreenOfDisplay(display);
-    if (source && !source.thumbnail.isEmpty()) {
-      const sz = source.thumbnail.getSize();
-      shotW = sz.width;
-      shotH = sz.height;
-      tmp = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}.png`);
-      try {
-        fs.writeFileSync(tmp, source.thumbnail.toPNG());
-      } catch (_) {
-        tmp = '';
+  const shot = { file: '', w: 0, h: 0, source: 'capturer', tCap };
+  const capPromise = (async () => {
+    await wait(60);
+    const hosted = await captureDisplayHosted(display).catch(() => null);
+    const native = hosted || (process.platform === 'win32' ? null : await captureDisplayNative(display).catch(() => null));
+    if (native && native.file) {
+      shot.file = native.file;
+      shot.w = native.width;
+      shot.h = native.height;
+      shot.source = 'native';
+    } else {
+      const source = await captureScreenOfDisplay(display);
+      if (source && !source.thumbnail.isEmpty()) {
+        const sz = source.thumbnail.getSize();
+        shot.w = sz.width;
+        shot.h = sz.height;
+        shot.file = path.join(os.tmpdir(), `deskflow-overlay-${Date.now()}.png`);
+        try {
+          fs.writeFileSync(shot.file, source.thumbnail.toPNG());
+        } catch (_) {
+          shot.file = '';
+        }
       }
     }
-  }
+    perf.capture = Date.now() - tCap;
+    return shot;
+  })();
 
-  perf.capture = Date.now() - tCap;
-  perf.prepare = Date.now() - t0;
+  perf.prepare = 0;
   overlayMode = mode;
   return new Promise((resolve) => {
     overlayResolve = resolve;
@@ -429,9 +429,12 @@ async function openOverlay(mode) {
       transparent: false,
       alwaysOnTop: true,
       skipTaskbar: true,
-      resizable: false,
+      // 这几个开关以前是反的：fullscreenable:false + resizable:false 会让 Windows 把窗口
+      // 夹到"工作区"（屏幕减去任务栏），覆盖层永远比屏幕矮 48px，画面被压扁、底部露出真任务栏。
+      resizable: true,
       movable: false,
-      fullscreenable: false,
+      fullscreenable: true,
+      fullscreen: true,
       hasShadow: false,
       show: false,
       backgroundColor: '#000000',
@@ -444,6 +447,7 @@ async function openOverlay(mode) {
     overlayWindow.setAlwaysOnTop(true, 'screen-saver');
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     overlayShown = false;
+    perf.prepare = Date.now() - t0;
 
     const want = { x: display.bounds.x, y: display.bounds.y, width: display.bounds.width, height: display.bounds.height };
     const coverDisplay = () => {
@@ -456,7 +460,7 @@ async function openOverlay(mode) {
       // 画面被压扁，底部露出真正的任务栏，看起来像"两个桌面"。这里重试一次，仍不行就退到真全屏。
       if (b.height < want.height - 1 || b.width < want.width - 1) {
         try {
-          overlayWindow.setFullScreen(true);
+          if (!overlayWindow.isFullScreen()) overlayWindow.setFullScreen(true);
         } catch (_) {}
       }
     };
@@ -479,7 +483,6 @@ async function openOverlay(mode) {
       setTimeout(coverDisplay, 60);
     };
 
-    // 窗口和抓屏并行跑：以前是"抓完才建窗"，白白多等一整套窗口创建 + 页面加载。
     overlayWindow.loadFile(path.join(__dirname, '..', 'renderer', 'overlay.html'), {
       query: {
         mode,
@@ -496,21 +499,32 @@ async function openOverlay(mode) {
       // 正常流程等渲染层把图画上屏后自己喊 ready；这里只做兜底，别让一次读图失败把截图卡住
       setTimeout(reveal, 1500);
     });
-    overlayWindow.webContents.once('did-finish-load', () => {
+    // 页面加载完 + 抓屏完成，两者都好了才推图，避免"推早了渲染层还没监听"
+    let imgSent = false;
+    const sendImage = async () => {
+      if (imgSent) return;
+      const r = await capPromise;
+      if (!r || !r.file) return;
+      if (!overlayWindow || overlayWindow.isDestroyed()) return;
+      imgSent = true;
       try {
-        overlayWindow.webContents.send('overlay:image', { path: tmp, sw: shotW, sh: shotH, src: shotSource });
+        overlayWindow.webContents.send('overlay:image', { path: r.file, sw: r.w, sh: r.h, src: r.source });
       } catch (_) {}
+    };
+    overlayWindow.webContents.once('did-finish-load', () => {
+      sendImage();
     });
 
     overlayWindow.on('closed', () => {
       overlayWindow = null;
-      // 只有"当前这次"的 resolve 还挂着时才结算；否则会把下一次开窗的 Promise 提前打回 null
       if (overlayResolve === resolve) settleOverlay(null);
-      if (tmp) {
-        try {
-          fs.unlinkSync(tmp);
-        } catch (_) {}
-      }
+      capPromise.then((r) => {
+        if (r && r.file) {
+          try {
+            fs.unlinkSync(r.file);
+          } catch (_) {}
+        }
+      });
       if (wasVisible && !overlayConsumed && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
       overlayConsumed = false;
     });
@@ -673,14 +687,68 @@ function createPinWindow({ imagePath, width, height }) {
   return win;
 }
 
+let pinHitTimer = null;
+
+/**
+ * 穿透 = 鼠标点击不再由钉图窗口接收，直接落到下面的应用（方便一边看图一边操作）。
+ * 以前的坑：一开穿透整扇窗都不收点击，连"关闭/取消穿透"的按钮都点不到，等于把自己锁死。
+ * 现在改成：只有"图片区域"穿透，顶部那一条（工具条）始终可点；再配合全局键兜底。
+ */
+function applyPinThrough() {
+  pinWindows.forEach((w) => {
+    if (w.isDestroyed()) return;
+    if (!pinClickThrough) {
+      try {
+        w.setIgnoreMouseEvents(false);
+      } catch (_) {}
+      return;
+    }
+    let pt = null;
+    try {
+      pt = screen.getCursorScreenPoint();
+    } catch (_) {}
+    const b = w.getBounds();
+    const inToolbar = pt && pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + 44;
+    try {
+      // 工具条区域永远接收点击，其余区域才穿透
+      w.setIgnoreMouseEvents(!inToolbar, { forward: true });
+    } catch (_) {}
+  });
+}
+
+function startPinHitWatch() {
+  if (pinHitTimer) return;
+  pinHitTimer = setInterval(() => {
+    if (!pinClickThrough || !pinWindows.size) {
+      stopPinHitWatch();
+      return;
+    }
+    applyPinThrough();
+  }, 120);
+}
+
+function stopPinHitWatch() {
+  if (pinHitTimer) clearInterval(pinHitTimer);
+  pinHitTimer = null;
+}
+
 function togglePinClickThrough(force) {
   pinClickThrough = typeof force === 'boolean' ? force : !pinClickThrough;
   pinWindows.forEach((w) => {
     if (w.isDestroyed()) return;
-    w.setIgnoreMouseEvents(pinClickThrough, { forward: true });
+    try {
+      w.setIgnoreMouseEvents(pinClickThrough, { forward: true });
+    } catch (_) {}
     w.webContents.send('pin:through', pinClickThrough);
   });
   send('pin:through', pinClickThrough);
+  if (pinClickThrough) {
+    startPinHitWatch();
+    notify('钉图已开启穿透', '点击会落到下面的窗口；把鼠标移到钉图顶部那条可以恢复操作');
+  } else {
+    stopPinHitWatch();
+    applyPinThrough();
+  }
   return pinClickThrough;
 }
 
@@ -967,6 +1035,14 @@ function buildTrayMenu() {
     { label: recSession ? '停止录制' : '区域录制（框选）', click: () => (recSession ? stopRecording() : requestRecording('region')) },
     { label: '打开录制文件夹', click: () => shell.openPath(recordingsDir()) },
     { type: 'separator' },
+    { type: 'separator' },
+    // 兜底出口：格子层出任何问题，用户都能从这里把桌面图标要回来
+    {
+      label: desktopIconsHidden ? '还原桌面图标' : '收起桌面图标（用格子代替）',
+      click: () => {
+        setDesktopIcons(desktopIconsHidden).catch(() => {});
+      },
+    },
     { label: '打开数据目录', click: () => shell.openPath(appDataDir) },
     {
       label: '退出',
@@ -1199,6 +1275,54 @@ function applyTitleTheme(theme) {
   } catch (_) {}
 }
 
+/* ------------------------- 桌面原生图标显隐 ------------------------- */
+/**
+ * 整理桌面要"看得见变化"：先把原生图标层藏起来，再由格子统一呈现。
+ * 只动可见性，不动文件；应用退出、收起桌面层都会恢复，避免用户丢了桌面。
+ */
+function setDesktopIcons(visible) {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '仅 Windows 支持' });
+  const script = nativeScript('desktop-icons.ps1');
+  if (!fs.existsSync(script)) return Promise.resolve({ ok: false, error: '缺少脚本' });
+  return new Promise((resolve) => {
+    let out = '';
+    let child;
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Mode', visible ? 'show' : 'hide'], { windowsHide: true });
+    } catch (e) {
+      return resolve({ ok: false, error: String(e.message || e) });
+    }
+    const to = setTimeout(() => {
+      try {
+        child.kill();
+      } catch (_) {}
+      resolve({ ok: false, error: 'timeout' });
+    }, 5000);
+    child.stdout.on('data', (b) => {
+      out += b.toString();
+    });
+    child.on('error', (e) => {
+      clearTimeout(to);
+      resolve({ ok: false, error: String(e.message || e) });
+    });
+    child.on('close', () => {
+      clearTimeout(to);
+      const t = out.trim();
+      if (t === 'visible' || t === 'hidden') {
+        desktopIconsHidden = t === 'hidden';
+        resolve({ ok: true, visible: t === 'visible', hidden: desktopIconsHidden });
+      } else {
+        resolve({ ok: false, error: t || 'unknown' });
+      }
+    });
+  });
+}
+
+function restoreDesktopIcons() {
+  if (!desktopIconsHidden) return;
+  setDesktopIcons(true).catch(() => {});
+}
+
 /* ------------------------- 桌面整理层（透明铺在桌面上） ------------------------- */
 /**
  * 一个铺满工作区的透明窗，普通层级（不置顶）：桌面图标照旧能看见，
@@ -1255,6 +1379,8 @@ function openDeskLayer() {
 
 function closeDeskLayer() {
   if (deskLayerWin && !deskLayerWin.isDestroyed()) deskLayerWin.close();
+  // 桌面层收起 = 桌面上没有格子了，原生图标必须还回去，否则用户面对一张空桌面
+  restoreDesktopIcons();
   return { ok: true };
 }
 
@@ -2066,6 +2192,11 @@ function registerIpc() {
     if (on === false) return closeDeskLayer();
     return openDeskLayer();
   });
+  ipcMain.handle('desk:icons', async (_e, visible) => {
+    const r = await setDesktopIcons(!!visible);
+    return r.ok ? ok(r) : fail(r.error || '切换失败');
+  });
+  ipcMain.handle('desk:iconsState', () => ok({ hidden: desktopIconsHidden }));
   ipcMain.handle('desk:rects', (_e, rects) => {
     deskHits = Array.isArray(rects) ? rects.filter((r) => r && r.id) : [];
     return ok({});
@@ -2324,6 +2455,10 @@ if (!gotLock) {
         hudRef: () => recHud,
       })).catch((e) => console.error('E2E_HOOK_FAILED', e && (e.stack || e.message)));
     }
+  });
+
+  app.on('before-quit', () => {
+    restoreDesktopIcons();
   });
 
   app.on('window-all-closed', () => {
