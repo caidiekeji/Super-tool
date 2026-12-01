@@ -3,7 +3,7 @@
  * DeskFlow 桌面效率工作台 — 主进程入口
  * 职责：窗口与生命周期、截图捕获编排、IPC 网关、全局快捷键、钉图窗口
  */
-const { app, BrowserWindow, ipcMain, dialog, screen, desktopCapturer, globalShortcut, shell, clipboard, nativeImage, Menu, Tray, session, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, desktopCapturer, globalShortcut, shell, clipboard, nativeImage, Menu, Tray, session, Notification, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -362,6 +362,8 @@ let lastCapturePerf = null;
 let pendingMarkShown = null;
 let overlayConsumed = false;
 let pendingOverlayShot = null;
+let currentShotFile = '';
+let protocolReady = false;
 
 function settleOverlay(result) {
   const r = overlayResolve;
@@ -507,7 +509,8 @@ async function openOverlay(mode) {
     pendingOverlayShot = async () => {
       const r = await capPromise;
       if (!r || !r.file) return { ok: false };
-      return { ok: true, path: r.file, w: r.w, h: r.h, src: r.source };
+      currentShotFile = r.file;
+      return { ok: true, path: r.file, w: r.w, sh: r.h, src: r.source, url: 'deskflow://shot/current.png' };
     };
     const sendImage = async () => {
       if (imgSent) return;
@@ -515,8 +518,15 @@ async function openOverlay(mode) {
       if (!r || !r.file) return;
       if (!overlayWindow || overlayWindow.isDestroyed()) return;
       imgSent = true;
+      currentShotFile = r.file;
+      // 底图一律用 data URL 传：不依赖路径拼接、不依赖协议注册、也不会把 canvas 标脏
+      let dataUrl = '';
+      let url = 'deskflow://shot/current.png';
       try {
-        overlayWindow.webContents.send('overlay:image', { path: r.file, sw: r.w, sh: r.h, src: r.source });
+        dataUrl = 'data:image/png;base64,' + (await fsp.readFile(r.file)).toString('base64');
+      } catch (_) {}
+      try {
+        overlayWindow.webContents.send('overlay:image', { path: r.file, sw: r.w, sh: r.h, src: r.source, url, dataUrl });
       } catch (_) {}
     };
     overlayWindow.webContents.once('did-finish-load', () => {
@@ -543,23 +553,6 @@ async function startRegionCapture() {
   // 截图产物与动作（复制/保存/钉图/OCR/编辑）都在 overlay:action 里统一处理
   const res = await openOverlay('capture');
   if (!res) return { ok: false, error: 'CANCELLED' };
-  // 撤销后把被搬空的分类目录和收纳根目录清掉，桌面要跟整理前一模一样
-  try {
-    const rootDir = storageRoot();
-    if (fs.existsSync(rootDir)) {
-      fs.readdirSync(rootDir).forEach((name) => {
-        const dir = path.join(rootDir, name);
-        try {
-          if (fs.statSync(dir).isDirectory() && !fs.readdirSync(dir).length) fs.rmdirSync(dir);
-        } catch (_) {}
-      });
-      if (!fs.readdirSync(rootDir).length) fs.rmdirSync(rootDir);
-    }
-    // 对应格子也一起收掉，避免留下指向空目录的胶囊
-    boards.all().forEach((b) => {
-      if (b.kind === 'dir' && b.path && b.path.startsWith(rootDir)) boards.remove(b.id);
-    });
-  } catch (_) {}
   return Object.assign({ ok: true }, res);
 }
 
@@ -1449,6 +1442,22 @@ async function undoDesktopOrganize() {
     batchId,
     onProgress: (p) => send('organizer:progress', Object.assign({ batchId }, p)),
   });
+  // 撤销后把搬空的分类目录、收纳根目录和对应格子一起清掉，桌面要跟整理前一模一样
+  try {
+    const rootDir = storageRoot();
+    if (fs.existsSync(rootDir)) {
+      fs.readdirSync(rootDir).forEach((name) => {
+        const dir = path.join(rootDir, name);
+        try {
+          if (fs.statSync(dir).isDirectory() && !fs.readdirSync(dir).length) fs.rmdirSync(dir);
+        } catch (_) {}
+      });
+      if (!fs.readdirSync(rootDir).length) fs.rmdirSync(rootDir);
+    }
+    boards.all().forEach((b) => {
+      if (b.kind === 'dir' && b.path && b.path.startsWith(rootDir)) boards.remove(b.id);
+    });
+  } catch (_) {}
   return Object.assign({ ok: true }, res);
 }
 
@@ -2095,6 +2104,15 @@ function registerIpc() {
   });
 
   /* ---- overlay ---- */
+  ipcMain.handle('overlay:imageData', async () => {
+    try {
+      if (!currentShotFile || !fs.existsSync(currentShotFile)) return { ok: false };
+      const buf = await fsp.readFile(currentShotFile);
+      return { ok: true, dataUrl: 'data:image/png;base64,' + buf.toString('base64') };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  });
   ipcMain.handle('overlay:pull', async () => {
     try {
       return await (pendingOverlayShot ? pendingOverlayShot() : { ok: false });
@@ -2503,6 +2521,14 @@ async function runSmoke() {
         } catch (_) {}
         await wait(700);
         fs.writeFileSync(path.join(dir, 'desk-layer-open.png'), (await deskLayerWin.webContents.capturePage()).toPNG());
+        // 搜索面板：输入关键字 → 结果列表必须真的出现（不能只有回车盲开）
+        await deskLayerWin.webContents.executeJavaScript(`(() => {
+          const q = document.getElementById('q');
+          q.value = 'e';
+          q.dispatchEvent(new Event('input'));
+        })()`);
+        await wait(700);
+        fs.writeFileSync(path.join(dir, 'desk-layer-search.png'), (await deskLayerWin.webContents.capturePage()).toPNG());
       }
       const pinSrc = path.join(__dirname, '..', '..', 'assets', 'sample-screenshot.png');
       if (fs.existsSync(pinSrc)) {
@@ -2584,6 +2610,13 @@ async function runSmoke() {
 }
 
 /* ------------------------- 生命周期 ------------------------- */
+
+// 截图底图走自定义协议，而不是 file://（Windows 上 file:// 读图偶发失败，黑屏很难查）
+try {
+  protocol.registerSchemesAsPrivileged([
+    { scheme: 'deskflow', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } },
+  ]);
+} catch (_) {}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -2686,6 +2719,36 @@ if (!gotLock) {
         trayMenuLabels: () => buildTrayMenu().items.map((i) => i.label || ''),
         hudRef: () => recHud,
       })).catch((e) => console.error('E2E_HOOK_FAILED', e && (e.stack || e.message)));
+    }
+  });
+
+  app.whenReady().then(() => {
+    // deskflow://shot —— 直接把当前底图的字节回给渲染层
+    try {
+      console.log('[protocol] ready=', app.isReady());
+      protocol.handle('deskflow', async (request) => {
+        try {
+          const u = new URL(request.url);
+          if (u.hostname === 'shot' && currentShotFile && fs.existsSync(currentShotFile)) {
+            const buf = await fsp.readFile(currentShotFile);
+            return new Response(buf, {
+              status: 200,
+              headers: {
+                'content-type': 'image/png',
+                'cache-control': 'no-store',
+                // 少了这个头，画进 canvas 后 toDataURL 会抛 SecurityError（Tainted canvases）
+                'access-control-allow-origin': '*',
+              },
+            });
+          }
+          return new Response('not found', { status: 404 });
+        } catch (e) {
+          return new Response('error: ' + String((e && e.message) || e), { status: 500 });
+        }
+      });
+      protocolReady = true;
+    } catch (e) {
+      console.error('protocol handle failed', e && e.message);
     }
   });
 

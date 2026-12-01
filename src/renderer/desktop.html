@@ -37,6 +37,29 @@
   .bar input::placeholder { color: var(--text-3); }
   .bar .count { font-size: 11px; color: var(--text-3); white-space: nowrap; }
 
+  /* 搜索结果面板：以前只有"回车打开第一个"，用户看不到匹配了什么，等于盲开 */
+  .results {
+    pointer-events: auto;
+    width: 420px; max-height: 320px; overflow: auto;
+    background: var(--pill); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(16px) saturate(1.2);
+    padding: 6px;
+  }
+  .results.hide { display: none; }
+  .res {
+    display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: 9px;
+    color: var(--text); cursor: default;
+  }
+  .res.on { background: rgba(76, 141, 255, 0.22); }
+  .res .ico { width: 18px; height: 18px; flex-shrink: 0; display: grid; place-items: center; }
+  .res .ico img { width: 18px; height: 18px; }
+  .res .txt { flex: 1; min-width: 0; }
+  .res .nm { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res .sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res .tag { font-size: 11px; color: var(--text-2); flex-shrink: 0; }
+  .res-empty { padding: 14px 12px; font-size: 12px; color: var(--text-3); text-align: center; }
+
   .caps { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
   .cap {
     pointer-events: auto;
@@ -80,6 +103,7 @@
       <input id="q" placeholder="在桌面格子里搜索…（回车打开第一个）" autocomplete="off" />
       <span class="count" id="count"></span>
     </div>
+    <div class="results hide" id="results"></div>
     <div class="caps" id="caps"></div>
   </div>
 <script>
@@ -125,8 +149,11 @@
         <div class="cap-body">${cells || `<div class="empty-cap">${q ? '没有匹配' : (b.kind === 'dir' ? '这个目录是空的' : '把文件拖进来')}</div>`}</div>
       </section>`;
     }).join('') || '<div class="empty-cap">还没有格子，在主界面点「整理桌面」</div>';
-    const total = Object.values(entriesByBoard).reduce((n, l) => n + l.length, 0);
-    countEl.textContent = total + ' 项';
+    // 有搜索词时计数归"结果面板"管，这里不能覆盖成全量条数
+    if (!qEl.value.trim()) {
+      const total = Object.values(entriesByBoard).reduce((n, l) => n + l.length, 0);
+      countEl.textContent = total + ' 项';
+    }
   }
 
   function reportRects() {
@@ -136,6 +163,10 @@
     });
     const bar = document.getElementById('bar').getBoundingClientRect();
     rects.push({ id: '__bar__', x: Math.round(bar.left), y: Math.round(bar.top), w: Math.round(bar.width), h: Math.round(bar.height) });
+    if (!resEl.classList.contains('hide')) {
+      const rr = resEl.getBoundingClientRect();
+      rects.push({ id: '__results__', x: Math.round(rr.left), y: Math.round(rr.top), w: Math.round(rr.width), h: Math.round(rr.height) });
+    }
     window.api.deskRects(rects);
   }
 
@@ -159,20 +190,108 @@
     window.api.boardsReveal(cell.dataset.path);
   });
 
+  /* ---------- 搜索：先把命中列出来，再由用户挑，不再"盲开第一个" ---------- */
+  const resEl = document.getElementById('results');
+  let hits = [];
+  let hitIdx = 0;
+
+  function collectHits(q) {
+    const key = q.toLowerCase();
+    const out = [];
+    boards.forEach((b) => {
+      (entriesByBoard[b.id] || []).forEach((e) => {
+        if (e.missing) return;
+        const name = String(e.name || '').toLowerCase();
+        const p = String(e.path || '').toLowerCase();
+        if (!name.includes(key) && !p.includes(key)) return;
+        out.push({ name: e.name, path: e.path, icon: e.icon, board: b.name, score: name.startsWith(key) ? 0 : name.includes(key) ? 1 : 2 });
+      });
+    });
+    out.sort((a, b) => a.score - b.score || a.name.length - b.name.length);
+    return out.slice(0, 30);
+  }
+
+  function renderResults() {
+    const q = qEl.value.trim();
+    if (!q) {
+      resEl.classList.add('hide');
+      resEl.innerHTML = '';
+      hits = [];
+      hitIdx = 0;
+      countEl.textContent = Object.values(entriesByBoard).reduce((n, l) => n + l.length, 0) + ' 项';
+      return;
+    }
+    hits = collectHits(q);
+    if (hitIdx >= hits.length) hitIdx = 0;
+    countEl.textContent = hits.length ? hits.length + ' 个结果' : '无匹配';
+    if (!hits.length) {
+      resEl.innerHTML = '<div class="res-empty">没有匹配的条目</div>';
+    } else {
+      resEl.innerHTML = hits.map((h, i) => `
+        <div class="res${i === hitIdx ? ' on' : ''}" data-i="${i}" title="${esc(h.path)}">
+          <span class="ico">${h.icon ? `<img src="${h.icon}" alt="" />` : '·'}</span>
+          <span class="txt">
+            <div class="nm">${esc(h.name)}</div>
+            <div class="sub">${esc(h.board)}</div>
+          </span>
+          <span class="tag">回车打开</span>
+        </div>`).join('');
+    }
+    resEl.classList.remove('hide');
+  }
+
+  function openHit(i) {
+    const h = hits[i];
+    if (!h || !h.path) return;
+    window.api.boardsOpen(h.path);
+    qEl.value = '';
+    renderResults();
+    setTimeout(reportRects, 80);
+  }
+
+  resEl.addEventListener('mousedown', (e) => {
+    const row = e.target.closest('.res');
+    if (!row) return;
+    e.preventDefault();
+    openHit(Number(row.dataset.i));
+  });
+  resEl.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.res');
+    if (!row) return;
+    e.preventDefault();
+    const h = hits[Number(row.dataset.i)];
+    if (h && h.path) window.api.boardsReveal(h.path);
+  });
+
   let searchTimer = null;
   qEl.addEventListener('input', () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => { render(); setTimeout(reportRects, 60); }, 120);
+    searchTimer = setTimeout(() => { render(); renderResults(); setTimeout(reportRects, 80); }, 90);
   });
-  qEl.addEventListener('keydown', async (e) => {
-    if (e.key !== 'Enter') return;
-    const q = qEl.value.trim().toLowerCase();
-    if (!q) return;
-    for (const b of boards) {
-      const hit = (entriesByBoard[b.id] || []).find((x) => x.name.toLowerCase().includes(q) && !x.missing);
-      if (hit) { window.api.boardsOpen(hit.path); return; }
+
+  qEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      qEl.value = '';
+      renderResults();
+      render();
+      setTimeout(reportRects, 60);
+      return;
+    }
+    if (!hits.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      hitIdx = (hitIdx + 1) % hits.length;
+      renderResults();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      hitIdx = (hitIdx - 1 + hits.length) % hits.length;
+      renderResults();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      openHit(hitIdx);
     }
   });
+  qEl.addEventListener('focus', () => { if (qEl.value.trim()) renderResults(); });
   window.addEventListener('resize', () => setTimeout(reportRects, 120));
 
   (async function init() {

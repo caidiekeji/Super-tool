@@ -841,10 +841,23 @@
         }
       });
 
+      function showShotError(msg) {
+        document.body.classList.remove('loading');
+        let box = document.getElementById('shotErr');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'shotErr';
+          box.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-width:70%;padding:14px 18px;border-radius:12px;background:rgba(20,24,32,.92);color:#ffd7d7;font:13px/1.6 "Microsoft YaHei UI",sans-serif;border:1px solid rgba(255,120,120,.35);z-index:99';
+          document.body.appendChild(box);
+        }
+        box.textContent = '底图没能显示：' + msg;
+      }
+
+      let shotTried = 0;
       function applyShot(payload) {
         const p = (payload && payload.path) || '';
-        if (!p) {
-          // 图没到：把兜底报一次，让主进程别一直等（至少能看到提示层）
+        const url = (payload && payload.url) || '';
+        if (!p && !url) {
           if (window.api && window.api.overlayReady) window.api.overlayReady();
           return;
         }
@@ -852,17 +865,38 @@
         document.body.classList.remove('loading');
         cv.style.background = 'transparent';
         bg.style.display = 'block';
-        shotW = Number(payload.sw) || 0;
-        shotH = Number(payload.sh) || 0;
+        shotW = Number(payload.sw || payload.shotW) || 0;
+        shotH = Number(payload.sh || payload.shotH) || 0;
         shotSrc = payload.src || 'native';
         if (window.__paintCapInfo) window.__paintCapInfo();
+
         bg.onload = () => {
           fitCanvas();
           placeSizeTip();
-          // 图画上屏了再让主进程显示覆盖层，避免先闪一帧黑底
+          const err = document.getElementById('shotErr');
+          if (err) err.remove();
           if (window.api && window.api.overlayReady) window.api.overlayReady();
         };
-        bg.src = 'file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/^\/+/, '');
+        // 走自定义协议；协议失败再退 base64 data URL；两步都失败就把错误画在屏幕上，不再静默黑屏
+        bg.onerror = async () => {
+          shotTried += 1;
+          if (shotTried === 1 && window.api && window.api.overlayImageData) {
+            try {
+              const r = await window.api.overlayImageData();
+              if (r && r.ok && r.dataUrl) {
+                bg.src = r.dataUrl;
+                return;
+              }
+            } catch (_) {}
+          }
+          showShotError(`协议与 data URL 都失败（src=${bg.currentSrc || bg.src}）`);
+          if (window.api && window.api.overlayReady) window.api.overlayReady();
+        };
+        if (payload.dataUrl) {
+          bg.src = payload.dataUrl;
+          return;
+        }
+        bg.src = url || ('file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/^\/+/, ''));
       }
 
       // 主进程先把窗口建好并加载本页，抓屏完成后通过 IPC 把图推过来（省掉"抓完再建窗"的等待）
@@ -870,7 +904,7 @@
       // 推送有可能早于本页监听（Windows 抓屏比建窗快），所以再主动拉一次，谁先到算谁
       if (window.api && window.api.overlayPull) {
         window.api.overlayPull().then((r) => {
-          if (r && r.ok && r.path) applyShot({ path: r.path, sw: r.w, sh: r.h, src: r.src });
+          if (r && r.ok) applyShot({ path: r.path, sh: r.sh, sw: r.sw, src: r.src, url: r.url, dataUrl: r.dataUrl });
         }).catch(() => {});
       }
 

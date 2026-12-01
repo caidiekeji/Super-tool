@@ -1543,38 +1543,57 @@ function drawCursor(c2d, px, py, outW, angle) {
  * 用 MediaStreamTrackProcessor 读原始帧 → 画进离屏 canvas（裁切 + 画高亮圈）→ canvas.captureStream 出视频轨。
  * 说明：不走 VideoTrackGenerator（Electron 45 里没有这个 API，之前按它写的裁切实际会静默退化为整屏）。
  */
+/**
+ * 区域录制：把整屏流裁成选区大小，再交给 MediaRecorder 编码。
+ * 以前用的是 MediaStreamTrackProcessor + VideoFrame，Electron 45 里这个 API 不可用（或直接被裁掉），
+ * 结果 cropTrack 返回 null，代码悄悄退回"整屏录制"——选区等于白框。这是错的。
+ * 现在改成最稳的老办法：<video> 播放整屏流 + requestAnimationFrame 逐帧 drawImage 到 canvas，
+ * 用 canvas.captureStream(fps) 出片。这套在 Electron / Chromium 里没有兼容性坑，也是 ShareX、OBS 那类
+ * 工具的共同思路（先拿到整屏帧，再按选区裁，绝不"先录整屏、后期再裁"）。
+ */
 async function cropTrack(track, rect, opts) {
   const o = opts || {};
   const follow = !!o.follow;
   const highlight = !!o.highlight;
   const getCursor = typeof o.getCursor === 'function' ? o.getCursor : () => null;
-  const outW = Math.max(2, Math.round(o.width || 0) & ~1);
-  const outH = Math.max(2, Math.round(o.height || 0) & ~1);
   const fps = Number(state.config.recFps) || 30;
-  if (typeof MediaStreamTrackProcessor === 'undefined' || !outW || !outH) return null;
 
-  let processor;
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.autoplay = true;
+  video.style.cssText = 'position:fixed;left:-10000px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  video.srcObject = new MediaStream([track]);
+  document.body.appendChild(video);
   try {
-    processor = new MediaStreamTrackProcessor({ track });
-  } catch (e) {
-    console.log('CROP processor failed', e && e.message);
+    await video.play();
+  } catch (_) {}
+
+  // 等首帧：有的机器 getDisplayMedia 给流之后要几十到几百毫秒才有画面
+  for (let i = 0; i < 120 && !video.videoWidth; i += 1) await new Promise((r) => setTimeout(r, 25));
+  let vw = video.videoWidth;
+  let vh = video.videoHeight;
+  if (!vw || !vh) {
+    video.srcObject = null;
+    video.remove();
     return null;
   }
-  const reader = processor.readable.getReader();
+
+  const r = rect || { nx: 0, ny: 0, nw: 1, nh: 1 };
+  const baseW = Math.max(16, Math.round(r.nw * vw)) & ~1;
+  const baseH = Math.max(16, Math.round(r.nh * vh)) & ~1;
+  const outW = baseW;
+  const outH = baseH;
 
   const canvas = document.createElement('canvas');
   canvas.width = outW;
   canvas.height = outH;
-  canvas.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  canvas.style.cssText = 'position:fixed;left:-10000px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
   document.body.appendChild(canvas);
-  const c2d = canvas.getContext('2d', { alpha: false, desynchronized: true });
-  if (!c2d) {
-    try { reader.cancel(); } catch (_) {}
-    canvas.remove();
-    return null;
-  }
-  if (!canvas.captureStream) {
-    try { reader.cancel(); } catch (_) {}
+  const c2d = canvas.getContext('2d', { alpha: false });
+  if (!c2d || !canvas.captureStream) {
+    video.srcObject = null;
+    video.remove();
     canvas.remove();
     return null;
   }
@@ -1582,139 +1601,129 @@ async function cropTrack(track, rect, opts) {
   const outTrack = stream.getVideoTracks()[0];
 
   let stopped = false;
-  const getClicks = typeof o.getClicks === 'function' ? o.getClicks : () => [];
-
-  /* recordly 式取景：镜头有缓动、有死区，点击时轻轻推近再回弹，点击处落一圈涟漪。
-     以前是"每帧把光标硬钉在画面正中"，鼠标一抖镜头就跟着抽搐，录出来像坐船。 */
+  let raf = 0;
   let smoothX = null;
   let smoothY = null;
   let zoom = 1;
   let zoomTarget = 1;
   let zoomHoldUntil = 0;
+  const getClicks = typeof o.getClicks === 'function' ? o.getClicks : () => [];
 
-  (async () => {
+  const render = () => {
+    if (stopped) return;
+    raf = requestAnimationFrame(render);
+    if (video.videoWidth && (video.videoWidth !== vw || video.videoHeight !== vh)) {
+      vw = video.videoWidth;
+      vh = video.videoHeight;
+    }
+    if (video.readyState < 2) return;
     try {
-      while (!stopped) {
-        const { done, value: frame } = await reader.read();
-        if (done) break;
-        try {
-          const w = frame.displayWidth;
-          const h = frame.displayHeight;
-          const cur = getCursor(w, h);
-          const clicks = getClicks(w, h) || [];
-          const now = Date.now();
+      const cur = getCursor(vw, vh);
+      const clicks = getClicks(vw, vh) || [];
+      const now = Date.now();
 
-          // 点击推近：最近 900ms 内有点击就放大 1.28x
-          let focusX = null;
-          let focusY = null;
-          if (clicks.length) {
-            const last = clicks[clicks.length - 1];
-            if (last && now - last.t < 120) zoomHoldUntil = Math.max(zoomHoldUntil, last.t + 700);
-            if (last && now - last.t < 700) {
-              focusX = last.x;
-              focusY = last.y;
-            }
-          }
-          // 推近幅度收到 1.16：1.28 在文档类画面上晃得太厉害，看久了晕
-          zoomTarget = now < zoomHoldUntil ? 1.16 : 1;
-          zoom += (zoomTarget - zoom) * 0.1;
+      let focusX = null;
+      let focusY = null;
+      if (clicks.length) {
+        const last = clicks[clicks.length - 1];
+        if (last && now - last.t < 120) zoomHoldUntil = Math.max(zoomHoldUntil, last.t + 700);
+        if (last && now - last.t < 700) {
+          focusX = last.x;
+          focusY = last.y;
+        }
+      }
+      zoomTarget = now < zoomHoldUntil ? 1.16 : 1;
+      zoom += (zoomTarget - zoom) * 0.1;
 
-          const sw = Math.max(32, Math.round(outW / zoom)) & ~1;
-          const sh = Math.max(32, Math.round(outH / zoom)) & ~1;
+      const sw = Math.max(32, Math.round(baseW / zoom)) & ~1;
+      const sh = Math.max(32, Math.round(baseH / zoom)) & ~1;
 
-          let cx;
-          let cy;
-          if (follow && cur) {
-            // 死区：光标在画面内圈活动时不推镜头，避免高频小幅抖动
-            if (smoothX === null) {
-              smoothX = cur.x;
-              smoothY = cur.y;
-            }
-            const deadX = sw * 0.18;
-            const deadY = sh * 0.18;
-            const dx = cur.x - smoothX;
-            const dy = cur.y - smoothY;
-            if (Math.abs(dx) > deadX) smoothX += dx - Math.sign(dx) * deadX;
-            if (Math.abs(dy) > deadY) smoothY += dy - Math.sign(dy) * deadY;
-            smoothX += (cur.x - smoothX) * 0.12;
-            smoothY += (cur.y - smoothY) * 0.12;
-            cx = smoothX;
-            cy = smoothY;
-            // 点击的那一下，镜头中心加权偏向点击点，形成"focus follow"的观感
-            if (focusX != null) {
-              cx = cx * 0.55 + focusX * 0.45;
-              cy = cy * 0.55 + focusY * 0.45;
-            }
-          } else {
-            cx = rect.nx * w + (rect.nw * w) / 2;
-            cy = rect.ny * h + (rect.nh * h) / 2;
-            if (cur && highlight) {
-              cx = rect.nx * w + (rect.nw * w) / 2;
-              cy = rect.ny * h + (rect.nh * h) / 2;
-            }
-          }
+      let cx;
+      let cy;
+      if (follow && cur) {
+        if (smoothX === null) {
+          smoothX = cur.x;
+          smoothY = cur.y;
+        }
+        const deadX = sw * 0.18;
+        const deadY = sh * 0.18;
+        const dx = cur.x - smoothX;
+        const dy = cur.y - smoothY;
+        if (Math.abs(dx) > deadX) smoothX += dx - Math.sign(dx) * deadX;
+        if (Math.abs(dy) > deadY) smoothY += dy - Math.sign(dy) * deadY;
+        smoothX += (cur.x - smoothX) * 0.12;
+        smoothY += (cur.y - smoothY) * 0.12;
+        cx = smoothX;
+        cy = smoothY;
+        if (focusX != null) {
+          cx = cx * 0.55 + focusX * 0.45;
+          cy = cy * 0.55 + focusY * 0.45;
+        }
+      } else {
+        cx = r.nx * vw + (r.nw * vw) / 2;
+        cy = r.ny * vh + (r.nh * vh) / 2;
+      }
 
-          let sx = Math.round(cx - sw / 2);
-          let sy = Math.round(cy - sh / 2);
-          sx = Math.max(0, Math.min(Math.max(0, w - sw), sx)) & ~1;
-          sy = Math.max(0, Math.min(Math.max(0, h - sh), sy)) & ~1;
-          c2d.drawImage(frame, sx, sy, Math.min(sw, w), Math.min(sh, h), 0, 0, outW, outH);
+      let sx = Math.round(cx - sw / 2);
+      let sy = Math.round(cy - sh / 2);
+      sx = Math.max(0, Math.min(Math.max(0, vw - sw), sx)) & ~1;
+      sy = Math.max(0, Math.min(Math.max(0, vh - sh), sy)) & ~1;
+      const cw = Math.min(sw, vw - sx);
+      const ch = Math.min(sh, vh - sy);
+      c2d.drawImage(video, sx, sy, cw, ch, 0, 0, outW, outH);
 
-          const mapX = (px) => ((px - sx) * outW) / sw;
-          const mapY = (py) => ((py - sy) * outH) / sh;
+      const mapX = (px) => ((px - sx) * outW) / sw;
+      const mapY = (py) => ((py - sy) * outH) / sh;
 
-          // 点击涟漪：从点击点扩散的一圈白环，随镜头一起缩放
-          clicks.forEach((c) => {
-            const age = now - c.t;
-            if (age < 0 || age > 620) return;
-            const k = age / 620;
-            const px = mapX(c.x);
-            const py = mapY(c.y);
-            if (px < -80 || py < -80 || px > outW + 80 || py > outH + 80) return;
-            const base = Math.max(14, outW / 40);
-            c2d.save();
-            c2d.beginPath();
-            c2d.arc(px, py, base * (0.5 + k * 1.6), 0, Math.PI * 2);
-            c2d.strokeStyle = `rgba(255,255,255,${0.85 * (1 - k)})`;
-            c2d.lineWidth = Math.max(2, outW / 400);
-            c2d.stroke();
-            c2d.beginPath();
-            c2d.arc(px, py, base * (0.5 + k * 1.6) + 4, 0, Math.PI * 2);
-            c2d.strokeStyle = `rgba(59,130,246,${0.5 * (1 - k)})`;
-            c2d.stroke();
-            c2d.restore();
-          });
+      clicks.forEach((c) => {
+        const age = now - c.t;
+        if (age < 0 || age > 620) return;
+        const k = age / 620;
+        const px = mapX(c.x);
+        const py = mapY(c.y);
+        if (px < -80 || py < -80 || px > outW + 80 || py > outH + 80) return;
+        const base = Math.max(14, outW / 40);
+        c2d.save();
+        c2d.beginPath();
+        c2d.arc(px, py, base * (0.5 + k * 1.6), 0, Math.PI * 2);
+        c2d.strokeStyle = `rgba(255,255,255,${0.85 * (1 - k)})`;
+        c2d.lineWidth = Math.max(2, outW / 400);
+        c2d.stroke();
+        c2d.beginPath();
+        c2d.arc(px, py, base * (0.5 + k * 1.6) + 4, 0, Math.PI * 2);
+        c2d.strokeStyle = `rgba(59,130,246,${0.5 * (1 - k)})`;
+        c2d.stroke();
+        c2d.restore();
+      });
 
-          if (highlight && cur) {
-            const px = mapX(cur.x);
-            const py = mapY(cur.y);
-            if (px >= -80 && py >= -80 && px <= outW + 80 && py <= outH + 80) {
-              drawCursor(c2d, px, py, outW, angleOf(cur));
-            }
-          }
-        } finally {
-          frame.close();
+      if (highlight && cur) {
+        const px = mapX(cur.x);
+        const py = mapY(cur.y);
+        if (px >= -80 && py >= -80 && px <= outW + 80 && py <= outH + 80) {
+          drawCursor(c2d, px, py, outW, angleOf(cur));
         }
       }
     } catch (e) {
-      console.log('CROP loop error', e && e.name, e && e.message);
+      console.log('CROP frame error', e && e.message);
     }
-    try {
-      reader.cancel();
-    } catch (_) {}
-  })();
+  };
+  render();
 
   outTrack.contentHint = 'detail';
   return {
     track: outTrack,
+    width: outW,
+    height: outH,
     stop() {
       stopped = true;
-      try {
-        reader.cancel();
-      } catch (_) {}
+      if (raf) cancelAnimationFrame(raf);
       try {
         stream.getTracks().forEach((t) => t.stop());
       } catch (_) {}
+      try {
+        video.srcObject = null;
+      } catch (_) {}
+      video.remove();
       canvas.remove();
     },
   };
@@ -1760,6 +1769,8 @@ async function startRecording(mode) {
   const needFollow = !!state.config.recFollow;
   const needHighlight = !!state.config.recCursorHi;
   const cropRect = rect || (needHighlight ? { nx: 0, ny: 0, nw: 1, nh: 1 } : null);
+  let croppedW = 0;
+  let croppedH = 0;
   const outW = rect ? Math.round(rect.nw * (settings.width || 0)) : settings.width || 0;
   const outH = rect ? Math.round(rect.nh * (settings.height || 0)) : settings.height || 0;
   if (cropRect && (rect || needHighlight)) {
@@ -1788,6 +1799,9 @@ async function startRecording(mode) {
     if (cropped) {
       rec.strip = cropped;
       outTrack = cropped.track;
+      // 成片尺寸以裁切结果为准（视频真实分辨率可能和 getSettings 报的不一致）
+      croppedW = cropped.width || 0;
+      croppedH = cropped.height || 0;
     } else if (rect) {
       toast('当前环境不支持按区域裁切，已改为整屏录制', 'warn');
     }
@@ -1804,8 +1818,8 @@ async function startRecording(mode) {
   }
   displayStream.getAudioTracks().forEach((t) => tracks.push(t));
 
-  const width = outW;
-  const height = outH;
+  const width = croppedW || outW;
+  const height = croppedH || outH;
 
   const begin = await API.recBegin({ mode, width, height, fps });
   if (!begin.ok) {

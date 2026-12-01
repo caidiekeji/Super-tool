@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld('api', {
   overlayRegion: () => ipcRenderer.invoke('overlay:region'),
 
   overlayAction: (payload) => ipcRenderer.invoke('overlay:action', payload),
+  overlayImageData: () => ipcRenderer.invoke('overlay:imageData'),
   overlayPull: () => ipcRenderer.invoke('overlay:pull'),
   overlayReady: () => ipcRenderer.send('overlay:ready'),
   recHudStop: () => ipcRenderer.invoke('rec:hudStop'),
