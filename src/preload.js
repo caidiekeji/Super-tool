@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld('api', {
   overlayRegion: () => ipcRenderer.invoke('overlay:region'),
 
   overlayAction: (payload) => ipcRenderer.invoke('overlay:action', payload),
+  overlayPull: () => ipcRenderer.invoke('overlay:pull'),
   overlayReady: () => ipcRenderer.send('overlay:ready'),
   recHudStop: () => ipcRenderer.invoke('rec:hudStop'),
   recHudCancel: () => ipcRenderer.invoke('rec:hudCancel'),
@@ -89,6 +90,9 @@ contextBridge.exposeInMainWorld('api', {
   boardsUnfloat: () => ipcRenderer.invoke('boards:unfloat'),
   deskToggle: (on) => ipcRenderer.invoke('desk:toggle', on),
   deskRects: (rects) => ipcRenderer.invoke('desk:rects', rects),
+  deskOrganizePlan: () => ipcRenderer.invoke('desk:organizePlan'),
+  deskOrganizeRun: () => ipcRenderer.invoke('desk:organizeRun'),
+  deskOrganizeUndo: () => ipcRenderer.invoke('desk:organizeUndo'),
   deskIcons: (visible) => ipcRenderer.invoke('desk:icons', visible),
   deskIconsState: () => ipcRenderer.invoke('desk:iconsState'),
   pathForFile: (file) => {

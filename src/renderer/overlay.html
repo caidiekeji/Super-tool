@@ -14,6 +14,9 @@
         background: #000;
         font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
       }
+      /* 载入态：底色放在 body 上。绝对不能放 canvas —— canvas 叠在 img 之上，
+         一旦它有不透明背景，图就永远看不见，表现为"整屏黑"。 */
+      body.loading { background: #0b0e14; }
       #bg {
         position: fixed;
         inset: 0;
@@ -845,7 +848,9 @@
           if (window.api && window.api.overlayReady) window.api.overlayReady();
           return;
         }
-        // 关键：boot() 在没有初始图时把 bg 隐藏了，图后到时必须显回来，否则整屏黑
+        // 图到了：撤掉载入态、恢复显示、把 canvas 背景清成透明（它是叠在 img 上面的那一层）
+        document.body.classList.remove('loading');
+        cv.style.background = 'transparent';
         bg.style.display = 'block';
         shotW = Number(payload.sw) || 0;
         shotH = Number(payload.sh) || 0;
@@ -862,13 +867,20 @@
 
       // 主进程先把窗口建好并加载本页，抓屏完成后通过 IPC 把图推过来（省掉"抓完再建窗"的等待）
       if (window.api && window.api.on) window.api.on('overlay:image', applyShot);
+      // 推送有可能早于本页监听（Windows 抓屏比建窗快），所以再主动拉一次，谁先到算谁
+      if (window.api && window.api.overlayPull) {
+        window.api.overlayPull().then((r) => {
+          if (r && r.ok && r.path) applyShot({ path: r.path, sw: r.w, sh: r.h, src: r.src });
+        }).catch(() => {});
+      }
 
       function boot() {
         if (imgPath) {
           applyShot({ path: imgPath, sw: shotW, sh: shotH, src: shotSrc });
         } else {
+          // 等图推过来的这段时间只显示底色；图到了由 applyShot 撤掉
+          document.body.classList.add('loading');
           bg.style.display = 'none';
-          cv.style.background = '#0b0e14';
           setTimeout(() => {
             if (window.api && window.api.overlayReady) window.api.overlayReady();
           }, 40);

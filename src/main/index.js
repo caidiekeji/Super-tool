@@ -360,6 +360,7 @@ let overlayShown = false;
 let lastCapturePerf = null;
 let pendingMarkShown = null;
 let overlayConsumed = false;
+let pendingOverlayShot = null;
 
 function settleOverlay(result) {
   const r = overlayResolve;
@@ -501,6 +502,12 @@ async function openOverlay(mode) {
     });
     // 页面加载完 + 抓屏完成，两者都好了才推图，避免"推早了渲染层还没监听"
     let imgSent = false;
+    // 渲染层可以主动来要图：Windows 上抓屏比建窗快，纯推送偶发丢消息 → 黑屏
+    pendingOverlayShot = async () => {
+      const r = await capPromise;
+      if (!r || !r.file) return { ok: false };
+      return { ok: true, path: r.file, w: r.w, h: r.h, src: r.source };
+    };
     const sendImage = async () => {
       if (imgSent) return;
       const r = await capPromise;
@@ -535,6 +542,23 @@ async function startRegionCapture() {
   // 截图产物与动作（复制/保存/钉图/OCR/编辑）都在 overlay:action 里统一处理
   const res = await openOverlay('capture');
   if (!res) return { ok: false, error: 'CANCELLED' };
+  // 撤销后把被搬空的分类目录和收纳根目录清掉，桌面要跟整理前一模一样
+  try {
+    const rootDir = storageRoot();
+    if (fs.existsSync(rootDir)) {
+      fs.readdirSync(rootDir).forEach((name) => {
+        const dir = path.join(rootDir, name);
+        try {
+          if (fs.statSync(dir).isDirectory() && !fs.readdirSync(dir).length) fs.rmdirSync(dir);
+        } catch (_) {}
+      });
+      if (!fs.readdirSync(rootDir).length) fs.rmdirSync(rootDir);
+    }
+    // 对应格子也一起收掉，避免留下指向空目录的胶囊
+    boards.all().forEach((b) => {
+      if (b.kind === 'dir' && b.path && b.path.startsWith(rootDir)) boards.remove(b.id);
+    });
+  } catch (_) {}
   return Object.assign({ ok: true }, res);
 }
 
@@ -1275,6 +1299,116 @@ function applyTitleTheme(theme) {
   } catch (_) {}
 }
 
+/* ------------------------- 整理桌面（真收纳，照 DeskBox 的做法） ------------------------- */
+/**
+ * DeskBox 的核心不是"在桌面上画个框"，而是：格子背后就是一个真实的 Windows 文件夹，
+ * 点整理 = 把桌面文件真的 move 进 `桌面\DeskFlow 收纳\<类型>`，于是桌面当场变干净，
+ * 资源管理器里也能看到同样的文件。它不动系统桌面、不接管文件、给逐项预览，还带恢复日志。
+ * 这里照这个模型实现：扫描 → 预览 → 事务式移动（带 journal、可撤销）→ 为每个落地的分类建"目录格子"。
+ */
+const STORAGE_FOLDER = 'DeskFlow 收纳';
+const SKIP_EXT = ['lnk', 'url', 'ini', 'tmp', 'part', 'crdownload', 'db'];
+
+function storageRoot() {
+  return path.join(app.getPath('desktop'), STORAGE_FOLDER);
+}
+
+async function buildDesktopOrganizePlan() {
+  const desktop = app.getPath('desktop');
+  const rootDir = storageRoot();
+  const scan = await organizer.scanDirectory(desktop, { depth: 0 });
+  const files = (scan.files || []).filter((f) => {
+    if (!f || !f.name) return false;
+    if (f.name.startsWith('.')) return false;
+    const ext = String(f.ext || '').toLowerCase();
+    if (SKIP_EXT.includes(ext)) return false;
+    // 自己建出来的收纳目录不能再次被收进去
+    if (f.path && f.path.startsWith(rootDir)) return false;
+    return true;
+  });
+  const ruleList = rules.defaultRules();
+  const plan = organizer.buildPlan({ rootDir, files, rules: ruleList, mode: 'move' });
+  return { rootDir, plan, ruleList, scanned: files.length };
+}
+
+async function runDesktopOrganize() {
+  const { rootDir, plan, ruleList, scanned } = await buildDesktopOrganizePlan();
+  const items = plan.items.filter((i) => i.selected !== false && i.status === 'pending');
+  if (!items.length) {
+    return { ok: true, nothing: true, scanned, rootDir };
+  }
+  const byTarget = plan.summary.byTarget || {};
+  const folderText = Object.keys(byTarget)
+    .map((k) => `· ${k}（${byTarget[k]}）`)
+    .join('\n');
+  // E2E 下不弹框（否则无人点确认），其余情况一定让用户逐项看过再动文件
+  const answer = process.env.DESKFLOW_E2E ? { response: 0 } : await dialog.showMessageBox({
+    type: 'question',
+    buttons: ['开始整理', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+    title: '整理桌面',
+    message: `把 ${items.length} 个文件移动到「桌面\\${STORAGE_FOLDER}」下`,
+    detail:
+      `${folderText}\n\n` +
+      '这是真的移动：文件会进到分类文件夹里，桌面当场变干净，资源管理器里看到的是同一批文件。\n' +
+      '每一步都写进恢复日志，随时可以一键撤销。',
+  });
+  if (answer.response !== 0) return { ok: false, cancelled: true };
+
+  const batch = store.createBatch({ mode: 'move', ruleSnapshot: { rules: ruleList, items: items.length, rootDir } });
+  store.updateBatch(batch.id, { status: 'previewed' });
+  const res = await organizer.executePlan({
+    store,
+    appDataDir,
+    batchId: batch.id,
+    items,
+    rootDir,
+    mode: 'move',
+    onProgress: (p) => send('organizer:progress', Object.assign({ batchId: batch.id }, p)),
+  });
+
+  // 每个真的有文件的分类目录 → 一个目录格子（格子读的就是这些真实文件夹）
+  const created = [];
+  Object.keys(byTarget).forEach((name) => {
+    const dir = path.join(rootDir, name);
+    try {
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+      if (!fs.readdirSync(dir).length) return;
+      const exists = boards.all().some((b) => b.kind === 'dir' && b.path === dir);
+      if (exists) return;
+      const r = boards.create({ name, kind: 'dir', dir });
+      if (r && r.ok) created.push(r.board.id);
+    } catch (_) {}
+  });
+
+  const config = store.getConfig();
+  store.setConfig(Object.assign({}, config, { lastOrganizeBatch: batch.id, lastOrganizeAt: Date.now() }));
+  return {
+    ok: true,
+    batchId: batch.id,
+    moved: (res.summary && res.summary.done) || 0,
+    failed: (res.summary && res.summary.failed) || 0,
+    skipped: (res.summary && res.summary.skipped) || 0,
+    rootDir,
+    boards: created.length,
+    folders: Object.keys(byTarget),
+  };
+}
+
+async function undoDesktopOrganize() {
+  const config = store.getConfig();
+  const batchId = config.lastOrganizeBatch;
+  if (!batchId) return { ok: false, error: '没有可撤销的整理记录' };
+  const res = await organizer.rollbackBatch({
+    store,
+    batchId,
+    onProgress: (p) => send('organizer:progress', Object.assign({ batchId }, p)),
+  });
+  return Object.assign({ ok: true }, res);
+}
+
 /* ------------------------- 桌面原生图标显隐 ------------------------- */
 /**
  * 整理桌面要"看得见变化"：先把原生图标层藏起来，再由格子统一呈现。
@@ -1329,9 +1463,29 @@ function restoreDesktopIcons() {
  * 其他应用窗口照旧能盖住它 —— 这才是 Fences / DeskBox 那种"桌面之上的一层"。
  * 整层默认鼠标穿透，主进程按渲染层上报的胶囊矩形把穿透关掉，鼠标进格子才能点。
  */
+/* 把桌面层压到"桌面那一层"：普通窗口之下、壁纸之上（DeskBox 的 WidgetWindowBase 也是这么判定的） */
+function attachDeskLayerToDesktop(win) {
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  try {
+    const script = nativeScript('desk-layer-zorder.ps1');
+    if (!fs.existsSync(script)) return;
+    let hwnd;
+    try {
+      hwnd = win.getNativeWindowHandle();
+    } catch (_) {
+      return;
+    }
+    const val = hwnd.length >= 8 ? Number(hwnd.readBigUInt64LE(0)) : Number(hwnd.readUInt32LE(0));
+    spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Hwnd', String(val)], {
+      windowsHide: true,
+    }).on('error', () => {});
+  } catch (_) {}
+}
+
 function openDeskLayer() {
   if (deskLayerWin && !deskLayerWin.isDestroyed()) {
     deskLayerWin.showInactive();
+    attachDeskLayerToDesktop(deskLayerWin);
     return { ok: true, existed: true };
   }
   const disp = screen.getPrimaryDisplay();
@@ -1364,6 +1518,9 @@ function openDeskLayer() {
   deskLayerWin.once('ready-to-show', () => {
     if (!deskLayerWin || deskLayerWin.isDestroyed()) return;
     deskLayerWin.showInactive();
+    // 压到桌面那一层：这样开浏览器/微信时格子不会被"飘"在最上面，Win+D 也能跟桌面一起露出来
+    attachDeskLayerToDesktop(deskLayerWin);
+    setTimeout(() => attachDeskLayerToDesktop(deskLayerWin), 700);
     try {
       deskLayerWin.setIgnoreMouseEvents(true, { forward: true });
     } catch (_) {}
@@ -1895,6 +2052,13 @@ function registerIpc() {
   });
 
   /* ---- overlay ---- */
+  ipcMain.handle('overlay:pull', async () => {
+    try {
+      return await (pendingOverlayShot ? pendingOverlayShot() : { ok: false });
+    } catch (e) {
+      return { ok: false, error: String(e && e.message) };
+    }
+  });
   ipcMain.handle('overlay:action', async (_e, payload) => {
     const p = payload || {};
     if (process.env.DESKFLOW_E2E) console.log('[main] overlay:action', p.action, p.width, p.height, !!p.rect);
@@ -2191,6 +2355,31 @@ function registerIpc() {
   ipcMain.handle('desk:toggle', (_e, on) => {
     if (on === false) return closeDeskLayer();
     return openDeskLayer();
+  });
+  if (process.env.DESKFLOW_E2E) {
+    global.__deskOrganize = { run: runDesktopOrganize, undo: undoDesktopOrganize, plan: buildDesktopOrganizePlan };
+  }
+  ipcMain.handle('desk:organizePlan', async () => {
+    try {
+      const { rootDir, plan, scanned } = await buildDesktopOrganizePlan();
+      return ok({ rootDir, scanned, summary: plan.summary });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('desk:organizeRun', async () => {
+    try {
+      return ok(await runDesktopOrganize());
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('desk:organizeUndo', async () => {
+    try {
+      return ok(await undoDesktopOrganize());
+    } catch (e) {
+      return fail(e);
+    }
   });
   ipcMain.handle('desk:icons', async (_e, visible) => {
     const r = await setDesktopIcons(!!visible);

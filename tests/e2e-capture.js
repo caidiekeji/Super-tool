@@ -26,6 +26,32 @@ module.exports = async function run(ctx) {
 
   const mainWin = () => BrowserWindow.getAllWindows().find((w) => /\/index\.html/.test(w.webContents.getURL()));
 
+  /* 0. 桌面真整理：移动 → 目录出现 → 撤销后文件回桌面（照 DeskBox 的收纳模型） */
+  await step('deskOrganize', async () => {
+    const api = global.__deskOrganize;
+    if (!api) throw new Error('NO_HOOK');
+    const before = fs.readdirSync(app.getPath('desktop'));
+    const planned = await api.plan();
+    if (!planned.plan.summary.matched) return { skipped: true, before: before.length };
+    const run = await api.run();
+    const rootDir = run.rootDir;
+    const folders = fs.existsSync(rootDir) ? fs.readdirSync(rootDir) : [];
+    const afterDesktop = fs.readdirSync(app.getPath('desktop'));
+    const inFolders = folders.reduce((n, f) => n + (fs.statSync(path.join(rootDir, f)).isDirectory() ? fs.readdirSync(path.join(rootDir, f)).length : 0), 0);
+    const undo = await api.undo();
+    const restored = fs.readdirSync(app.getPath('desktop'));
+    return {
+      beforeCount: before.length,
+      moved: run.moved,
+      folders,
+      inFolders,
+      afterCount: afterDesktop.length,
+      desktopShrank: afterDesktop.length < before.length,
+      restoredCount: restored.length,
+      undoRestored: undo.restored,
+    };
+  });
+
   await wait(1500);
 
   /* 1. 区域截图 */
@@ -35,7 +61,17 @@ module.exports = async function run(ctx) {
     const overlay = BrowserWindow.getAllWindows().find((w) => /overlay\.html/.test(w.webContents.getURL()));
     if (!overlay) throw new Error('OVERLAY_NOT_CREATED');
     const state = await overlay.webContents.executeJavaScript(
-      `(() => { const bg = document.getElementById('bg'); return { iw: innerWidth, ih: innerHeight, nw: bg.naturalWidth, nh: bg.naturalHeight }; })()`
+      `(() => {
+        const bg = document.getElementById('bg');
+        const cv = document.getElementById('cv');
+        return {
+          iw: innerWidth, ih: innerHeight, nw: bg.naturalWidth, nh: bg.naturalHeight,
+          bgDisplay: getComputedStyle(bg).display,
+          // canvas 叠在底图上面：它一旦有不透明背景，图就被盖死 → 整屏黑
+          cvBg: getComputedStyle(cv).backgroundColor,
+          bodyLoading: document.body.classList.contains('loading'),
+        };
+      })()`
     );
     await overlay.webContents.executeJavaScript(`(() => {
       const cv = document.getElementById('cv');

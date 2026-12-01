@@ -258,27 +258,37 @@ async function newBoard(kind) {
 
 
 async function autoGroupDesktop() {
-  busy(true, '正在整理桌面…');
-  // 1. 先保证有一个"整个桌面"的映射格子，桌面上的东西一个都不能漏
-  await API.boardsDesktop();
-  // 2. 按类型再建几个引用格子（只记路径，不动文件）
-  const r = await API.boardsAutoGroup();
-  // 3. 铺到桌面 + 收起原生图标，这样桌面上"看起来"才是整理过的
-  const layer = await API.deskToggle(true);
-  const icons = await API.deskIcons(false);
+  busy(true, '正在扫描桌面…');
+  // 真整理：照 DeskBox 的做法——格子背后就是真实文件夹，整理 = 把桌面文件真的 move 进
+  // 「桌面\DeskFlow 收纳\<类型>」。桌面会当场变干净，资源管理器里看到的是同一批文件。
+  const plan = await API.deskOrganizePlan();
   busy(false);
-  if (!r || !r.ok) return toast((r && r.error) || '整理失败', 'bad');
+  if (!plan || !plan.ok) return toast((plan && plan.error) || '扫描桌面失败', 'bad');
+  const sum = plan.summary || {};
+  if (!sum.matched) {
+    return toast(`桌面上可整理的文件 0 个（共扫描到 ${plan.scanned || 0} 个）`, 'warn');
+  }
+  const run = await API.deskOrganizeRun(); // 内部会弹原生确认框，逐项列出目标文件夹与数量
+  if (!run || !run.ok) {
+    if (run && run.cancelled) return toast('已取消，文件没动', 'warn');
+    return toast((run && run.error) || '整理失败', 'bad');
+  }
   await loadBoards();
-  deskLayerOn = true;
-  const btn = $('#btnDeskLayer');
-  if (btn) btn.classList.add('primary');
-  updateDeskActions(icons && icons.ok ? true : false);
-  toast(
-    icons && icons.ok
-      ? `桌面已整理：生成 ${r.boards} 个类型格子，原生图标已收起（文件一个没动）`
-      : `已生成 ${r.boards} 个类型格子；收起原生图标失败：${(icons && icons.error) || '未知原因'}`,
-    icons && icons.ok ? 'ok' : 'bad'
-  );
+  const d = run;
+  if (d.nothing) return toast('桌面上没有需要整理的文件', 'warn');
+  const btn = $('#btnUndoOrganize');
+  if (btn) btn.classList.remove('hidden');
+  toast(`已整理：${d.moved} 个文件进入「桌面\DeskFlow 收纳」的分类文件夹（${(d.folders || []).join('、') || '无'}）`, 'ok', 6000);
+}
+
+async function undoOrganize() {
+  busy(true, '正在撤销…');
+  const r = await API.deskOrganizeUndo();
+  busy(false);
+  if (!r || !r.ok) return toast((r && r.error) || '撤销失败', 'bad');
+  await loadBoards();
+  const d = r;
+  toast(`已撤销：${d.restored || 0} 个文件回到桌面${d.skipped ? `，${d.skipped} 个跳过` : ''}`, 'ok', 6000);
 }
 
 /** 桌面图标当前是否被收起：决定按钮显示"整理桌面"还是"还原桌面" */
@@ -764,6 +774,7 @@ $('#btnAutoGroup').addEventListener('click', autoGroupDesktop);
 $('#btnDeskLayer').addEventListener('click', toggleDeskLayer);
 if ($('#btnOrganizeRules')) $('#btnOrganizeRules').addEventListener('click', () => switchView('organize'));
 if ($('#btnRestoreDesk')) $('#btnRestoreDesk').addEventListener('click', restoreDesktop);
+if ($('#btnUndoOrganize')) $('#btnUndoOrganize').addEventListener('click', undoOrganize);
 // 启动时对齐真实状态：上次退出前如果桌面图标还收着，按钮要直接显示"还原桌面"
 if (API.deskIconsState) {
   API.deskIconsState().then((r) => {
