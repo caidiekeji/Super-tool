@@ -2331,6 +2331,10 @@ function registerIpc() {
   ipcMain.handle('clip:clear', () => ok(clipStore ? clipStore.clear() : { removed: 0 }));
 
   /* ---- 窗口拖动（原生拖动失效时的兜底，见 renderer 的 dragFallback） ---- */
+  ipcMain.handle('win:bounds', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return ok({ bounds: null });
+    return ok({ bounds: mainWindow.getBounds(), maximized: mainWindow.isMaximized() });
+  });
   ipcMain.handle('win:moveStart', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return ok({});
     winDrag = { bounds: mainWindow.getBounds() };

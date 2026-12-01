@@ -153,6 +153,32 @@ module.exports = async function run(ctx) {
     return { hasButton: hasBtn, recordingStarted: isRecording(), overlayClosed: !BrowserWindow.getAllWindows().some((w) => /overlay\.html/.test(w.webContents.getURL())) };
   });
 
+  /* 1.9 标题栏拖动：原生拖动没接管时，兜底逻辑要真的把窗口挪动 */
+  await step('titlebarDrag', async () => {
+    const win = BrowserWindow.getAllWindows().find((w) => /index\.html/.test(w.webContents.getURL()));
+    if (!win) throw new Error('MAIN_WINDOW_NOT_FOUND');
+    if (win.isMaximized()) win.unmaximize();
+    const before = win.getBounds();
+    await win.webContents.executeJavaScript(`(() => {
+      const bar = document.querySelector('.titlebar');
+      const r = bar.getBoundingClientRect();
+      const opts = { bubbles: true, button: 0, screenX: 500, screenY: 14, clientX: r.left + 40, clientY: r.top + 10 };
+      bar.dispatchEvent(new MouseEvent('mousedown', opts));
+    })()`, true);
+    await wait(220);
+    await win.webContents.executeJavaScript(`(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, screenX: 580, screenY: 34 }));
+    })()`, true);
+    await wait(500);
+    await win.webContents.executeJavaScript(`(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, screenX: 580, screenY: 34 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    })()`, true);
+    await wait(400);
+    const after = win.getBounds();
+    return { before: { x: before.x, y: before.y }, after: { x: after.x, y: after.y }, dx: after.x - before.x, dy: after.y - before.y, moved: after.x !== before.x || after.y !== before.y };
+  });
+
   /* 2. 编辑器 */
   await step('editor', async () => {
     const ed = BrowserWindow.getAllWindows().find((w) => /editor\.html/.test(w.webContents.getURL()));

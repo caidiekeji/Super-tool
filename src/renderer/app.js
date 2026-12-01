@@ -852,44 +852,63 @@ $('#btnOpenRoot').addEventListener('click', () => API.open(state.config.rootDir)
 $('#btnBoardPin').addEventListener('click', () => newBoard('pin'));
 $('#btnAutoGroup').addEventListener('click', autoGroupDesktop);
 
-/* 标题栏拖动兜底：
-   Windows 上 titleBarStyle:'hidden' + 自定义标题栏时，-webkit-app-region:drag 偶尔失效（尤其开了缩放/贴靠）。
-   原生拖动生效时，鼠标事件会被系统吞掉，这里的逻辑根本不会触发；一旦它触发，说明原生没接管，就手动搬窗口。 */
+/* 标题栏拖动兜底（只在原生拖动确实没接管时才动手，避免和系统抢着搬窗口）：
+   原生拖动生效时，窗口位置会跟着鼠标变；我们先让原生试 120ms，
+   期间位置没变、鼠标却动了 → 判定原生没接管，再切到手动 setBounds。 */
 function bindWindowDrag() {
   const bar = document.querySelector('.titlebar');
   if (!bar) return;
-  let dragging = false;
-  let started = false;
-  let sx = 0;
-  let sy = 0;
-  bar.addEventListener('mousedown', (e) => {
+  let st = null;
+
+  const isInteractive = (el) =>
+    !!el.closest('button, input, select, a, .no-drag, .icon-btn, .seg, .seg-item, .tb-right');
+
+  bar.addEventListener('mousedown', async (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest('button, input, select, a, .no-drag, .icon-btn, .hint-chip')) return;
-    dragging = true;
-    started = false;
-    sx = e.screenX;
-    sy = e.screenY;
+    if (isInteractive(e.target)) return;
+    st = { sx: e.screenX, sy: e.screenY, bounds: null, manual: false, checked: false, maximized: false };
+    try {
+      const r = await API.winBounds();
+      if (r && r.ok) {
+        st.bounds = r.bounds;
+        st.maximized = !!r.maximized;
+      }
+    } catch (_) {}
+    if (!st.manual) st.readyAt = Date.now() + 120;
   });
+
   window.addEventListener('mousemove', async (e) => {
-    if (!dragging) return;
-    const dx = e.screenX - sx;
-    const dy = e.screenY - sy;
-    if (!started) {
-      if (Math.abs(dx) + Math.abs(dy) < 4) return;
-      started = true;
+    if (!st) return;
+    const dx = e.screenX - st.sx;
+    const dy = e.screenY - st.sy;
+    if (!st.manual) {
+      if (Math.abs(dx) + Math.abs(dy) < 5) return;
+      if (Date.now() < (st.readyAt || 0)) return;
+      if (st.checked) return;
+      st.checked = true;
+      // 原生有没有搬窗口？搬了就不插手
+      try {
+        const r = await API.winBounds();
+        if (r && r.ok && st.bounds && r.bounds &&
+            (r.bounds.x !== st.bounds.x || r.bounds.y !== st.bounds.y)) {
+          st = null;
+          return;
+        }
+      } catch (_) {}
+      st.manual = true;
       await API.winMoveStart();
     }
-    API.winMoveBy({ dx, dy });
+    API.winMoveBy({ dx, dy }).catch(() => {});
   });
+
   window.addEventListener('mouseup', () => {
-    if (!dragging) return;
-    dragging = false;
-    if (started) API.winMoveEnd();
-    started = false;
+    if (st && st.manual) API.winMoveEnd().catch(() => {});
+    st = null;
   });
-  // 双击标题栏 = 最大化/还原
+
+  // 双击标题栏 = 最大化/还原（系统对 hidden titlebar 不处理）
   bar.addEventListener('dblclick', (e) => {
-    if (e.target.closest('button, input, .no-drag, .icon-btn')) return;
+    if (isInteractive(e.target)) return;
     API.winToggleMax().catch(() => {});
   });
 }

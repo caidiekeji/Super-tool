@@ -260,6 +260,26 @@ function write(p, content) {
     console.log(`      \x1b[90mplan(1万) ${planMs}ms · search(1万) ${searchMs}ms\x1b[0m`);
   });
 
+  await test('OCR 文本排版：按行框还原换行与分段，不再压成一行', () => {
+    const { layoutText } = require('../src/main/ocr.js');
+    const txt = layoutText([
+      { text: '参会纪律', bbox: [100, 10, 300, 60] },
+      { text: '准时参会 不三心二意', bbox: [110, 90, 420, 40] },
+      { text: '要求落实到位 把执行力拉满', bbox: [110, 150, 500, 40] },
+      { text: '会议', bbox: [400, 320, 120, 60] },
+    ]);
+    const lines = txt.split('\n').filter(Boolean);
+    assert.strictEqual(lines.length, 4, '行数不对：' + JSON.stringify(txt));
+    assert(lines[0] === '参会纪律');
+    assert(txt.includes('\n\n'), '大间距没有分段');
+    // 同一视觉行被拆成两段：要拼回一行，不许多出一个换行
+    const same = layoutText([
+      { text: '要求', bbox: [10, 10, 60, 30] },
+      { text: '落实到位', bbox: [72, 10, 90, 30] },
+    ]);
+    assert.strictEqual(same.split('\n').length, 1, '同一行被拆行：' + JSON.stringify(same));
+  });
+
   await test('剪贴板历史：持久化 / 搜索 / 删除 / 清空', () => {
     const { ClipStore, MAX_ITEMS } = require('../src/main/clip');
     const dir = tmpDir('clip');

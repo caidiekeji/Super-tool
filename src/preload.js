@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('api', {
   clipCopy: (id) => ipcRenderer.invoke('clip:copy', id),
   clipRemove: (ids) => ipcRenderer.invoke('clip:remove', ids),
   clipClear: () => ipcRenderer.invoke('clip:clear'),
+  winBounds: () => ipcRenderer.invoke('win:bounds'),
   winMoveStart: () => ipcRenderer.invoke('win:moveStart'),
   winMoveBy: (d) => ipcRenderer.invoke('win:moveBy', d),
   winMoveEnd: () => ipcRenderer.invoke('win:moveEnd'),

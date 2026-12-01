@@ -13,6 +13,52 @@ const path = require('path');
 const fs = require('fs');
 const { normalizeText } = require('./search');
 
+
+/**
+ * 把识别出的行还原成"有排版"的文本。
+ *
+ * 之前直接把每行拼成一行（`\n` 又被 normalizeText 的 `\s+ → ' '` 抹平），
+ * 结果就是一段没有分段、字挤在一起的长句。这里按行框位置重建：
+ *  - 同一视觉行被引擎拆成多段（纵向重叠 > 55%）→ 拼回一行；
+ *  - 行间距 > 行高 × 0.9 → 认定为分段，空一行；
+ *  - 其余按行换行。
+ */
+function layoutText(lines) {
+  const rows = (lines || []).filter((l) => l && String(l.text || '').trim());
+  if (!rows.length) return '';
+  const withBox = rows.filter((l) => Array.isArray(l.bbox) && l.bbox.length === 4);
+  if (withBox.length !== rows.length) return rows.map((l) => String(l.text).trim()).join('\n');
+
+  const sorted = rows
+    .map((l) => ({ text: String(l.text).trim(), x: +l.bbox[0], y: +l.bbox[1], w: +l.bbox[2], h: +l.bbox[3] }))
+    .sort((a, b) => (Math.abs(a.y - b.y) > 4 ? a.y - b.y : a.x - b.x));
+
+  const heights = sorted.map((r) => r.h).filter((h) => h > 0).sort((a, b) => a - b);
+  const medianH = heights.length ? heights[Math.floor(heights.length / 2)] : 20;
+
+  const out = [];
+  let prev = null;
+  for (const cur of sorted) {
+    if (!prev) {
+      out.push(cur.text);
+      prev = cur;
+      continue;
+    }
+    const overlap = Math.min(prev.y + prev.h, cur.y + cur.h) - Math.max(prev.y, cur.y);
+    const sameLine = overlap > Math.min(prev.h, cur.h) * 0.55;
+    if (sameLine) {
+      const gap = cur.x - (prev.x + prev.w);
+      out[out.length - 1] += (gap > medianH * 0.5 ? ' ' : '') + cur.text;
+    } else {
+      const gap = cur.y - (prev.y + prev.h);
+      out.push((gap > medianH * 0.9 ? '\n' : '\n') + cur.text);
+      if (gap > medianH * 1.8) out[out.length - 1] = '\n' + out[out.length - 1];
+    }
+    prev = cur;
+  }
+  return out.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function scriptPath() {
   // 打包后脚本位于 app.asar.unpacked（见 package.json build.asarUnpack）
   const base = __dirname.includes('app.asar') ? __dirname.replace('app.asar', 'app.asar.unpacked') : __dirname;
@@ -75,8 +121,9 @@ function recognize(imagePath, { timeoutMs = 45000 } = {}) {
           resolve(Object.assign({ ms }, parsed));
           return;
         }
-        parsed.text = normalizeText(parsed.text || '');
         parsed.lines = (parsed.lines || []).map((l) => Object.assign({}, l, { text: normalizeText(l.text) }));
+        // 用行框重建段落，别把整页压成一行
+        parsed.text = layoutText(parsed.lines) || normalizeText(parsed.text || '');
         resolve(Object.assign(parsed, { ms }));
       } catch (e) {
         resolve({ ok: false, error: 'PARSE_FAILED', detail: e.message, ms });
@@ -126,4 +173,4 @@ function probe({ timeoutMs = 20000 } = {}) {
   });
 }
 
-module.exports = { recognize, probe, scriptPath };
+module.exports = { recognize, probe, scriptPath, layoutText };
