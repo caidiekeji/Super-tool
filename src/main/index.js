@@ -6,6 +6,7 @@
 const { app, BrowserWindow, ipcMain, dialog, screen, desktopCapturer, globalShortcut, shell, clipboard, nativeImage, Menu, Tray, session, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const fsp = fs.promises;
 const os = require('os');
 const { spawn } = require('child_process');
 
@@ -1310,7 +1311,48 @@ const STORAGE_FOLDER = 'DeskFlow 收纳';
 const SKIP_EXT = ['lnk', 'url', 'ini', 'tmp', 'part', 'crdownload', 'db'];
 
 function storageRoot() {
+  // 收纳目录放在用户主目录，不放桌面：放桌面就会在桌面上多出一个文件夹图标，
+  // 用户看到的还是"没整理干净"。文件照样能在资源管理器里打开（托盘有入口）。
+  return path.join(app.getPath('home'), STORAGE_FOLDER);
+}
+
+function legacyStorageRoot() {
   return path.join(app.getPath('desktop'), STORAGE_FOLDER);
+}
+
+/** 1.9.x 早期版本把收纳目录建在了桌面上，这里把它并到新位置并删掉桌面上的残留 */
+async function migrateLegacyStorage() {
+  const legacy = legacyStorageRoot();
+  if (!fs.existsSync(legacy)) return { migrated: 0 };
+  const root = storageRoot();
+  let moved = 0;
+  const entries = fs.readdirSync(legacy, { withFileTypes: true });
+  for (const e of entries) {
+    const src = path.join(legacy, e.name);
+    let dst = path.join(root, e.name);
+    try {
+      fs.mkdirSync(root, { recursive: true });
+      let n = 1;
+      while (fs.existsSync(dst)) {
+        const ext = path.extname(e.name);
+        const base = path.basename(e.name, ext);
+        dst = path.join(root, `${base} (${n})${ext}`);
+        n += 1;
+      }
+      await fsp.rename(src, dst);
+      moved += 1;
+    } catch (_) {
+      try {
+        await fsp.cp(src, dst, { recursive: true });
+        await fsp.rm(src, { recursive: true, force: true });
+        moved += 1;
+      } catch (_) {}
+    }
+  }
+  try {
+    if (!fs.readdirSync(legacy).length) fs.rmdirSync(legacy);
+  } catch (_) {}
+  return { migrated: moved };
 }
 
 async function buildDesktopOrganizePlan() {
@@ -1332,6 +1374,7 @@ async function buildDesktopOrganizePlan() {
 }
 
 async function runDesktopOrganize() {
+  await migrateLegacyStorage(); // 先把早期版本留在桌面上的收纳目录收走
   const { rootDir, plan, ruleList, scanned } = await buildDesktopOrganizePlan();
   const items = plan.items.filter((i) => i.selected !== false && i.status === 'pending');
   if (!items.length) {
@@ -1349,10 +1392,10 @@ async function runDesktopOrganize() {
     cancelId: 1,
     noLink: true,
     title: '整理桌面',
-    message: `把 ${items.length} 个文件移动到「桌面\\${STORAGE_FOLDER}」下`,
+    message: `把 ${items.length} 个文件移入收纳目录「${STORAGE_FOLDER}」`,
     detail:
       `${folderText}\n\n` +
-      '这是真的移动：文件会进到分类文件夹里，桌面当场变干净，资源管理器里看到的是同一批文件。\n' +
+      '这是真的移动：文件会进到分类文件夹里（收纳目录在用户主目录，不在桌面，桌面上不会多出文件夹图标）。\n' +
       '每一步都写进恢复日志，随时可以一键撤销。',
   });
   if (answer.response !== 0) return { ok: false, cancelled: true };

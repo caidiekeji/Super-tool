@@ -276,9 +276,20 @@ async function autoGroupDesktop() {
   await loadBoards();
   const d = run;
   if (d.nothing) return toast('桌面上没有需要整理的文件', 'warn');
+  // 文件已经真的搬走了；再把残留的原生图标层收起来，桌面就只剩格子（不然剩下的文件夹/快捷方式还是一条条图标）
+  const icons = await API.deskIcons(false);
+  if (!deskLayerOn) {
+    const layer = await API.deskToggle(true);
+    if (layer && layer.ok) {
+      deskLayerOn = true;
+      const lbtn = $('#btnDeskLayer');
+      if (lbtn) lbtn.classList.add('primary');
+    }
+  }
+  updateDeskActions(!!(icons && icons.ok));
   const btn = $('#btnUndoOrganize');
   if (btn) btn.classList.remove('hidden');
-  toast(`已整理：${d.moved} 个文件进入「桌面\DeskFlow 收纳」的分类文件夹（${(d.folders || []).join('、') || '无'}）`, 'ok', 6000);
+  toast(`已整理：${d.moved} 个文件收进「DeskFlow 收纳」的分类文件夹（${(d.folders || []).join('、') || '无'}），桌面只剩格子`, 'ok', 6000);
 }
 
 async function undoOrganize() {
@@ -287,6 +298,9 @@ async function undoOrganize() {
   busy(false);
   if (!r || !r.ok) return toast((r && r.error) || '撤销失败', 'bad');
   await loadBoards();
+  // 文件回桌面了，原生图标层也得放出来，否则桌面上还是空的
+  await API.deskIcons(true);
+  updateDeskActions(false);
   const d = r;
   toast(`已撤销：${d.restored || 0} 个文件回到桌面${d.skipped ? `，${d.skipped} 个跳过` : ''}`, 'ok', 6000);
 }
