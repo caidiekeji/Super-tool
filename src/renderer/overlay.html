@@ -774,6 +774,12 @@
         }
       });
 
+      // 只是"框选录制范围"的模式下，不该出现"录这块区域"按钮
+      if (mode === 'select') {
+        const rb = document.getElementById('tbRecord');
+        if (rb) rb.style.display = 'none';
+      }
+
       function recordSel() {
         if (!state.sel || state.sel.w < 40 || state.sel.h < 30) return;
         act('record');

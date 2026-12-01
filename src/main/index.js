@@ -1651,7 +1651,8 @@ function exportContextMenuReg() {
     }
   }
   const file = path.join(app.getPath('desktop'), 'DeskFlow-右键菜单.reg');
-  fs.writeFileSync(file, lines.join('\r\n'), 'utf16le');
+  // .reg 必须是 UTF-16LE **且带 BOM**，否则 regedit 会按 ANSI 读，第一行认不出来直接报"不是有效的注册表脚本"
+  fs.writeFileSync(file, '\ufeff' + lines.join('\r\n'), 'utf16le');
   return file;
 }
 
@@ -3029,10 +3030,14 @@ if (!gotLock) {
 
     // 右键菜单：默认自动装一次（免管理员），失败不打扰启动，只在设置页显示状态
     if (process.platform === 'win32' && store.getConfig().shellMenu !== false) {
-      setTimeout(() => {
-        installContextMenu(true).then((r) => {
+      setTimeout(async () => {
+        try {
+          // 先抽查一个键：已经在就不重复写（避免每次启动都拉 48 个 reg.exe）
+          const probe = await runReg(['query', `${CTX_ROOTS[0]}\\${CTX_VERBS[0]}\\command`, '/ve']);
+          if (probe.ok) return;
+          const r = await installContextMenu(true);
           if (!r.ok) console.error('[ctxMenu] install failed', r.error);
-        }).catch(() => {});
+        } catch (_) {}
       }, 2500);
     }
 
