@@ -17,6 +17,7 @@ const { search } = require('./search');
 const { ShotService } = require('./shots');
 const { Recorder } = require('./recorder');
 const { Boards } = require('./boards');
+const { ClipStore } = require('./clip');
 const ocrEngine = require('./ocr');
 
 const APP_NAME = 'DeskFlow 桌面效率工作台';
@@ -27,6 +28,8 @@ let overlayWindow = null;
 let store = null;
 let shotService = null;
 let boards = null;
+let clipStore = null;
+let winDrag = null;
 let boardFloatWin = null;
 let deskLayerWin = null;
 let deskWatchTimer = null;
@@ -556,6 +559,14 @@ async function startRegionCapture() {
   return Object.assign({ ok: true }, res);
 }
 
+/** 截完就进系统剪贴板：任何入口（区域/整屏/窗口）都保证 Ctrl+V 可用 */
+function copyBufferToClipboard(buf) {
+  try {
+    const img = nativeImage.createFromBuffer(buf);
+    if (img && !img.isEmpty()) clipboard.writeImage(img);
+  } catch (_) {}
+}
+
 async function startFullscreenCapture() {
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
@@ -576,13 +587,16 @@ async function startFullscreenCapture() {
       fs.unlinkSync(nativeShot.file);
     } catch (_) {}
     const shot = shotService.create({ buffer: buf, source: 'fullscreen', width: nativeShot.width, height: nativeShot.height });
+    copyBufferToClipboard(buf);
     openEditor(shot.id);
     return shot;
   }
   if (!source) throw new Error('未能获取屏幕画面：可能被安全软件拦截，或当前会话没有可捕获的桌面（在「设置 → 运行自检」里可以看到详情）');
   const size = source.thumbnail.getSize();
   if (!size.width || !size.height) throw new Error('屏幕画面为空');
-  const shot = shotService.create({ buffer: source.thumbnail.toPNG(), source: 'fullscreen', width: size.width, height: size.height });
+  const pngBuf = source.thumbnail.toPNG();
+  const shot = shotService.create({ buffer: pngBuf, source: 'fullscreen', width: size.width, height: size.height });
+  copyBufferToClipboard(pngBuf);
   openEditor(shot.id);
   return shot;
 }
@@ -612,7 +626,9 @@ async function captureWindowSource(sourceId) {
   const src = sources.find((s) => s.id === sourceId);
   if (!src || src.thumbnail.isEmpty()) throw new Error('窗口已关闭或无法捕获');
   const size = src.thumbnail.getSize();
-  const shot = shotService.create({ buffer: src.thumbnail.toPNG(), source: 'window', width: size.width, height: size.height });
+  const winBuf = src.thumbnail.toPNG();
+  const shot = shotService.create({ buffer: winBuf, source: 'window', width: size.width, height: size.height });
+  copyBufferToClipboard(winBuf);
   openEditor(shot.id);
   return shot;
 }
@@ -1045,6 +1061,8 @@ function buildTrayMenu() {
   return Menu.buildFromTemplate([
     { label: '打开 DeskFlow', click: () => showMain() },
     { label: `最近截图（${shotService.list({ limit: 5 }).length}）`, submenu: recentShotItems(5) },
+    { label: '历史截图', click: () => { showMain(); send('nav:go', 'shots'); } },
+    { label: `历史剪贴板（${clipStore ? clipStore.items.length : 0}）`, click: () => { showMain(); send('nav:go', 'clipboard'); } },
     { type: 'separator' },
     { label: '区域截图', accelerator: 'Control+Shift+A', click: () => startRegionCapture() },
     { label: '整屏截图', click: () => startFullscreenCapture().catch(() => {}) },
@@ -1059,6 +1077,17 @@ function buildTrayMenu() {
       label: desktopIconsHidden ? '还原桌面图标' : '收起桌面图标（用格子代替）',
       click: () => {
         setDesktopIcons(desktopIconsHidden).catch(() => {});
+      },
+    },
+    {
+      label: 'Windows 右键菜单',
+      type: 'checkbox',
+      checked: !!(store.getConfig().shellMenu),
+      click: (item) => {
+        installContextMenu(!!item.checked).then((r) => {
+          if (r.ok) store.setConfig(Object.assign({}, store.getConfig(), { shellMenu: !!item.checked }));
+          else notify('右键菜单写入失败', r.error || '注册表被占用');
+        });
       },
     },
     { label: '打开数据目录', click: () => shell.openPath(appDataDir) },
@@ -1459,6 +1488,84 @@ async function undoDesktopOrganize() {
     });
   } catch (_) {}
   return Object.assign({ ok: true }, res);
+}
+
+/* ------------------------- Windows 右键菜单（HKCU，无需管理员） ------------------------- */
+/**
+ * Windows 的"原生右键菜单"两条路：
+ *  1) 写一个 COM Shell Extension（C++，要签名、要注册 DLL）——安装包体积和构建复杂度都上去；
+ *  2) 注册表动词（HKCU\Software\Classes\...\shell），右键菜单里出现我们的项，点了就用参数唤起本程序。
+ * 这里走第 2 条：不需要管理员、不需要额外组件，卸载时删干净。菜单项覆盖桌面背景与文件/文件夹。
+ */
+const CTX_CLASSES = [
+  // 桌面空白处右键（经典桌面）
+  { key: 'DesktopBackground\\Shell\\DeskFlow', label: 'DeskFlow', multi: true },
+  // 资源管理器文件夹内空白处右键
+  { key: 'Directory\\Background\\shell\\DeskFlow', label: 'DeskFlow', multi: true },
+  // 任意文件/文件夹上右键
+  { key: '*\\shell\\DeskFlow', label: 'DeskFlow', multi: true },
+];
+
+function ctxExe() {
+  return process.execPath;
+}
+
+function runReg(args) {
+  return new Promise((resolve) => {
+    let out = '';
+    const child = spawn('reg.exe', args, { windowsHide: true });
+    child.stdout.on('data', (b) => (out += b.toString()));
+    child.stderr.on('data', (b) => (out += b.toString()));
+    child.on('error', (e) => resolve({ ok: false, error: String(e.message || e) }));
+    child.on('close', (code) => resolve({ ok: code === 0, code, out: out.trim() }));
+  });
+}
+
+async function installContextMenu(on) {
+  if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持' };
+  const exe = ctxExe();
+  const base = 'HKCU\\Software\\Classes';
+  const verbs = [
+    { id: 'capture', label: '截图', args: '--action=capture' },
+    { id: 'record', label: '录屏', args: '--action=record' },
+    { id: 'history', label: '历史截图', args: '--action=history' },
+    { id: 'clipboard', label: '历史剪贴板', args: '--action=clipboard' },
+  ];
+  if (!on) {
+    for (const c of CTX_CLASSES) await runReg(['delete', base + '\\' + c.key, '/f']);
+    return { ok: true, installed: false };
+  }
+  for (const c of CTX_CLASSES) {
+    await runReg(['add', base + '\\' + c.key, '/ve', '/d', c.label, '/f']);
+    await runReg(['add', base + '\\' + c.key, '/v', 'Icon', '/d', exe, '/f']);
+    if (c.multi) await runReg(['add', base + '\\' + c.key, '/v', 'SubCommands', '/d', '', '/f']);
+    for (const v of verbs) {
+      const sub = `\\shell\\${v.id}`;
+      await runReg(['add', base + '\\' + c.key + sub, '/ve', '/d', v.label, '/f']);
+      await runReg(['add', base + '\\' + c.key + sub + '\\command', '/ve', '/d', `"${exe}" ${v.args}`, '/f']);
+    }
+  }
+  return { ok: true, installed: true };
+}
+
+/**
+ * 系统在"另一个实例被启动时"把 argv 交给我们（右键菜单/开始菜单带参数唤起）。
+ * 主窗口已经存在时不再开新进程，直接在当前实例里执行对应动作。
+ */
+function handleActionArgv(argv) {
+  const list = Array.isArray(argv) ? argv : [];
+  const hit = list.find((a) => typeof a === 'string' && a.startsWith('--action='));
+  if (!hit) {
+    showMain();
+    return;
+  }
+  const action = hit.split('=')[1];
+  showMain();
+  setTimeout(() => {
+    if (action === 'capture') startRegionCapture().catch(() => {});
+    else if (action === 'record') requestRecording('full');
+    else if (action === 'history' || action === 'clipboard') send('nav:go', action === 'history' ? 'shots' : 'clipboard');
+  }, 300);
 }
 
 /* ------------------------- 桌面原生图标显隐 ------------------------- */
@@ -2055,6 +2162,66 @@ function registerIpc() {
   });
 
   ipcMain.handle('shot:list', (_e, opts) => ok({ shots: shotService.list(opts || {}) }));
+  ipcMain.handle('shot:removeMany', (_e, ids) => {
+    const list = Array.isArray(ids) ? ids : [ids];
+    let removed = 0;
+    list.forEach((id) => {
+      try {
+        if (shotService.remove(id, { deleteFiles: true })) removed += 1;
+      } catch (_) {}
+    });
+    return ok({ removed });
+  });
+  ipcMain.handle('shot:clearAll', () => {
+    const all = shotService.list({ limit: 100000 }) || [];
+    let removed = 0;
+    all.forEach((s) => {
+      try {
+        if (shotService.remove(s.id, { deleteFiles: true })) removed += 1;
+      } catch (_) {}
+    });
+    return ok({ removed });
+  });
+
+  /* ---- 历史剪贴板 ---- */
+  ipcMain.handle('shell:ctxMenu', async (_e, on) => {
+    const r = await installContextMenu(!!on);
+    if (r.ok) {
+      const cfg = store.getConfig();
+      store.setConfig(Object.assign({}, cfg, { shellMenu: !!on }));
+    }
+    return r.ok ? ok(r) : fail(r.error || '写入注册表失败');
+  });
+  ipcMain.handle('clip:list', (_e, opts) => ok({ items: clipStore ? clipStore.list(opts || {}) : [] }));
+  ipcMain.handle('clip:copy', (_e, id) => {
+    const r = clipStore ? clipStore.copy(id) : { ok: false };
+    return r.ok ? ok(r) : fail(r.error || '复制失败');
+  });
+  ipcMain.handle('clip:remove', (_e, ids) => ok(clipStore ? clipStore.remove(ids) : { removed: 0 }));
+  ipcMain.handle('clip:clear', () => ok(clipStore ? clipStore.clear() : { removed: 0 }));
+
+  /* ---- 窗口拖动（原生拖动失效时的兜底，见 renderer 的 dragFallback） ---- */
+  ipcMain.handle('win:moveStart', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return ok({});
+    winDrag = { bounds: mainWindow.getBounds() };
+    return ok({ bounds: winDrag.bounds });
+  });
+  ipcMain.handle('win:moveBy', (_e, { dx, dy }) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !winDrag) return ok({});
+    const b = winDrag.bounds;
+    mainWindow.setBounds({ x: Math.round(b.x + dx), y: Math.round(b.y + dy), width: b.width, height: b.height });
+    return ok({});
+  });
+  ipcMain.handle('win:toggleMax', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return ok({});
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+    return ok({ maximized: mainWindow.isMaximized() });
+  });
+  ipcMain.handle('win:moveEnd', () => {
+    winDrag = null;
+    return ok({});
+  });
   ipcMain.handle('shot:remove', (_e, { id, deleteFiles }) => ok({ removed: shotService.remove(id, { deleteFiles }) }));
 
   ipcMain.handle('shot:pin', (_e, { id, width, height }) => {
@@ -2165,6 +2332,10 @@ function registerIpc() {
     if (overlayWindow) overlayWindow.close();
 
     const cfg = store.getConfig();
+    // 不管最后选了什么动作，先把图放进系统剪贴板：截图完就能直接 Ctrl+V
+    try {
+      clipboard.writeImage(nativeImage.createFromBuffer(buf));
+    } catch (_) {}
     try {
       if (p.action === 'save') {
         const res = await dialog.showSaveDialog({
@@ -2181,8 +2352,7 @@ function registerIpc() {
       } else if (p.action === 'edit') {
         openEditor(shot.id);
       } else {
-        // done：微信式「完成」——复制到剪贴板并保存
-        clipboard.writeImage(nativeImage.createFromBuffer(buf));
+        // done：微信式「完成」——已在上面复制到剪贴板，这里只负责提示与后续动作
         if (cfg.shotAfterAction === 'editor') openEditor(shot.id);
         notify('已截图', `已复制到剪贴板并保存 · ${p.width}×${p.height}`);
       }
@@ -2567,6 +2737,31 @@ async function runSmoke() {
     await wait(900);
     fs.writeFileSync(path.join(dir, 'shots.png'), (await mainWindow.webContents.capturePage()).toPNG());
 
+    // 历史截图批量管理态：勾选两条，界面要出现勾选框与删除按钮
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"history\"]').click()");
+    await wait(700);
+    await mainWindow.webContents.executeJavaScript("document.querySelector('#btnShotSelect').click()");
+    await wait(600);
+    await mainWindow.webContents.executeJavaScript(`(() => {
+      const boxes = [...document.querySelectorAll('#historyList [data-pick]')];
+      boxes.slice(0, 2).forEach((b) => { b.checked = true; b.dispatchEvent(new Event('change', { bubbles: true })); });
+    })()`);
+    await wait(500);
+    fs.writeFileSync(path.join(dir, 'shots-batch.png'), (await mainWindow.webContents.capturePage()).toPNG());
+    await mainWindow.webContents.executeJavaScript("document.querySelector('#btnShotSelect').click()");
+
+    // 历史剪贴板：塞两条样例后截图
+    if (clipStore) {
+      clipStore.items.unshift(
+        { id: 'CS1', sig: 't:s1', kind: 'text', text: 'DeskFlow 1.11.0 发布说明：\n· 截图后自动进剪贴板\n· 历史剪贴板保留最近 100 条', at: Date.now() - 60000 },
+        { id: 'CS2', sig: 't:s2', kind: 'text', text: '会议记录：周五下午三点，讨论桌面整理规则与格子映射', at: Date.now() - 3600000 }
+      );
+      clipStore.save();
+    }
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"clipboard\"]').click()");
+    await wait(900);
+    fs.writeFileSync(path.join(dir, 'clipboard.png'), (await mainWindow.webContents.capturePage()).toPNG());
+
     await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"record\"]').click()");
     await wait(700);
     fs.writeFileSync(path.join(dir, 'record.png'), (await mainWindow.webContents.capturePage()).toPNG());
@@ -2622,11 +2817,13 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
+    // 右键菜单 / 快捷方式带 --action= 唤起时，在当前实例里执行，不开新窗口
+    handleActionArgv(argv);
   });
 
   app.whenReady().then(() => {
@@ -2649,6 +2846,8 @@ if (!gotLock) {
     shotService = new ShotService({ store, appDataDir });
     recorder = new Recorder({ store, getDir: recordingsDir });
     boards = new Boards({ store });
+    clipStore = new ClipStore({ dir: appDataDir });
+    clipStore.startWatch(900);
     // 启动时就把抓屏宿主热起来，第一次按截图键不用再等 PowerShell 冷启动
     setTimeout(() => {
       capHost.warm().catch(() => {});
@@ -2681,6 +2880,12 @@ if (!gotLock) {
     registerIpc();
     createMainWindow();
     createTray();
+
+    // 冷启动：由右键菜单 / 带 --action= 的快捷方式拉起（进程原本没在跑）
+    if (!process.env.DESKFLOW_E2E && !process.env.DESKFLOW_SMOKE_OUT) {
+      const actionArg = process.argv.find((a) => typeof a === 'string' && a.startsWith('--action='));
+      if (actionArg) setTimeout(() => handleActionArgv(process.argv), 800);
+    }
 
     if (process.platform === 'win32') {
       Menu.setApplicationMenu(null);

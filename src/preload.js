@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image'];
+    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -42,6 +42,17 @@ contextBridge.exposeInMainWorld('api', {
   shotSave: (opts) => ipcRenderer.invoke('shot:save', opts),
   shotOcr: (id) => ipcRenderer.invoke('shot:ocr', id),
   shotSetIndex: (opts) => ipcRenderer.invoke('shot:setIndex', opts),
+  shotRemoveMany: (ids) => ipcRenderer.invoke('shot:removeMany', ids),
+  shotClearAll: () => ipcRenderer.invoke('shot:clearAll'),
+  clipList: (opts) => ipcRenderer.invoke('clip:list', opts),
+  clipCopy: (id) => ipcRenderer.invoke('clip:copy', id),
+  clipRemove: (ids) => ipcRenderer.invoke('clip:remove', ids),
+  clipClear: () => ipcRenderer.invoke('clip:clear'),
+  winMoveStart: () => ipcRenderer.invoke('win:moveStart'),
+  winMoveBy: (d) => ipcRenderer.invoke('win:moveBy', d),
+  winMoveEnd: () => ipcRenderer.invoke('win:moveEnd'),
+  winToggleMax: () => ipcRenderer.invoke('win:toggleMax'),
+  ctxMenuInstall: (on) => ipcRenderer.invoke('shell:ctxMenu', on),
   shotList: (opts) => ipcRenderer.invoke('shot:list', opts),
   shotRemove: (opts) => ipcRenderer.invoke('shot:remove', opts),
   shotPin: (opts) => ipcRenderer.invoke('shot:pin', opts),

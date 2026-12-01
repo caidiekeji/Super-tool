@@ -260,6 +260,33 @@ function write(p, content) {
     console.log(`      \x1b[90mplan(1万) ${planMs}ms · search(1万) ${searchMs}ms\x1b[0m`);
   });
 
+  await test('剪贴板历史：持久化 / 搜索 / 删除 / 清空', () => {
+    const { ClipStore, MAX_ITEMS } = require('../src/main/clip');
+    const dir = tmpDir('clip');
+    const cs = new ClipStore({ dir });
+    assert.strictEqual(cs.items.length, 0);
+    cs.items = [
+      { id: 'C1', sig: 't:1', kind: 'text', text: '季度报告 预算', at: Date.now() },
+      { id: 'C2', sig: 't:2', kind: 'text', text: '会议记录', at: Date.now() },
+    ];
+    cs.save();
+    const again = new ClipStore({ dir });
+    assert.strictEqual(again.items.length, 2, '重载后条目数不对');
+    assert.strictEqual(again.list({ query: '季度' }).length, 1, '搜索未命中');
+    assert.strictEqual(again.list({ query: '' }).length, 2);
+    // 上限裁剪：超出后只留最近 MAX_ITEMS 条
+    for (let i = 0; i < MAX_ITEMS + 5; i += 1) again.items.push({ id: 'X' + i, sig: 's' + i, kind: 'text', text: 'x', at: Date.now() });
+    again.trim();
+    assert.strictEqual(again.items.length, MAX_ITEMS, '超出上限未裁剪');
+    assert.deepStrictEqual(again.remove(['C1']), { removed: 1 });
+    assert.strictEqual(again.list({ query: '季度' }).length, 0, '删除后仍能搜到');
+    const n = again.clear();
+    assert(n.removed > 0);
+    assert.strictEqual(again.items.length, 0);
+    assert(!fs.existsSync(path.join(dir, 'clipboard.json')) || JSON.parse(fs.readFileSync(path.join(dir, 'clipboard.json'), 'utf8')).items.length === 0);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   await test('哈希：BLAKE3 输出稳定且为 64 位十六进制', () => {
     const p = path.join(root, 'dup1.bin');
     const h1 = hashFileSync(p);

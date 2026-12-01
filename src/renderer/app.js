@@ -154,7 +154,73 @@ function switchView(view) {
   if (view === 'record') loadRecordings();
   if (view === 'history') loadHistory();
   if (view === 'settings') loadSettings();
+  if (view === 'clipboard') loadClipboard();
 }
+
+
+/* ---------------------------- 历史剪贴板 ---------------------------- */
+let clipItems = [];
+
+function fmtClipTime(t) {
+  const d = new Date(t);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  return (sameDay ? '' : d.getMonth() + 1 + '/' + d.getDate() + ' ') + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+async function loadClipboard() {
+  const q = ($('#clipSearch').value || '').trim();
+  const res = await API.clipList({ limit: 100, query: q });
+  clipItems = (res && res.items) || [];
+  const box = $('#clipList');
+  if (!clipItems.length) {
+    box.innerHTML = '<div class="empty"><p>还没有记录</p><span>复制一段文字或一张图，这里就会出现；数据只在本机。</span></div>';
+    return;
+  }
+  box.innerHTML = clipItems.map((c) => `
+    <div class="clip-item" data-id="${esc(c.id)}">
+      <div class="clip-kind ${c.kind}">${c.kind === 'image' ? '图片' : '文字'}</div>
+      <div class="clip-body">
+        ${c.kind === 'image'
+          ? `<img class="clip-thumb" src="${c.thumb || toFileUrl(c.file || '')}" alt="" />`
+          : `<div class="clip-text">${esc((c.text || '').slice(0, 300))}</div>`}
+        <div class="clip-meta">${fmtClipTime(c.at)}${c.kind === 'image' && c.width ? ` · ${c.width}×${c.height}` : ''}</div>
+      </div>
+      <div class="clip-actions">
+        <button class="btn tiny primary" data-act="copy" data-id="${esc(c.id)}">复制</button>
+        <button class="btn tiny ghost" data-act="del" data-id="${esc(c.id)}">删除</button>
+      </div>
+    </div>`).join('');
+}
+
+$('#clipSearch').addEventListener('input', () => {
+  clearTimeout(state.clipTimer);
+  state.clipTimer = setTimeout(loadClipboard, 160);
+});
+$('#btnClipClear').addEventListener('click', async () => {
+  const r = await API.clipClear();
+  toast(r && r.ok ? `已清空 ${r.removed || 0} 条` : '清空失败', r && r.ok ? 'ok' : 'bad');
+  loadClipboard();
+});
+$('#clipList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  if (btn.dataset.act === 'copy') {
+    const r = await API.clipCopy(id);
+    toast(r && r.ok ? '已写回剪贴板，Ctrl+V 就能粘' : '复制失败', r && r.ok ? 'ok' : 'bad');
+    return;
+  }
+  if (btn.dataset.act === 'del') {
+    await API.clipRemove([id]);
+    loadClipboard();
+  }
+});
+
+/* 主进程唤起视图（右键菜单 / 托盘） */
+API.on('nav:go', (view) => {
+  if (view) switchView(view);
+});
 
 /* ---------------------------- 桌面格子 ---------------------------- */
 /* 只做入口：任何操作都只记路径，绝不调用 rename/copy/move。 */
@@ -785,6 +851,50 @@ $('#btnPickRoot').addEventListener('click', async () => {
 $('#btnOpenRoot').addEventListener('click', () => API.open(state.config.rootDir));
 $('#btnBoardPin').addEventListener('click', () => newBoard('pin'));
 $('#btnAutoGroup').addEventListener('click', autoGroupDesktop);
+
+/* 标题栏拖动兜底：
+   Windows 上 titleBarStyle:'hidden' + 自定义标题栏时，-webkit-app-region:drag 偶尔失效（尤其开了缩放/贴靠）。
+   原生拖动生效时，鼠标事件会被系统吞掉，这里的逻辑根本不会触发；一旦它触发，说明原生没接管，就手动搬窗口。 */
+function bindWindowDrag() {
+  const bar = document.querySelector('.titlebar');
+  if (!bar) return;
+  let dragging = false;
+  let started = false;
+  let sx = 0;
+  let sy = 0;
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest('button, input, select, a, .no-drag, .icon-btn, .hint-chip')) return;
+    dragging = true;
+    started = false;
+    sx = e.screenX;
+    sy = e.screenY;
+  });
+  window.addEventListener('mousemove', async (e) => {
+    if (!dragging) return;
+    const dx = e.screenX - sx;
+    const dy = e.screenY - sy;
+    if (!started) {
+      if (Math.abs(dx) + Math.abs(dy) < 4) return;
+      started = true;
+      await API.winMoveStart();
+    }
+    API.winMoveBy({ dx, dy });
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    if (started) API.winMoveEnd();
+    started = false;
+  });
+  // 双击标题栏 = 最大化/还原
+  bar.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, input, .no-drag, .icon-btn')) return;
+    API.winToggleMax().catch(() => {});
+  });
+}
+bindWindowDrag();
+
 $('#btnDeskLayer').addEventListener('click', toggleDeskLayer);
 if ($('#btnOrganizeRules')) $('#btnOrganizeRules').addEventListener('click', () => switchView('organize'));
 if ($('#btnRestoreDesk')) $('#btnRestoreDesk').addEventListener('click', restoreDesktop);
@@ -1283,10 +1393,24 @@ $('#capWindow').addEventListener('click', async () => {
 });
 
 /* ------------------------------ 历史 ------------------------------ */
+let shotSelectMode = false;
+const shotPicked = new Set();
+
+function setShotSelectMode(on) {
+  shotSelectMode = !!on;
+  if (!shotSelectMode) shotPicked.clear();
+  $('#btnShotSelect').classList.toggle('primary', shotSelectMode);
+  $('#btnShotSelect').textContent = shotSelectMode ? '退出批量' : '批量管理';
+  $('#btnShotDelete').classList.toggle('hidden', !shotSelectMode);
+  $('#btnShotClear').classList.toggle('hidden', !shotSelectMode);
+  loadHistory();
+}
+
 async function loadHistory() {
   const source = $('#historyFilter').value || undefined;
   const res = await API.shotList({ limit: 200, source });
   if (!res.ok) return;
+  state.shots = res.shots || [];
   const box = $('#historyList');
   if (!res.shots.length) {
     box.innerHTML = '<div class="empty"><p>没有记录</p><span>截图保存后会出现在这里。</span></div>';
@@ -1294,7 +1418,8 @@ async function loadHistory() {
   }
   box.innerHTML = res.shots
     .map(
-      (s) => `<div class="tl-item">
+      (s) => `<div class="tl-item${shotPicked.has(s.id) ? ' picked' : ''}" data-row="${esc(s.id)}">
+        ${shotSelectMode ? `<label class="tl-pick"><input type="checkbox" data-pick="${esc(s.id)}" ${shotPicked.has(s.id) ? 'checked' : ''} /></label>` : ''}
         <div class="tl-time">${fmtClock(s.created_at)}<br /><span style="font-size:10px">${new Date(s.created_at).toLocaleDateString()}</span></div>
         <div class="tl-body">
           <img class="tl-thumb" src="${toFileUrl(s.original)}" alt="" loading="lazy" />
@@ -1323,6 +1448,40 @@ async function loadHistory() {
 }
 
 $('#historyFilter').addEventListener('change', loadHistory);
+$('#btnShotSelect').addEventListener('click', () => setShotSelectMode(!shotSelectMode));
+$('#btnCtxInstall').addEventListener('click', async () => {
+  const r = await API.ctxMenuInstall(true);
+  toast(r && r.ok ? '已加入右键菜单：桌面空白处与文件右键都能看到' : (r && r.error) || '安装失败', r && r.ok ? 'ok' : 'bad', 5000);
+  if (r && r.ok) $('#ctxState').textContent = '已安装';
+});
+$('#btnCtxRemove').addEventListener('click', async () => {
+  const r = await API.ctxMenuInstall(false);
+  toast(r && r.ok ? '已从右键菜单移除' : (r && r.error) || '移除失败', r && r.ok ? 'ok' : 'bad');
+  if (r && r.ok) $('#ctxState').textContent = '未安装';
+});
+$('#historyList').addEventListener('change', (e) => {
+  const cb = e.target.closest('[data-pick]');
+  if (!cb) return;
+  const id = cb.dataset.pick;
+  if (cb.checked) shotPicked.add(id);
+  else shotPicked.delete(id);
+  const row = cb.closest('.tl-item');
+  if (row) row.classList.toggle('picked', cb.checked);
+});
+$('#btnShotDelete').addEventListener('click', async () => {
+  if (!shotPicked.size) return toast('先勾选要删除的截图', 'warn');
+  const n = shotPicked.size;
+  const r = await API.shotRemoveMany([...shotPicked]);
+  shotPicked.clear();
+  toast(r && r.ok ? `已删除 ${r.removed || n} 张（含磁盘文件）` : '删除失败', r && r.ok ? 'ok' : 'bad');
+  loadHistory();
+});
+$('#btnShotClear').addEventListener('click', async () => {
+  const r = await API.shotClearAll();
+  toast(r && r.ok ? `已清空 ${r.removed || 0} 张历史截图` : '清空失败', r && r.ok ? 'ok' : 'bad');
+  shotPicked.clear();
+  loadHistory();
+});
 $('#historyList').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
@@ -1755,12 +1914,17 @@ async function startRecording(mode) {
 
   let displayStream;
   try {
-    displayStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: fps },
-      audio: !!state.config.recSysAudio,
-    });
+    displayStream = await Promise.race([
+      navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: fps },
+        audio: !!state.config.recSysAudio,
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('获取屏幕画面超时（4 秒）')), 4000)),
+    ]);
   } catch (e) {
-    return toast('无法开始录制：' + (e.message || e), 'err');
+    const msg = (e && e.message) || String(e);
+    toast('无法开始录制：' + msg + '。若是被安全软件拦截，请在「设置 → 运行自检」里看捕获链路。', 'err', 6000);
+    return;
   }
 
   const srcTrack = displayStream.getVideoTracks()[0];
@@ -1803,7 +1967,10 @@ async function startRecording(mode) {
       croppedW = cropped.width || 0;
       croppedH = cropped.height || 0;
     } else if (rect) {
-      toast('当前环境不支持按区域裁切，已改为整屏录制', 'warn');
+      // 区域录制失败就明确失败，绝不"退化成整屏"糊弄过去（那正是之前录出全屏的原因）
+      try { displayStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      toast('区域录制初始化失败：拿不到屏幕帧。请重试一次；仍失败请把「设置 → 运行自检」结果发我。', 'err', 7000);
+      return;
     }
   }
 
@@ -2216,6 +2383,12 @@ async function init() {
   if (info.ok) {
     state.config = info.config || {};
     state.stats = info.stats || {};
+    if (info.version) {
+      APPVER = info.version;
+      if ($('#sbVersion')) {
+        $('#sbVersion').textContent = 'v' + info.version + (info.versions && info.versions.electron ? ' · Electron ' + info.versions.electron : '');
+      }
+    }
     applyTheme(state.config.theme || 'dark');
     $('#rootPath').textContent = state.config.rootDir || '（未选择）';
     $$('#shotAfterSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.shotAfterAction || 'done') === b.dataset.after));

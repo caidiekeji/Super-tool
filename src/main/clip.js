@@ -1,0 +1,177 @@
+'use strict';
+/**
+ * 历史剪贴板（本地）
+ * - 轮询系统剪贴板，文本与图片都记；文本超过 8KB 截断，图片存 PNG 到 userData/clipboard
+ * - 只留在本机，不上传；默认保留最近 100 条
+ * - 与系统剪贴板是"镜像"关系：点某一条就写回系统剪贴板，接着 Ctrl+V 就能粘
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { clipboard, nativeImage } = require('electron');
+
+const MAX_ITEMS = 100;
+const MAX_TEXT = 8000;
+
+class ClipStore {
+  constructor({ dir }) {
+    this.dir = dir;
+    this.file = path.join(dir, 'clipboard.json');
+    this.imgDir = path.join(dir, 'clipboard');
+    this.items = [];
+    this.lastKey = '';
+    this.timer = null;
+    this.load();
+  }
+
+  load() {
+    try {
+      fs.mkdirSync(this.imgDir, { recursive: true });
+      if (fs.existsSync(this.file)) {
+        const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+        if (Array.isArray(data.items)) this.items = data.items.filter((x) => x && x.id);
+      }
+    } catch (_) {
+      this.items = [];
+    }
+  }
+
+  save() {
+    try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.writeFileSync(this.file, JSON.stringify({ items: this.items }, null, 0), 'utf8');
+    } catch (_) {}
+  }
+
+  list({ limit = MAX_ITEMS, query = '' } = {}) {
+    const q = String(query || '').trim().toLowerCase();
+    const rows = q ? this.items.filter((x) => (x.text || '').toLowerCase().includes(q)) : this.items;
+    return rows.slice(0, Math.min(MAX_ITEMS, Number(limit) || MAX_ITEMS));
+  }
+
+  /** 读一次系统剪贴板，有变化就入库 */
+  poll() {
+    let kind = 'text';
+    let text = '';
+    let image = null;
+    try {
+      const img = clipboard.readImage();
+      if (img && !img.isEmpty()) {
+        kind = 'image';
+        image = img;
+      } else {
+        text = clipboard.readText() || '';
+      }
+    } catch (_) {
+      return null;
+    }
+    if (kind === 'text' && !text.trim()) return null;
+    const sig = kind === 'text' ? 't:' + crypto.createHash('sha1').update(text).digest('hex') : 'i:' + (image ? image.getSize().width + 'x' + image.getSize().height + ':' + image.toPNG().length : '');
+    if (sig === this.lastKey) return null;
+    this.lastKey = sig;
+
+    // 与最新一条重复就不重复记录
+    const head = this.items[0];
+    if (head && head.sig === sig) return null;
+
+    const id = 'C' + Date.now().toString(36).toUpperCase() + crypto.randomBytes(2).toString('hex').toUpperCase();
+    const row = { id, sig, kind, text: kind === 'text' ? text.slice(0, MAX_TEXT) : '', at: Date.now(), thumb: '' };
+
+    if (kind === 'image') {
+      try {
+        const png = image.toPNG();
+        const file = path.join(this.imgDir, id + '.png');
+        fs.writeFileSync(file, png);
+        row.file = file;
+        row.width = image.getSize().width;
+        row.height = image.getSize().height;
+        // 缩略图给列表用，避免每条都读原图
+        const thumb = image.resize({ width: 320 });
+        row.thumb = 'data:image/png;base64,' + thumb.toPNG().toString('base64');
+      } catch (_) {}
+    }
+
+    this.items.unshift(row);
+    this.trim();
+    this.save();
+    return row;
+  }
+
+  trim() {
+    const drop = this.items.splice(MAX_ITEMS);
+    drop.forEach((x) => {
+      if (x.file) {
+        try {
+          fs.unlinkSync(x.file);
+        } catch (_) {}
+      }
+    });
+  }
+
+  copy(id) {
+    const row = this.items.find((x) => x.id === id);
+    if (!row) return { ok: false, error: '条目不存在' };
+    try {
+      if (row.kind === 'image' && row.file && fs.existsSync(row.file)) {
+        clipboard.writeImage(nativeImage.createFromPath(row.file));
+      } else {
+        clipboard.writeText(row.text || '');
+      }
+      // 写回剪贴板后不要把这条再记一遍
+      this.lastKey = row.sig;
+      return { ok: true, kind: row.kind };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  }
+
+  remove(ids) {
+    const set = new Set(Array.isArray(ids) ? ids : [ids]);
+    const keep = [];
+    this.items.forEach((x) => {
+      if (set.has(x.id)) {
+        if (x.file) {
+          try {
+            fs.unlinkSync(x.file);
+          } catch (_) {}
+        }
+      } else {
+        keep.push(x);
+      }
+    });
+    const removed = this.items.length - keep.length;
+    this.items = keep;
+    this.save();
+    return { removed };
+  }
+
+  clear() {
+    const n = this.items.length;
+    this.items.forEach((x) => {
+      if (x.file) {
+        try {
+          fs.unlinkSync(x.file);
+        } catch (_) {}
+      }
+    });
+    this.items = [];
+    this.save();
+    return { removed: n };
+  }
+
+  startWatch(intervalMs = 900) {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      try {
+        this.poll();
+      } catch (_) {}
+    }, intervalMs);
+  }
+
+  stopWatch() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+}
+
+module.exports = { ClipStore, MAX_ITEMS };

@@ -67,6 +67,10 @@
               <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>
               <span>历史</span>
             </button>
+            <button class="nav-item" data-view="clipboard" title="历史剪贴板">
+              <svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="12" height="16" rx="2.4" /><path d="M9.5 4.5V3.6a1.1 1.1 0 0 1 1.1-1.1h2.8a1.1 1.1 0 0 1 1.1 1.1v.9M9.5 10.5h5M9.5 14.5h5" /></svg>
+              <span>剪贴板</span>
+            </button>
           </div>
 
           <div class="rail-spacer"></div>
@@ -372,9 +376,26 @@
                   <option value="fullscreen">整屏截图</option>
                   <option value="window">窗口截图</option>
                 </select>
+                <button class="btn ghost" id="btnShotSelect">批量管理</button>
+                <button class="btn danger hidden" id="btnShotDelete">删除所选</button>
+                <button class="btn ghost hidden" id="btnShotClear">清空历史</button>
               </div>
             </header>
             <div class="timeline" id="historyList"></div>
+          </section>
+
+          <section class="view" id="view-clipboard">
+            <header class="view-head">
+              <div class="vh-text">
+                <h1>历史剪贴板</h1>
+                <p class="sub">自动记录复制过的文字和图片，只存在本机。点一下写回系统剪贴板，接着 Ctrl+V 就能粘。</p>
+              </div>
+              <div class="head-actions">
+                <input class="input small" id="clipSearch" placeholder="搜索文字…" />
+                <button class="btn ghost" id="btnClipClear">清空</button>
+              </div>
+            </header>
+            <div class="clip-list" id="clipList"></div>
           </section>
 
           <!-- 设置 -->
@@ -453,6 +474,16 @@
                     <button class="seg-item active" data-close="tray">收进托盘</button>
                     <button class="seg-item" data-close="quit">直接退出</button>
                   </div>
+                </div>
+              </div>
+
+              <div class="card setting span-2">
+                <h3>Windows 右键菜单</h3>
+                <p class="hint">在桌面空白处和文件上右键，多出「截图 / 录屏 / 历史截图 / 历史剪贴板」四项。写的是当前用户的 HKCU 注册表，不需要管理员权限，随时可移除；它不是 COM 外壳扩展，不会拖慢资源管理器。</p>
+                <div class="row">
+                  <button class="btn small primary" id="btnCtxInstall">安装到右键菜单</button>
+                  <button class="btn small ghost" id="btnCtxRemove">从右键菜单移除</button>
+                  <span class="hint" id="ctxState"></span>
                 </div>
               </div>
 
