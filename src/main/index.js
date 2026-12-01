@@ -18,6 +18,7 @@ const { ShotService } = require('./shots');
 const { Recorder } = require('./recorder');
 const { Boards } = require('./boards');
 const { ClipStore } = require('./clip');
+const clipImg = require('./clipboard-image');
 const ocrEngine = require('./ocr');
 
 const APP_NAME = 'DeskFlow 桌面效率工作台';
@@ -559,12 +560,58 @@ async function startRegionCapture() {
   return Object.assign({ ok: true }, res);
 }
 
-/** 截完就进系统剪贴板：任何入口（区域/整屏/窗口）都保证 Ctrl+V 可用 */
-function copyBufferToClipboard(buf) {
-  try {
-    const img = nativeImage.createFromBuffer(buf);
-    if (img && !img.isEmpty()) clipboard.writeImage(img);
-  } catch (_) {}
+/**
+ * 截完就进系统剪贴板：任何入口（区域/整屏/窗口）都保证 Ctrl+V 可用。
+ *
+ * 为什么写得这么啰嗦：Windows 上 `clipboard.writeImage` 会**静默失败**——
+ * 剪贴板被别的程序短暂占用（微信/输入法/剪贴板管理器/远程桌面）时它不抛错也不写入，
+ * 用户看到的就是"截完粘不出来"。所以这里：
+ *   1) 写之前先把剪贴板清空（清空同样能暴露占用）；
+ *   2) 写完立刻回读像素尺寸与格式，确认真的进去了；
+ *   3) 失败重试 3 次（每次 80ms，剪贴板占用通常几十毫秒）；
+ *   4) 三次都失败就走 PowerShell 的 System.Windows.Forms.Clipboard::SetImage 兜底；
+ *   5) 仍然失败就把错误抛给调用方（界面会明确提示），绝不假装成功。
+ */
+async function writeImageToClipboard(buf, opts = {}) {
+  const img = nativeImage.createFromBuffer(buf);
+  if (!img || img.isEmpty()) return { ok: false, error: '图片解码失败' };
+  const size = img.getSize();
+  for (let i = 0; i < 3; i += 1) {
+    try {
+      clipboard.clear();
+    } catch (_) {}
+    const r = await clipImg.writeImageBuffer(buf);
+    if (r.ok) {
+      // 回读校验：真的能从剪贴板读回一张图才算成功
+      const back = await clipImg.readImageBuffer();
+      if (back && back.length) return { ok: true, method: r.method, size };
+    }
+    await wait(80); // 让占用剪贴板的程序（微信/输入法）把句柄放开
+  }
+  // 兜底：走 .NET 剪贴板（对某些剪贴板管理器更友好）
+  if (process.platform === 'win32' && opts.pngPath && fs.existsSync(opts.pngPath)) {
+    try {
+      const ps = [
+        '-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-Command',
+        `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; ` +
+        `$img=[System.Drawing.Image]::FromFile('${opts.pngPath.replace(/'/g, "''")}'); ` +
+        `[System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose(); exit 0`,
+      ];
+      const r = require('child_process').spawnSync('powershell.exe', ps, { windowsHide: true, timeout: 4000 });
+      if (r.status === 0) {
+        const back = await clipImg.readImageBuffer();
+        if (back && back.length) return { ok: true, method: 'powershell', size };
+      }
+    } catch (_) {}
+  }
+  return { ok: false, error: '剪贴板被占用或写入被拦截（可能有剪贴板管理器/安全软件）', size };
+}
+
+/** 兼容旧调用：只关心成败 */
+async function copyBufferToClipboard(buf, pngPath) {
+  const r = await writeImageToClipboard(buf, { pngPath });
+  if (!r.ok) notify('没有复制到剪贴板', r.error || '剪贴板被占用，请再截一次');
+  return r;
 }
 
 async function startFullscreenCapture() {
@@ -587,7 +634,7 @@ async function startFullscreenCapture() {
       fs.unlinkSync(nativeShot.file);
     } catch (_) {}
     const shot = shotService.create({ buffer: buf, source: 'fullscreen', width: nativeShot.width, height: nativeShot.height });
-    copyBufferToClipboard(buf);
+    await copyBufferToClipboard(buf, path.join(shotService.dirOf(shot.id), 'original.png'));
     openEditor(shot.id);
     return shot;
   }
@@ -596,7 +643,7 @@ async function startFullscreenCapture() {
   if (!size.width || !size.height) throw new Error('屏幕画面为空');
   const pngBuf = source.thumbnail.toPNG();
   const shot = shotService.create({ buffer: pngBuf, source: 'fullscreen', width: size.width, height: size.height });
-  copyBufferToClipboard(pngBuf);
+  await copyBufferToClipboard(pngBuf, path.join(shotService.dirOf(shot.id), 'original.png'));
   openEditor(shot.id);
   return shot;
 }
@@ -628,7 +675,7 @@ async function captureWindowSource(sourceId) {
   const size = src.thumbnail.getSize();
   const winBuf = src.thumbnail.toPNG();
   const shot = shotService.create({ buffer: winBuf, source: 'window', width: size.width, height: size.height });
-  copyBufferToClipboard(winBuf);
+  await copyBufferToClipboard(winBuf, path.join(shotService.dirOf(shot.id), 'original.png'));
   openEditor(shot.id);
   return shot;
 }
@@ -1493,17 +1540,25 @@ async function undoDesktopOrganize() {
 /* ------------------------- Windows 右键菜单（HKCU，无需管理员） ------------------------- */
 /**
  * Windows 的"原生右键菜单"两条路：
- *  1) 写一个 COM Shell Extension（C++，要签名、要注册 DLL）——安装包体积和构建复杂度都上去；
- *  2) 注册表动词（HKCU\Software\Classes\...\shell），右键菜单里出现我们的项，点了就用参数唤起本程序。
- * 这里走第 2 条：不需要管理员、不需要额外组件，卸载时删干净。菜单项覆盖桌面背景与文件/文件夹。
+ *  1) COM Shell Extension（C++ DLL，要注册、要签名、杀软敏感，崩溃会拖垮 explorer）——不做；
+ *  2) 注册表动词（HKCU\Software\Classes\...\shell）——采用：免管理员、免签名、可随时删干净。
+ *
+ * 菜单形态选择"平铺四项"而不是级联子菜单：
+ * 级联依赖父键的 SubCommands 值，各 Windows 版本对空值/列表的处理不一致，
+ * 这是上一版"写进去了但看不见"的最大嫌疑。平铺没有这层依赖，最稳。
  */
-const CTX_CLASSES = [
-  // 桌面空白处右键（经典桌面）
-  { key: 'DesktopBackground\\Shell\\DeskFlow', label: 'DeskFlow', multi: true },
-  // 资源管理器文件夹内空白处右键
-  { key: 'Directory\\Background\\shell\\DeskFlow', label: 'DeskFlow', multi: true },
-  // 任意文件/文件夹上右键
-  { key: '*\\shell\\DeskFlow', label: 'DeskFlow', multi: true },
+const CTX_VERBS = [
+  { id: 'DeskFlowCapture', label: 'DeskFlow 截图', args: '--action=capture', icon: 0 },
+  { id: 'DeskFlowRecord', label: 'DeskFlow 录屏', args: '--action=record', icon: 0 },
+  { id: 'DeskFlowHistory', label: 'DeskFlow 历史截图', args: '--action=history', icon: 0 },
+  { id: 'DeskFlowClipboard', label: 'DeskFlow 历史剪贴板', args: '--action=clipboard', icon: 0 },
+];
+
+/** 三处右键位置：桌面空白处、文件夹内空白处、任意文件/文件夹 */
+const CTX_ROOTS = [
+  'HKCU\\Software\\Classes\\DesktopBackground\\Shell',
+  'HKCU\\Software\\Classes\\Directory\\Background\\shell',
+  'HKCU\\Software\\Classes\\*\\shell',
 ];
 
 function ctxExe() {
@@ -1513,39 +1568,91 @@ function ctxExe() {
 function runReg(args) {
   return new Promise((resolve) => {
     let out = '';
-    const child = spawn('reg.exe', args, { windowsHide: true });
+    let err = '';
+    let child;
+    try {
+      child = spawn('reg.exe', args, { windowsHide: true });
+    } catch (e) {
+      return resolve({ ok: false, error: String((e && e.message) || e) });
+    }
     child.stdout.on('data', (b) => (out += b.toString()));
-    child.stderr.on('data', (b) => (out += b.toString()));
-    child.on('error', (e) => resolve({ ok: false, error: String(e.message || e) }));
-    child.on('close', (code) => resolve({ ok: code === 0, code, out: out.trim() }));
+    child.stderr.on('data', (b) => (err += b.toString()));
+    child.on('error', (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
+    child.on('close', (code) => resolve({ ok: code === 0, code, out: (out + err).trim() }));
   });
 }
 
-async function installContextMenu(on) {
+/** 把当前用户下的菜单项全部删掉（幂等：不存在的键 reg delete 会返回非 0，忽略即可） */
+async function removeContextMenu() {
   if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持' };
-  const exe = ctxExe();
-  const base = 'HKCU\\Software\\Classes';
-  const verbs = [
-    { id: 'capture', label: '截图', args: '--action=capture' },
-    { id: 'record', label: '录屏', args: '--action=record' },
-    { id: 'history', label: '历史截图', args: '--action=history' },
-    { id: 'clipboard', label: '历史剪贴板', args: '--action=clipboard' },
-  ];
-  if (!on) {
-    for (const c of CTX_CLASSES) await runReg(['delete', base + '\\' + c.key, '/f']);
-    return { ok: true, installed: false };
-  }
-  for (const c of CTX_CLASSES) {
-    await runReg(['add', base + '\\' + c.key, '/ve', '/d', c.label, '/f']);
-    await runReg(['add', base + '\\' + c.key, '/v', 'Icon', '/d', exe, '/f']);
-    if (c.multi) await runReg(['add', base + '\\' + c.key, '/v', 'SubCommands', '/d', '', '/f']);
-    for (const v of verbs) {
-      const sub = `\\shell\\${v.id}`;
-      await runReg(['add', base + '\\' + c.key + sub, '/ve', '/d', v.label, '/f']);
-      await runReg(['add', base + '\\' + c.key + sub + '\\command', '/ve', '/d', `"${exe}" ${v.args}`, '/f']);
+  const results = [];
+  for (const root of CTX_ROOTS) {
+    for (const v of CTX_VERBS) {
+      const key = `${root}\\${v.id}`;
+      const r = await runReg(['delete', key, '/f']);
+      results.push({ key, ok: r.ok });
     }
   }
-  return { ok: true, installed: true };
+  return { ok: true, removed: results.length };
+}
+
+/**
+ * 写入菜单并**逐键回读校验**：写完用 `reg query` 把 command 读回来比对，
+ * 只有真的读得到才向界面回报成功——避免"提示已安装、实际没写进去"。
+ */
+async function installContextMenu(on) {
+  if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持（当前系统是 ' + process.platform + '）' };
+  if (!on) {
+    const r = await removeContextMenu();
+    return { ok: true, installed: false, removed: r.removed || 0 };
+  }
+  const exe = ctxExe();
+  const fail = [];
+  for (const root of CTX_ROOTS) {
+    for (const v of CTX_VERBS) {
+      const key = `${root}\\${v.id}`;
+      const cmd = `"${exe}" ${v.args}`;
+      await runReg(['add', key, '/ve', '/d', v.label, '/f']);
+      await runReg(['add', key, '/v', 'MUIVerb', '/d', v.label, '/f']);
+      await runReg(['add', key, '/v', 'Icon', '/d', exe, '/f']);
+      // 单层动词不要加 SubCommands，避免被当成"空级联"而不显示
+      await runReg(['delete', key, '/v', 'SubCommands', '/f']);
+      await runReg(['add', `${key}\\command`, '/ve', '/d', cmd, '/f']);
+      const back = await runReg(['query', `${key}\\command`, '/ve']);
+      if (!back.ok || !back.out.includes(v.args)) fail.push({ key, reason: back.out || '回读为空' });
+    }
+  }
+  if (fail.length) {
+    return {
+      ok: false,
+      error: `写入 ${CTX_ROOTS.length * CTX_VERBS.length} 项，其中 ${fail.length} 项回读失败（可能被安全软件拦注册表）`,
+      fail,
+    };
+  }
+  return { ok: true, installed: true, count: CTX_ROOTS.length * CTX_VERBS.length };
+}
+
+/** 兜底：把同样的注册表内容导成一个 .reg，用户双击即可导入（程序被安全软件禁止写注册表时用） */
+function exportContextMenuReg() {
+  const exe = ctxExe();
+  const lines = ['Windows Registry Editor Version 5.00', ''];
+  const esc = (t) => String(t).replace(/\\/g, '\\\\');
+  for (const root of CTX_ROOTS) {
+    for (const v of CTX_VERBS) {
+      const key = `${root}\\${v.id}`;
+      lines.push(`[${key}]`);
+      lines.push(`@="${v.label}"`);
+      lines.push(`"MUIVerb"="${v.label}"`);
+      lines.push(`"Icon"="${esc(exe)}"`);
+      lines.push('');
+      lines.push(`[${key}\\command]`);
+      lines.push(`@="\\"${esc(exe)}\\ ${v.args}"`);
+      lines.push('');
+    }
+  }
+  const file = path.join(app.getPath('desktop'), 'DeskFlow-右键菜单.reg');
+  fs.writeFileSync(file, lines.join('\r\n'), 'utf16le');
+  return file;
 }
 
 /**
@@ -1564,8 +1671,9 @@ function handleActionArgv(argv) {
   setTimeout(() => {
     if (action === 'capture') startRegionCapture().catch(() => {});
     else if (action === 'record') requestRecording('full');
-    else if (action === 'history' || action === 'clipboard') send('nav:go', action === 'history' ? 'shots' : 'clipboard');
-  }, 300);
+    else if (action === 'history') send('nav:go', 'shots');
+    else if (action === 'clipboard') send('nav:go', 'clipboard');
+  }, 400);
 }
 
 /* ------------------------- 桌面原生图标显隐 ------------------------- */
@@ -2190,11 +2298,32 @@ function registerIpc() {
       const cfg = store.getConfig();
       store.setConfig(Object.assign({}, cfg, { shellMenu: !!on }));
     }
-    return r.ok ? ok(r) : fail(r.error || '写入注册表失败');
+    return r.ok ? ok(r) : { ok: false, error: r.error || '写入注册表失败', fail: r.fail };
+  });
+  // 回读当前状态：菜单项到底在不在
+  ipcMain.handle('shell:ctxStatus', async () => {
+    if (process.platform !== 'win32') return ok({ supported: false, installed: false });
+    let installed = 0;
+    for (const root of CTX_ROOTS) {
+      for (const v of CTX_VERBS) {
+        const r = await runReg(['query', `${root}\\${v.id}\\command`, '/ve']);
+        if (r.ok) installed += 1;
+      }
+    }
+    return ok({ supported: true, installed, total: CTX_ROOTS.length * CTX_VERBS.length });
+  });
+  ipcMain.handle('shell:ctxExport', async () => {
+    if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持' };
+    try {
+      const file = exportContextMenuReg();
+      return ok({ file });
+    } catch (e) {
+      return fail(e);
+    }
   });
   ipcMain.handle('clip:list', (_e, opts) => ok({ items: clipStore ? clipStore.list(opts || {}) : [] }));
-  ipcMain.handle('clip:copy', (_e, id) => {
-    const r = clipStore ? clipStore.copy(id) : { ok: false };
+  ipcMain.handle('clip:copy', async (_e, id) => {
+    const r = clipStore ? await clipStore.copy(id) : { ok: false, error: '剪贴板服务没起来' };
     return r.ok ? ok(r) : fail(r.error || '复制失败');
   });
   ipcMain.handle('clip:remove', (_e, ids) => ok(clipStore ? clipStore.remove(ids) : { removed: 0 }));
@@ -2244,11 +2373,11 @@ function registerIpc() {
     if (win) win.close();
     return ok({});
   });
-  ipcMain.handle('pin:copy', (_e, imagePath) => {
+  ipcMain.handle('pin:copy', async (_e, imagePath) => {
     try {
-      const img = nativeImage.createFromPath(imagePath);
-      clipboard.writeImage(img);
-      return ok({});
+      const buf = await fsp.readFile(imagePath);
+      const r = await clipImg.writeImageBuffer(buf);
+      return r.ok ? ok({}) : fail(r.error || '复制失败');
     } catch (e) {
       return fail(e);
     }
@@ -2303,6 +2432,17 @@ function registerIpc() {
       if (overlayWindow) overlayWindow.close();
       return fail('没有截图数据');
     }
+    // 从截图覆盖层直接"录这块区域"：关掉覆盖层，把选区交给录制页
+    if (p.action === 'record') {
+      const r = rect || null;
+      settleOverlay(null);
+      if (overlayWindow) overlayWindow.close();
+      if (!r || !r.nw || !r.nh) return fail('选区无效');
+      showMain();
+      setTimeout(() => send('rec:startRequest', { mode: 'region', rect: r }), 250);
+      return ok({ started: true, rect: r });
+    }
+
     const buf = dataUrlToBuffer(p.dataUrl);
 
     // 提取文字：不关覆盖层、不弹成功提示，直接把文字回给截图界面自己展示（微信就是这样）
@@ -2333,9 +2473,7 @@ function registerIpc() {
 
     const cfg = store.getConfig();
     // 不管最后选了什么动作，先把图放进系统剪贴板：截图完就能直接 Ctrl+V
-    try {
-      clipboard.writeImage(nativeImage.createFromBuffer(buf));
-    } catch (_) {}
+    const clipRes = await writeImageToClipboard(buf, { pngPath: path.join(shotService.dirOf(shot.id), 'original.png') });
     try {
       if (p.action === 'save') {
         const res = await dialog.showSaveDialog({
@@ -2354,12 +2492,20 @@ function registerIpc() {
       } else {
         // done：微信式「完成」——已在上面复制到剪贴板，这里只负责提示与后续动作
         if (cfg.shotAfterAction === 'editor') openEditor(shot.id);
-        notify('已截图', `已复制到剪贴板并保存 · ${p.width}×${p.height}`);
+        if (clipRes.ok) notify('已截图', `已复制到剪贴板并保存 · ${p.width}×${p.height}`);
+        else notify('截图已保存，但没复制到剪贴板', clipRes.error || '剪贴板被占用，请再截一次');
       }
     } catch (e) {
       notify('操作失败', (e && e.message) || String(e));
     }
     return ok({ shotId: shot.id, dir: shotService.dirOf(shot.id) });
+  });
+
+  ipcMain.handle('rec:startRect', (_e, rect) => {
+    if (!rect || !rect.nw || !rect.nh) return fail('选区无效');
+    showMain();
+    setTimeout(() => send('rec:startRequest', { mode: 'region', rect }), 200);
+    return ok({});
   });
 
   ipcMain.handle('rec:hudStop', () => {
@@ -2881,6 +3027,15 @@ if (!gotLock) {
     createMainWindow();
     createTray();
 
+    // 右键菜单：默认自动装一次（免管理员），失败不打扰启动，只在设置页显示状态
+    if (process.platform === 'win32' && store.getConfig().shellMenu !== false) {
+      setTimeout(() => {
+        installContextMenu(true).then((r) => {
+          if (!r.ok) console.error('[ctxMenu] install failed', r.error);
+        }).catch(() => {});
+      }, 2500);
+    }
+
     // 冷启动：由右键菜单 / 带 --action= 的快捷方式拉起（进程原本没在跑）
     if (!process.env.DESKFLOW_E2E && !process.env.DESKFLOW_SMOKE_OUT) {
       const actionArg = process.argv.find((a) => typeof a === 'string' && a.startsWith('--action='));
@@ -2916,6 +3071,9 @@ if (!gotLock) {
         recorder,
         openOverlay,
         boards,
+        clipboard,
+        isRecording: () => !!recSession,
+        stopRecordingNow: () => stopRecording(),
         openBoardFloat,
         openDeskLayer,
         closeDeskLayer,

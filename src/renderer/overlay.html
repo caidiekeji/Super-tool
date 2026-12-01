@@ -122,7 +122,9 @@
       .tb-btn:hover { background: #eef1f5; }
       .tb-btn.active { background: #e8f0ff; color: #1667ff; }
       .tb-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-      .tb-sep { width: 1px; height: 20px; background: #e4e7ec; margin: 0 4px; }
+      .tb-btn.rec { color: #f0605f; }
+    .tb-btn.rec:hover { background: rgba(240, 96, 95, .18); }
+    .tb-sep { width: 1px; height: 20px; background: #e4e7ec; margin: 0 4px; }
       .tb-btn.close { color: #e5484d; }
       .tb-btn.ok { color: #12a150; }
       .tb-btn:disabled { opacity: 0.3; cursor: default; background: transparent; }
@@ -167,7 +169,7 @@
   <body>
     <img id="bg" alt="" />
     <canvas id="cv"></canvas>
-    <div id="hint">拖动框选区域 · Enter 完成 · Esc 取消</div>
+    <div id="hint">拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消</div>
     <div id="capInfo"></div>
     <div id="sizeTip"></div>
     <input id="textInput" spellcheck="false" />
@@ -184,6 +186,7 @@
       <button class="tb-btn" id="tbUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5" /><path d="M4 12h9a5 5 0 0 1 0 10h-3" /></svg></button>
       <span class="tb-sep"></span>
       <button class="tb-btn" id="tbSave" title="另存为文件"><svg viewBox="0 0 24 24"><path d="M12 4v10" /><path d="M8 10l4 4 4-4" /><path d="M5 19h14" /></svg></button>
+      <button class="tb-btn rec" id="tbRecord" title="录这段区域 (Ctrl+R)"><svg viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="14" height="13" rx="2.5" /><path d="M16.5 10.5l5-3v9l-5-3z" /></svg></button>
       <button class="tb-btn" id="tbPin" title="钉在桌面"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3-1-5Z" /><path d="M12 12v8" /></svg></button>
       <button class="tb-btn" id="tbOcr" title="提取文字 (Ctrl+T)"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /><path d="M9 10h6M12 10v5" /></svg></button>
       <button class="tb-btn" id="tbEdit" title="在编辑器里继续标注"><svg viewBox="0 0 24 24"><path d="M4 16.5V20h3.5L18 9.5 14.5 6 4 16.5Z" /><path d="M13 7.5l3.5 3.5" /></svg></button>
@@ -666,6 +669,7 @@
         } else if (id === 'tbSave') act('save');
         else if (id === 'tbPin') act('pin');
         else if (id === 'tbOcr') runOcrPanel();
+        else if (id === 'tbRecord') act('record');
         else if (id === 'tbEdit') act('edit');
         else if (id === 'tbCancel') cancel();
         else if (id === 'tbDone') act('done');
@@ -770,6 +774,11 @@
         }
       });
 
+      function recordSel() {
+        if (!state.sel || state.sel.w < 40 || state.sel.h < 30) return;
+        act('record');
+      }
+
       function cancel() {
         window.api.overlayCancel();
       }
@@ -820,6 +829,10 @@
         }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
           if (state.sel) act('done');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+          if (state.sel && mode !== 'select') recordSel();
           return;
         }
         const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };

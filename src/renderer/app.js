@@ -153,7 +153,7 @@ function switchView(view) {
   if (view === 'shots') loadShots();
   if (view === 'record') loadRecordings();
   if (view === 'history') loadHistory();
-  if (view === 'settings') loadSettings();
+  if (view === 'settings') { loadSettings(); refreshCtxState(); }
   if (view === 'clipboard') loadClipboard();
 }
 
@@ -1403,6 +1403,8 @@ function setShotSelectMode(on) {
   $('#btnShotSelect').textContent = shotSelectMode ? '退出批量' : '批量管理';
   $('#btnShotDelete').classList.toggle('hidden', !shotSelectMode);
   $('#btnShotClear').classList.toggle('hidden', !shotSelectMode);
+  $('#btnShotAll').classList.toggle('hidden', !shotSelectMode);
+  $('#btnShotAll').textContent = '全选';
   loadHistory();
 }
 
@@ -1449,15 +1451,36 @@ async function loadHistory() {
 
 $('#historyFilter').addEventListener('change', loadHistory);
 $('#btnShotSelect').addEventListener('click', () => setShotSelectMode(!shotSelectMode));
+async function refreshCtxState() {
+  try {
+    const r = await API.ctxMenuStatus();
+    const el = $('#ctxState');
+    if (!el) return;
+    if (!r || !r.ok || !r.supported) {
+      el.textContent = '当前系统不支持（仅 Windows）';
+      return;
+    }
+    el.textContent = r.installed === r.total
+      ? `已安装 ${r.installed}/${r.total} 项`
+      : r.installed > 0
+        ? `部分安装 ${r.installed}/${r.total} 项，建议点「安装（重新写入）」`
+        : '未安装';
+  } catch (_) {}
+}
 $('#btnCtxInstall').addEventListener('click', async () => {
   const r = await API.ctxMenuInstall(true);
-  toast(r && r.ok ? '已加入右键菜单：桌面空白处与文件右键都能看到' : (r && r.error) || '安装失败', r && r.ok ? 'ok' : 'bad', 5000);
-  if (r && r.ok) $('#ctxState').textContent = '已安装';
+  if (r && r.ok) toast(`已写入右键菜单 ${r.count || ''} 项，桌面空白处右键试试`, 'ok', 5000);
+  else toast((r && r.error) || '安装失败', 'bad', 6000);
+  refreshCtxState();
+});
+$('#btnCtxExport').addEventListener('click', async () => {
+  const r = await API.ctxMenuExport();
+  toast(r && r.ok ? '已导出到桌面：DeskFlow-右键菜单.reg（双击导入）' : (r && r.error) || '导出失败', r && r.ok ? 'ok' : 'bad', 6000);
 });
 $('#btnCtxRemove').addEventListener('click', async () => {
   const r = await API.ctxMenuInstall(false);
   toast(r && r.ok ? '已从右键菜单移除' : (r && r.error) || '移除失败', r && r.ok ? 'ok' : 'bad');
-  if (r && r.ok) $('#ctxState').textContent = '未安装';
+  refreshCtxState();
 });
 $('#historyList').addEventListener('change', (e) => {
   const cb = e.target.closest('[data-pick]');
@@ -1467,6 +1490,14 @@ $('#historyList').addEventListener('change', (e) => {
   else shotPicked.delete(id);
   const row = cb.closest('.tl-item');
   if (row) row.classList.toggle('picked', cb.checked);
+});
+$('#btnShotAll').addEventListener('click', () => {
+  const all = state.shots || [];
+  const allPicked = all.length > 0 && all.every((s) => shotPicked.has(s.id));
+  shotPicked.clear();
+  if (!allPicked) all.forEach((s) => shotPicked.add(s.id));
+  $('#btnShotAll').textContent = allPicked ? '全选' : '取消全选';
+  loadHistory();
 });
 $('#btnShotDelete').addEventListener('click', async () => {
   if (!shotPicked.size) return toast('先勾选要删除的截图', 'warn');
@@ -1902,13 +1933,19 @@ function stopAllTracks() {
   rec.micStream = null;
 }
 
-async function startRecording(mode) {
+async function startRecording(mode, presetRect) {
   if (rec.id) return toast('已经在录制中');
   const fps = Number(state.config.recFps) || 30;
   let rect = null;
-  if (mode === 'region') {
+  if (mode === 'region' && presetRect) {
+    // 从截图覆盖层直接进来：选区已经框好了，不再弹一次框选
+    rect = presetRect;
+  } else if (mode === 'region') {
     const r = await API.overlayRegion();
-    if (!r.ok) return; // 用户取消
+    if (!r.ok) {
+      if (r.cancelled) toast('已取消录制', 'info');
+      return;
+    }
     rect = r.rect;
   }
 
@@ -2423,7 +2460,7 @@ async function init() {
   });
   API.on('rec:startRequest', async (p) => {
     try {
-      await startRecording((p && p.mode) || 'full');
+      await startRecording((p && p.mode) || 'full', (p && p.rect) || null);
     } catch (e) {
       toast('无法直接开始录制，请在「录屏」页点按钮：' + (e.message || e), 'warn');
       switchView('record');

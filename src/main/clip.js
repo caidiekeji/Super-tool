@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { clipboard, nativeImage } = require('electron');
+const clipImg = require('./clipboard-image');
 
 const MAX_ITEMS = 100;
 const MAX_TEXT = 8000;
@@ -49,19 +50,22 @@ class ClipStore {
     return rows.slice(0, Math.min(MAX_ITEMS, Number(limit) || MAX_ITEMS));
   }
 
-  /** 读一次系统剪贴板，有变化就入库 */
-  poll() {
+  /** 读一次系统剪贴板，有变化就入库（图片走兼容层：新 Electron 没有 readImage） */
+  async poll() {
     let kind = 'text';
     let text = '';
     let image = null;
     try {
-      const img = clipboard.readImage();
-      if (img && !img.isEmpty()) {
+      const pngBuf = await clipImg.readImageBuffer();
+      if (pngBuf && pngBuf.length) {
         kind = 'image';
-        image = img;
-      } else {
-        text = clipboard.readText() || '';
+        image = nativeImage.createFromBuffer(pngBuf);
+        if (!image || image.isEmpty()) {
+          kind = 'text';
+          image = null;
+        }
       }
+      if (kind === 'text') text = clipboard.readText() || '';
     } catch (_) {
       return null;
     }
@@ -108,12 +112,13 @@ class ClipStore {
     });
   }
 
-  copy(id) {
+  async copy(id) {
     const row = this.items.find((x) => x.id === id);
     if (!row) return { ok: false, error: '条目不存在' };
     try {
       if (row.kind === 'image' && row.file && fs.existsSync(row.file)) {
-        clipboard.writeImage(nativeImage.createFromPath(row.file));
+        const r = await clipImg.writeImageBuffer(fs.readFileSync(row.file));
+        if (!r.ok) return { ok: false, error: r.error || '写入剪贴板失败' };
       } else {
         clipboard.writeText(row.text || '');
       }
@@ -162,9 +167,12 @@ class ClipStore {
   startWatch(intervalMs = 900) {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      try {
-        this.poll();
-      } catch (_) {}
+      // 上一轮还没跑完就跳过，避免图片读一半被打断
+      if (this.busy) return;
+      this.busy = true;
+      Promise.resolve(this.poll()).catch(() => {}).then(() => {
+        this.busy = false;
+      });
     }, intervalMs);
   }
 

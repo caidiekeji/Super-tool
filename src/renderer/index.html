@@ -21,12 +21,6 @@
           <span class="tb-sub">桌面效率工作台</span>
         </div>
 
-        <div class="tb-hints no-drag">
-          <span class="hint-chip"><kbd>Alt</kbd><kbd>A</kbd> 截图</span>
-          <span class="hint-chip"><kbd>Alt</kbd><kbd>W</kbd> 钉图</span>
-          <span class="hint-chip"><kbd>Alt</kbd><kbd>R</kbd> 停止录制</span>
-        </div>
-
         <div class="tb-right no-drag">
           <span class="privacy-pill"><i class="dot"></i>本地运行 · 不上传</span>
           <button class="icon-btn" id="btnTheme" title="切换明暗主题" aria-label="切换明暗主题">
@@ -307,7 +301,7 @@
             </div>
             <div class="section-head">
               <h2>最近截图</h2>
-              <span class="hint">保存后自动 OCR 并入索引，可在「搜索」里按文字找到</span>
+              <span class="hint">截图完自动进系统剪贴板（直接 Ctrl+V）+ 自动 OCR 入索引；框选后按 <kbd>Ctrl</kbd>+<kbd>R</kbd> 或点工具栏红色摄像机，就能直接录这块区域</span>
             </div>
             <div class="shot-grid" id="shotGrid"></div>
           </section>
@@ -377,6 +371,7 @@
                   <option value="window">窗口截图</option>
                 </select>
                 <button class="btn ghost" id="btnShotSelect">批量管理</button>
+                <button class="btn ghost hidden" id="btnShotAll">全选</button>
                 <button class="btn danger hidden" id="btnShotDelete">删除所选</button>
                 <button class="btn ghost hidden" id="btnShotClear">清空历史</button>
               </div>
@@ -481,10 +476,12 @@
                 <h3>Windows 右键菜单</h3>
                 <p class="hint">在桌面空白处和文件上右键，多出「截图 / 录屏 / 历史截图 / 历史剪贴板」四项。写的是当前用户的 HKCU 注册表，不需要管理员权限，随时可移除；它不是 COM 外壳扩展，不会拖慢资源管理器。</p>
                 <div class="row">
-                  <button class="btn small primary" id="btnCtxInstall">安装到右键菜单</button>
-                  <button class="btn small ghost" id="btnCtxRemove">从右键菜单移除</button>
-                  <span class="hint" id="ctxState"></span>
+                  <button class="btn small primary" id="btnCtxInstall">安装（重新写入）</button>
+                  <button class="btn small ghost" id="btnCtxRemove">移除</button>
+                  <button class="btn small ghost" id="btnCtxExport">导出 .reg 到桌面</button>
+                  <span class="hint" id="ctxState">检测中…</span>
                 </div>
+                <p class="hint">装好后：桌面空白处右键 → 菜单里直接出现「DeskFlow 截图 / 录屏 / 历史截图 / 历史剪贴板」四项（Win11 可能在「显示更多选项」或 Shift+F10 里）。如果提示回读失败，点「导出 .reg 到桌面」再双击导入即可。</p>
               </div>
 
               <div class="card setting span-2">

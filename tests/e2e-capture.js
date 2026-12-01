@@ -10,7 +10,7 @@ const OUT = process.env.DESKFLOW_E2E_OUT || '/tmp/deskflow-e2e';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 module.exports = async function run(ctx) {
-  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay, boards, openBoardFloat, openDeskLayer, closeDeskLayer } = ctx;
+  const { app, BrowserWindow, startRegionCapture, startFullscreenCapture, createPinWindow, shotService, openOverlay, boards, openBoardFloat, openDeskLayer, closeDeskLayer, clipboard, isRecording, stopRecordingNow } = ctx;
   fs.mkdirSync(OUT, { recursive: true });
   const results = {};
   const log = [];
@@ -111,6 +111,46 @@ module.exports = async function run(ctx) {
     await wait(1500);
     const latest = shotService.list({ limit: 1 })[0];
     return { overlayState: state, toolbar: toolbarState, annoRedPixels: annoPixels, resOk: res && res.ok, shot: latest && { id: latest.id, w: latest.width, h: latest.height, exists: latest.exists } };
+  });
+
+  /* 1.5 剪贴板：区域截图后必须能直接 Ctrl+V（读回系统剪贴板校验，不看提示文案） */
+  await step('clipboard', async () => {
+    const clipImg = require('../src/main/clipboard-image');
+    const buf = await clipImg.readImageBuffer();
+    const latest = shotService.list({ limit: 1 })[0] || {};
+    const img = buf ? require('electron').nativeImage.createFromBuffer(buf) : null;
+    const size = img && !img.isEmpty() ? img.getSize() : { width: 0, height: 0 };
+    return {
+      empty: !buf,
+      bytes: buf ? buf.length : 0,
+      w: size.width,
+      h: size.height,
+      shot: { w: latest.width, h: latest.height },
+      matched: !!size.width && size.width === latest.width && size.height === latest.height,
+    };
+  });
+
+  /* 1.8 截图覆盖层里「录这块区域」：不该再弹一次框选，直接开始录 */
+  await step('recordFromOverlay', async () => {
+    if (isRecording()) stopRecordingNow();
+    await wait(300);
+    startRegionCapture();
+    await wait(2200);
+    const overlay = BrowserWindow.getAllWindows().find((w) => /overlay\.html/.test(w.webContents.getURL()));
+    if (!overlay) throw new Error('OVERLAY_NOT_CREATED');
+    await overlay.webContents.executeJavaScript(`(() => {
+      const cv = document.getElementById('cv');
+      const o = (x, y) => ({ bubbles: true, clientX: x, clientY: y, pointerId: 3, button: 0, buttons: 1 });
+      cv.dispatchEvent(new PointerEvent('pointerdown', o(200, 160)));
+      cv.dispatchEvent(new PointerEvent('pointermove', o(700, 520)));
+      cv.dispatchEvent(new PointerEvent('pointerup', o(700, 520)));
+    })()`, true);
+    await wait(400);
+    const hasBtn = await overlay.webContents.executeJavaScript(`!!document.getElementById('tbRecord')`);
+    await overlay.webContents.executeJavaScript(`document.getElementById('tbRecord').click()`, true).catch(() => {});
+    await wait(2500);
+    const rec = require('child_process'); // 占位，避免未使用告警
+    return { hasButton: hasBtn, recordingStarted: isRecording(), overlayClosed: !BrowserWindow.getAllWindows().some((w) => /overlay\.html/.test(w.webContents.getURL())) };
   });
 
   /* 2. 编辑器 */
