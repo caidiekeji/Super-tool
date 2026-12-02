@@ -2463,7 +2463,11 @@ async function bindAutoLaunch() {
       state.textContent = r.error || '当前系统不支持（仅 Windows 安装版可用）';
       state.dataset.state = 'off';
     } else {
-      state.textContent = on ? '已写入系统登录项：下次开机静默进入托盘' : '未开启：只能手动启动';
+      state.textContent = on
+        ? '已写入系统登录项：下次开机静默进入托盘'
+        : r && r.error
+          ? '未写入：系统未确认，可按提示手动开启'
+          : '未开启：只能手动启动';
       state.dataset.state = on ? 'on' : 'off';
     }
   };
@@ -2474,7 +2478,10 @@ async function bindAutoLaunch() {
     b.addEventListener('click', async () => {
       const want = b.dataset.auto === 'on';
       const r = await API.autoLaunch(want);
-      paint(Object.assign({ enabled: want }, r));
+      // 只认主进程回读到的真实状态：不能拿"想设成什么"去画界面，
+      // 否则会出现"文案说已写入、toast 说没成功"的自相矛盾
+      const truth = r && typeof r.openAtLogin === 'boolean' ? r.openAtLogin : !!(r && r.ok && want);
+      paint({ enabled: truth, supported: r && r.supported, error: r && r.error });
       if (r && r.ok) toast(want ? '已加入开机启动，登录后静默在托盘' : '已取消开机启动', 'ok');
       else toast((r && r.error) || '设置失败', 'danger');
     })

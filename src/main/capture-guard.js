@@ -36,9 +36,34 @@ function isMostlyBlack(stats, opts = {}) {
 }
 
 /**
- * 全局快捷键必须是"组合键"：只有 Shift 或什么都没有的键位（Shift+Z、F8、字母）
- * 会被 globalShortcut 抢走全系统输入 —— 用户打字按 Shift+Z 都会触发截图。
+ * 注册成全局热键就等于"抢走全系统的这个按键"。所以下面两类必须拒绝：
+ *  1) 只有 Shift / 没有硬修饰键的组合（Shift+Z、F8）：正常打字都会触发；
+ *  2) 系统与通用编辑快捷键（Ctrl+C/V/X/Z/A/S/F…）：截图工具占了 Ctrl+X，
+ *     用户在任何一个软件里剪切都会变成截图 —— 这是"静默破坏别人功能"，必须挡住。
  */
+const RESERVED = new Set([
+  'control+c', 'control+v', 'control+x', 'control+z', 'control+a', 'control+s',
+  'control+f', 'control+p', 'control+n', 'control+o', 'control+w', 'control+t',
+  'control+r', 'control+d', 'control+g', 'control+h', 'control+j', 'control+k',
+  'control+l', 'control+u', 'control+y', 'control+b', 'control+i', 'control+m',
+  'control+1', 'control+2', 'control+3', 'control+4', 'control+5',
+  'control+shift+c', 'control+shift+v',
+  'alt+f4', 'alt+tab', 'alt+esc', 'alt+space',
+]);
+
+/** 归一化：Control/ctrl → control，Super/Win/Command → super，修饰键排序，键名小写 */
+function canonicalAccel(accel) {
+  const parts = String(accel || '').split('+').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) return '';
+  const key = parts[parts.length - 1];
+  const mods = parts.slice(0, -1).map((m) => {
+    if (m === 'control' || m === 'ctrl' || m === 'cmdorctrl') return 'control';
+    if (m === 'super' || m === 'win' || m === 'meta' || m === 'command' || m === 'cmd') return 'super';
+    return m;
+  });
+  mods.sort();
+  return mods.concat(key).join('+');
+}
 function checkAccel(accel) {
   const a = String(accel || '').trim();
   if (!a) return { ok: false, error: '快捷键不能为空' };
@@ -47,6 +72,10 @@ function checkAccel(accel) {
   const mods = parts.slice(0, -1).map((s) => s.toLowerCase());
   const hasHard = mods.some((m) => m === 'control' || m === 'ctrl' || m === 'alt' || m === 'super' || m === 'command' || m === 'meta' || m === 'win');
   if (!hasHard) return { ok: false, error: '只用 Shift 的组合会抢走正常打字，请加上 Ctrl / Alt / Win' };
+  const canon = canonicalAccel(a);
+  if (RESERVED.has(canon)) {
+    return { ok: false, error: `${a} 是系统/通用编辑快捷键，注册后全系统的这个操作都会变成截图，请换成带 Shift 的组合` };
+  }
   return { ok: true, accel: a };
 }
 
@@ -55,4 +84,4 @@ function needsMigration(accel) {
   return !r.ok;
 }
 
-module.exports = { lumaStats, isMostlyBlack, checkAccel, needsMigration };
+module.exports = { lumaStats, isMostlyBlack, checkAccel, needsMigration, canonicalAccel, RESERVED };

@@ -1,6 +1,6 @@
 {
   "name": "deskflow",
-  "version": "1.13.3",
+  "version": "1.13.4",
   "description": "DeskFlow 桌面效率工作台 - 可逆文件整理 + 截图 OCR 索引 + 屏幕录制",
   "main": "src/main/index.js",
   "author": "DeskFlow",

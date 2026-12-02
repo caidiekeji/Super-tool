@@ -64,17 +64,75 @@ function notify(title, body) {
  * 关键点：登录启动必须带 `--hidden`，否则每次开机都会把工作台窗口弹出来。
  * 写完立刻回读，避免"界面显示已开启、系统里其实没写进去"（安全软件会静默拦截）。
  */
-function loginItemState() {
+/**
+ * 登录项状态读取。
+ *
+ * 坑：Windows 上 Electron 的 `getLoginItemSettings()` **不带参数时，会用"当前进程的启动参数"去比对**。
+ * 我们写入的是 `exe --hidden`，而当前进程是用户双击启动（没有 --hidden），于是回读永远是
+ * openAtLogin=false —— 界面就会误报"系统没有接受这次设置"，其实注册表早就写进去了。
+ * 正确的读法是带上同样的 path/args，并且再看 launchItems，最后用注册表兜底。
+ */
+function loginItemStateSync() {
   if (process.platform !== 'win32') return { supported: false, openAtLogin: false };
   try {
-    const st = app.getLoginItemSettings();
-    return { supported: true, openAtLogin: !!st.openAtLogin, executable: st.executableWillLaunchAtLogin !== false };
+    const withArgs = app.getLoginItemSettings({ path: process.execPath, args: ['--hidden'] });
+    const items = Array.isArray(withArgs.launchItems) ? withArgs.launchItems : [];
+    const self = items.find((it) => String(it.path || '').toLowerCase() === String(process.execPath).toLowerCase());
+    const on = !!(withArgs.openAtLogin || (self && self.enabled));
+    return { supported: true, openAtLogin: on };
   } catch (_) {
-    return { supported: false, openAtLogin: false };
+    return { supported: true, openAtLogin: false };
   }
 }
 
-function setAutoLaunch(enabled, hiddenArg = '--hidden') {
+/** 注册表兜底：直接看 HKCU\...\Run 里有没有我们这条 */
+async function loginItemInRegistry() {
+  if (process.platform !== 'win32') return false;
+  const r = await runReg(['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run']);
+  if (!r || !r.ok) return false;
+  const exe = String(process.execPath).toLowerCase();
+  return String(r.out || '').toLowerCase().includes(exe);
+}
+
+const LOGIN_VALUE = 'DeskFlow';
+const LOGIN_RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+
+/** 直接查我们这条 value：比"扫整个 Run 找 exe 路径"更准，也不会被别的同名项干扰 */
+async function loginItemValue() {
+  if (process.platform !== 'win32') return { exists: false };
+  const r = await runReg(['query', LOGIN_RUN_KEY, '/v', LOGIN_VALUE]);
+  if (!r || !r.ok) return { exists: false };
+  const out = String(r.out || '');
+  const exe = String(process.execPath);
+  return { exists: out.toLowerCase().includes(exe.toLowerCase()), out };
+}
+
+async function loginItemState() {
+  if (process.platform !== 'win32') return { supported: false, openAtLogin: false };
+  const sync = loginItemStateSync();
+  if (sync.openAtLogin) return sync;
+  // 参数比对失败时不要立刻下结论：注册表里有就算开了
+  const v = await loginItemValue().catch(() => ({ exists: false }));
+  if (v.exists) return { supported: true, openAtLogin: true };
+  const inReg = await loginItemInRegistry().catch(() => false);
+  return { supported: true, openAtLogin: !!inReg };
+}
+
+/** 兜底：绕过 Electron 直接写 HKCU\\...\\Run（安全软件更常见的做法是"放行一次注册表写入"） */
+async function writeLoginItemDirect(enabled) {
+  if (process.platform !== 'win32') return { ok: false };
+  const exe = process.execPath;
+  if (enabled) {
+    const data = `"${exe}" --hidden`;
+    const r = await runReg(['add', LOGIN_RUN_KEY, '/v', LOGIN_VALUE, '/t', 'REG_SZ', '/d', data, '/f']);
+    return { ok: !!r.ok, error: r.ok ? '' : r.out };
+  }
+  const r = await runReg(['delete', LOGIN_RUN_KEY, '/v', LOGIN_VALUE, '/f']);
+  const absent = /unable to find|找不到|无法找到/i.test(String(r.out || ''));
+  return { ok: !!r.ok || absent, error: r.ok ? '' : r.out };
+}
+
+async function setAutoLaunch(enabled, hiddenArg = '--hidden') {
   if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持开机自启', supported: false };
   if (!app.isPackaged) {
     return { ok: false, error: '开发模式不写登录项（打包安装后可用）', supported: false };
@@ -88,9 +146,22 @@ function setAutoLaunch(enabled, hiddenArg = '--hidden') {
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e), supported: true };
   }
-  const st = loginItemState();
+  // 回读：参数一致的 openAtLogin → launchItems → 注册表，三者任一命中就认为成功。
+  // 都不行就绕过 Electron 直接写 Run 键再验一次 —— 这一步能覆盖"系统或安全软件只拦了 API"的情况。
+  let st = await loginItemState();
   if (!!st.openAtLogin !== !!enabled) {
-    return { ok: false, error: '系统没有接受这次设置（可能被安全软件拦截），请手动在「任务管理器 → 启动」里开启', supported: true, openAtLogin: st.openAtLogin };
+    await writeLoginItemDirect(!!enabled).catch(() => {});
+    st = await loginItemState();
+  }
+  if (!!st.openAtLogin !== !!enabled) {
+    return {
+      ok: false,
+      error: enabled
+        ? '系统没有接受这次设置（可能被安全软件拦截）。已尝试写入登录项，请到「任务管理器 → 启动」里确认 DeskFlow 是否存在'
+        : '取消失败：登录项还在，请到「任务管理器 → 启动」里手动禁用',
+      supported: true,
+      openAtLogin: st.openAtLogin,
+    };
   }
   return { ok: true, supported: true, openAtLogin: st.openAtLogin };
 }
@@ -1292,9 +1363,9 @@ function buildTrayMenu() {
     {
       label: '开机自动启动（静默到托盘）',
       type: 'checkbox',
-      checked: !!loginItemState().openAtLogin,
-      click: (item) => {
-        const r = setAutoLaunch(!!item.checked);
+      checked: !!loginItemStateSync().openAtLogin,
+      click: async (item) => {
+        const r = await setAutoLaunch(!!item.checked);
         if (r.ok) {
           store.setConfig({ autoLaunch: !!item.checked });
           store.flush && store.flush();
@@ -2236,16 +2307,17 @@ function registerIpc() {
     return ok({ at: bootPhases && bootPhases.firstPaint });
   });
 
-  ipcMain.handle('app:autoLaunch', (_e, enabled) => {
+  ipcMain.handle('app:autoLaunch', async (_e, enabled) => {
     if (typeof enabled === 'boolean') {
-      const r = setAutoLaunch(enabled);
+      const r = await setAutoLaunch(enabled);
       if (r.ok) {
         store.setConfig({ autoLaunch: enabled });
         store.flush && store.flush();
       }
       return r.ok ? ok(Object.assign({ enabled }, r)) : Object.assign({ ok: false }, r);
     }
-    return ok(Object.assign({ enabled: loginItemState().openAtLogin }, loginItemState()));
+    const st = await loginItemState();
+    return ok(Object.assign({ enabled: st.openAtLogin }, st));
   });
 
   ipcMain.handle('config:set', (_e, patch) => {
@@ -3299,13 +3371,14 @@ if (!gotLock) {
       const curHk = Object.assign({}, cur.hotkeys || {});
       const badKeys = Object.keys(HOTKEY_DEFAULTS).filter((k) => curHk[k] && !guard.checkAccel(curHk[k]).ok);
       if (badKeys.length) {
+        const before = badKeys.map((k) => `${k === 'capture' ? '截图' : k === 'pin' ? '钉图' : '停止录制'}=${curHk[k]}`).join('、');
         badKeys.forEach((k) => {
           curHk[k] = HOTKEY_DEFAULTS[k];
         });
         store.setConfig({ hotkeys: curHk, hotkey: curHk.capture });
         store.flush && store.flush();
         setTimeout(() => {
-          notify('快捷键已修正', `「${badKeys.map((k) => k).join(' / ')}」里只有 Shift 的组合会抢走正常打字，已恢复默认（截图 ${curHk.capture}）`);
+          notify('快捷键已修正', `${before} 会抢走系统或正常打字，已恢复为默认（截图 ${curHk.capture}）`);
         }, 1200);
       }
     } catch (_) {}

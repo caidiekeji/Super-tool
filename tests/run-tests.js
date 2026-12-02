@@ -338,6 +338,12 @@ function write(p, content) {
     assert.strictEqual(guard.checkAccel('').ok, false);
     assert.strictEqual(guard.needsMigration('Shift+Z'), true);
     assert.strictEqual(guard.needsMigration('Alt+A'), false);
+    // 系统/通用编辑快捷键不能被抢：Ctrl+X 截图 = 全系统的剪切都变截图
+    assert.strictEqual(guard.checkAccel('Ctrl+X').ok, false);
+    assert.strictEqual(guard.checkAccel('Control+C').ok, false);
+    assert.strictEqual(guard.checkAccel('Control+V').ok, false);
+    assert.strictEqual(guard.checkAccel('Control+Shift+X').ok, true, '带 Shift 的组合应放行');
+    assert.strictEqual(guard.canonicalAccel('Ctrl+Shift+X'), 'control+shift+x');
   });
 
   await test('哈希：BLAKE3 输出稳定且为 64 位十六进制', () => {
