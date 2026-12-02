@@ -16,7 +16,8 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
-const { hashFileSync } = require('./hash');
+const crypto = require('crypto');
+const { hashFile } = require('./hash');
 const { pickRule, validateRule } = require('./rules');
 
 const IGNORED_NAMES = new Set(['.ds_store', 'desktop.ini', 'thumbs.db', '$recycle.bin', 'system volume information', '.git']);
@@ -24,6 +25,26 @@ const UNMATCHED_FOLDER = '其他';
 
 function extOf(name) {
   return path.extname(name).replace(/^\./, '').toLowerCase();
+}
+
+/** 把系统错误翻译成用户能行动的中文；原始错误仍保留在 cause 里 */
+function friendlyFsError(e) {
+  const code = e && e.code;
+  const map = {
+    EACCES: '没有权限访问这个文件或目录',
+    EPERM: '没有权限，或文件正被其他程序占用',
+    EBUSY: '文件正被其他程序占用，请关闭后重试',
+    ENOSPC: '目标磁盘空间不足',
+    ENAMETOOLONG: '路径过长，请缩短文件名或开启 Windows 长路径支持',
+    ENOENT: '文件或目录不存在',
+    EEXIST: '目标已存在，未覆盖',
+    EIO: '读写失败，文件可能被占用或位于 OneDrive 占位文件上',
+  };
+  const text = map[code] || (e && e.message) || String(e);
+  const err = new Error(text);
+  err.code = code;
+  if (e && e.needsRecovery) err.needsRecovery = true;
+  return err;
 }
 
 async function walk(dir, depth, acc, skipped) {
@@ -186,16 +207,97 @@ function buildPlan({ rootDir, files, rules, mode = 'move' }) {
   return { items, summary, ruleErrors };
 }
 
-async function moveFile(src, dst) {
+async function ensureFreeSpace(dir, size) {
+  if (typeof fsp.statfs !== 'function') return;
+  try {
+    const st = await fsp.statfs(dir);
+    const free = Number(st.bavail) * Number(st.bsize);
+    // 留 8MB 余量，避免复制到一半把磁盘写满
+    if (Number.isFinite(free) && free < Number(size) + 8 * 1024 * 1024) {
+      const err = new Error('目标磁盘空间不足');
+      err.code = 'ENOSPC';
+      throw err;
+    }
+  } catch (e) {
+    if (e && e.code === 'ENOSPC') throw e;
+    // 某些文件系统不支持 statfs：不做空间预检，交给 copyFile 报错
+  }
+}
+
+/**
+ * 移动文件。同盘 rename 原子完成；跨盘时先复制到目标目录的临时文件，
+ * fsync + 大小/哈希校验后再原子改名，最后才删源文件。
+ * 任一步失败都不会留下半截目标文件，也不会覆盖已存在的目标。
+ */
+async function moveFile(src, dst, { expectedHash = null } = {}) {
+  let st;
+  try {
+    st = await fsp.lstat(src);
+  } catch (e) {
+    throw friendlyFsError(e);
+  }
+  if (st.isDirectory()) {
+    const err = new Error('暂不直接移动文件夹');
+    err.code = 'EISDIR';
+    throw err;
+  }
+
+  if (fs.existsSync(dst)) {
+    const err = new Error('目标已存在，未覆盖');
+    err.code = 'EEXIST';
+    throw err;
+  }
+
   try {
     await fsp.rename(src, dst);
+    return { method: 'rename' };
   } catch (e) {
-    if (e.code === 'EXDEV') {
-      await fsp.copyFile(src, dst);
-      await fsp.unlink(src);
-    } else {
-      throw e;
+    if (e.code !== 'EXDEV') throw friendlyFsError(e);
+  }
+
+  // 跨盘：copy -> fsync -> verify -> rename -> unlink(src)
+  await fsp.mkdir(path.dirname(dst), { recursive: true });
+  await ensureFreeSpace(path.dirname(dst), st.size);
+  const tmp = path.join(
+    path.dirname(dst),
+    `.${path.basename(dst)}.deskflow-${process.pid}-${crypto.randomBytes(4).toString('hex')}.part`
+  );
+  try {
+    await fsp.copyFile(src, tmp, fs.constants.COPYFILE_EXCL);
+    const fh = await fsp.open(tmp, 'r+');
+    try {
+      await fh.sync();
+    } finally {
+      await fh.close();
     }
+    const copied = await fsp.stat(tmp);
+    if (copied.size !== st.size) throw new Error('复制后大小校验失败');
+    if (expectedHash) {
+      const got = await hashFile(tmp);
+      if (got !== expectedHash) throw new Error('复制后内容校验失败');
+    }
+    if (fs.existsSync(dst)) throw new Error('目标已存在，未覆盖');
+    await fsp.rename(tmp, dst);
+    try {
+      await fsp.unlink(src);
+    } catch (e) {
+      // 目标已完整落盘，但源文件删不掉（被占用）：把目标撤掉，保持“要么原样、要么移动完成”
+      try {
+        await fsp.unlink(dst);
+      } catch (_) {}
+      const err = new Error('原文件被占用，无法删除，本次移动已取消');
+      err.code = 'EBUSY';
+      // 目标删除也失败时，源和目标会同时存在；保留 preparing 让下次撤销/恢复去核对
+      err.needsRecovery = fs.existsSync(dst) && fs.existsSync(src);
+      throw err;
+    }
+    return { method: 'copy' };
+  } catch (e) {
+    throw friendlyFsError(e);
+  } finally {
+    try {
+      await fsp.unlink(tmp);
+    } catch (_) {}
   }
 }
 
@@ -206,7 +308,104 @@ function journalDir(appDataDir) {
 }
 
 /**
- * A-1/A-3 执行：逐条写入 operations 与 JSON 批次日志
+ * 崩溃恢复：把上次中断留下的 preparing / rolling_back 操作落到确定状态。
+ * - 移动已完成（目标在、源不在）→ done
+ * - 移动未开始（源在、目标不在）→ failed
+ * - 两端都在且内容一致 → 完成剩余的一步（删源或删目标），再落状态
+ * - 两端内容不一致 / 两端都不在 → failed，绝不猜测、绝不覆盖
+ */
+async function recoverBatchOperations({ store, batchId }) {
+  const ops = store.opsOfBatch(batchId).filter((o) => o.status === 'preparing' || o.status === 'rolling_back');
+  let repaired = 0;
+  let unresolved = 0;
+  for (const op of ops) {
+    try {
+      if (op.status === 'preparing' && op.op_type === 'virtual_assign') {
+        const m = /^category:(\d+)$/.exec(op.dst_path || '');
+        const file = store.findFileByPath(op.src_path);
+        const members = m ? store.membersOf(Number(m[1])) || [] : [];
+        const joined = Boolean(file && members.some((x) => x.file_id === file.id));
+        store.updateOperation(op.id, joined ? { status: 'done', error: null } : { status: 'failed', error: '中断时未完成分类' });
+        if (joined) repaired += 1;
+        else unresolved += 1;
+        continue;
+      }
+
+      const dst = op.dst_path;
+      const src = op.src_path;
+      const srcExists = Boolean(src && fs.existsSync(src));
+      const dstExists = Boolean(dst && fs.existsSync(dst));
+
+      if (op.status === 'preparing') {
+        if (dstExists && !srcExists) {
+          let ok = Boolean(op.file_hash);
+          if (op.file_hash) ok = (await hashFile(dst)) === op.file_hash;
+          store.updateOperation(op.id, ok ? { status: 'done', error: null } : { status: 'failed', error: '中断后目标内容与记录不一致' });
+          if (ok) repaired += 1;
+          else unresolved += 1;
+        } else if (dstExists && srcExists) {
+          let same = false;
+          if (op.file_hash) {
+            const hs = await hashFile(src);
+            const hd = await hashFile(dst);
+            same = hs === hd && hd === op.file_hash;
+          }
+          if (same) {
+            await fsp.unlink(src);
+            store.updateOperation(op.id, { status: 'done', error: null });
+            repaired += 1;
+          } else {
+            store.updateOperation(op.id, { status: 'failed', error: '源和目标同时存在且内容不一致，需人工确认' });
+            unresolved += 1;
+          }
+        } else if (srcExists && !dstExists) {
+          store.updateOperation(op.id, { status: 'failed', error: '中断时移动尚未开始，源文件仍在原处' });
+          unresolved += 1;
+        } else {
+          store.updateOperation(op.id, { status: 'failed', error: '中断后源文件与目标文件都不存在' });
+          unresolved += 1;
+        }
+        continue;
+      }
+
+      // rolling_back：回撤已经走到哪一步
+      if (!dstExists && srcExists) {
+        store.updateOperation(op.id, { status: 'rolled_back', error: null });
+        repaired += 1;
+      } else if (dstExists && !srcExists) {
+        store.updateOperation(op.id, { status: 'done', error: '上次回撤中断，文件仍在收纳目录' });
+        unresolved += 1;
+      } else if (dstExists && srcExists) {
+        let same = false;
+        if (op.file_hash) {
+          const hs = await hashFile(src);
+          const hd = await hashFile(dst);
+          same = hs === hd && hd === op.file_hash;
+        }
+        if (same) {
+          await fsp.unlink(dst);
+          store.updateOperation(op.id, { status: 'rolled_back', error: null });
+          repaired += 1;
+        } else {
+          store.updateOperation(op.id, { status: 'failed', error: '回撤中断，源和目标同时存在且内容不一致' });
+          unresolved += 1;
+        }
+      } else {
+        store.updateOperation(op.id, { status: 'failed', error: '回撤中断，源文件和目标文件都不存在' });
+        unresolved += 1;
+      }
+    } catch (e) {
+      store.updateOperation(op.id, { status: 'failed', error: friendlyFsError(e).message });
+      unresolved += 1;
+    }
+  }
+  if (ops.length) store.flush();
+  return { checked: ops.length, repaired, unresolved };
+}
+
+/**
+ * A-1/A-3 执行：先把每一条 operation 以 preparing 状态落盘，再动文件。
+ * 这样即使进程在移动后、写 done 前退出，也能在回撤时根据源/目标状态恢复。
  */
 async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, onProgress }) {
   const batch = store.getBatch(batchId);
@@ -218,15 +417,49 @@ async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, o
   let done = 0;
   let skipped = 0;
   let failed = 0;
+  let processed = 0;
   const t0 = Date.now();
+  const report = (result) => {
+    results.push(result);
+    processed += 1;
+    if (typeof onProgress === 'function') onProgress({ current: processed, total: selected.length, item: result });
+  };
 
-  for (let idx = 0; idx < selected.length; idx += 1) {
-    const item = selected[idx];
-    let op = null;
+  // 预检 + 预先写入操作意图：所有 hash 算完、operations 落盘后才开始移动
+  const work = [];
+  for (const item of selected) {
     try {
       if (!fs.existsSync(item.src)) throw new Error('源文件不存在');
-      const hash = hashFileSync(item.src);
+      const hash = await hashFile(item.src);
+      const op = store.addOperation({
+        batch_id: batchId,
+        src_path: item.src,
+        dst_path: mode === 'virtual' ? 'category:pending' : item.dst,
+        op_type: mode === 'virtual' ? 'virtual_assign' : 'move',
+        file_hash: hash,
+        status: 'preparing',
+        error: null,
+      });
+      work.push({ item, op, hash });
+    } catch (e) {
+      const msg = friendlyFsError(e).message;
+      failed += 1;
+      store.addOperation({
+        batch_id: batchId,
+        src_path: item.src,
+        dst_path: mode === 'virtual' ? 'category:pending' : item.dst,
+        op_type: mode === 'virtual' ? 'virtual_assign' : 'move',
+        file_hash: null,
+        status: 'failed',
+        error: msg,
+      });
+      report({ src: item.src, dst: item.dst, status: 'failed', error: msg });
+    }
+  }
+  store.flush();
 
+  for (const { item, op, hash } of work) {
+    try {
       if (mode === 'virtual') {
         const categoryName = item.targetFolder || UNMATCHED_FOLDER;
         let cat = store.listCategories().find((c) => c.name === categoryName && !c.parent_id);
@@ -240,86 +473,60 @@ async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, o
           blake3: hash,
           source_type: 'normal',
         });
+        // 先把分类 id 落到 operation，再写成员关系：崩溃后能判断 membership 是否已完成
+        store.updateOperation(op.id, { dst_path: 'category:' + cat.id });
+        store.flush();
         store.addMember(cat.id, fileRow.id);
-        op = store.addOperation({
-          batch_id: batchId,
-          src_path: item.src,
-          dst_path: 'category:' + cat.id,
-          op_type: 'virtual_assign',
-          file_hash: hash,
-          status: 'done',
-          error: null,
-        });
+        store.updateOperation(op.id, { status: 'done', error: null });
         done += 1;
-        results.push({ src: item.src, status: 'done', opType: 'virtual_assign', category: categoryName });
+        report({ src: item.src, status: 'done', opType: 'virtual_assign', category: categoryName });
       } else {
         if (fs.existsSync(item.dst)) throw new Error('目标已存在，未覆盖');
         await fsp.mkdir(path.dirname(item.dst), { recursive: true });
-        await moveFile(item.src, item.dst);
-        op = store.addOperation({
-          batch_id: batchId,
-          src_path: item.src,
-          dst_path: item.dst,
-          op_type: 'move',
-          file_hash: hash,
-          status: 'done',
-          error: null,
-        });
-        const existing = store.findFileByPath(item.src);
-        if (existing) store.updateFilePath(existing.id, item.dst);
-        else
-          store.upsertFile({
-            path: item.dst,
-            name: path.basename(item.dst),
-            ext: extOf(item.dst),
-            size: item.size,
-            mtime: item.mtime,
-            blake3: hash,
-            source_type: 'normal',
-          });
+        await moveFile(item.src, item.dst, { expectedHash: hash });
+        store.updateOperation(op.id, { status: 'done', error: null });
+        try {
+          const existing = store.findFileByPath(item.src);
+          if (existing) store.updateFilePath(existing.id, item.dst);
+          else
+            store.upsertFile({
+              path: item.dst,
+              name: path.basename(item.dst),
+              ext: extOf(item.dst),
+              size: item.size,
+              mtime: item.mtime,
+              blake3: hash,
+              source_type: 'normal',
+            });
+        } catch (_) {
+          // 文件已经安全移动；索引更新失败不影响回撤，下一次扫描会修复
+        }
         done += 1;
-        results.push({ src: item.src, dst: item.dst, status: 'done', opType: 'move' });
+        report({ src: item.src, dst: item.dst, status: 'done', opType: 'move' });
       }
     } catch (e) {
-      const msg = e && e.message ? e.message : String(e);
-      if (/目标已存在/.test(msg)) {
+      const msg = friendlyFsError(e).message;
+      if (e && (e.code === 'EEXIST' || /目标已存在/.test(msg))) {
         skipped += 1;
-        if (!op)
-          op = store.addOperation({
-            batch_id: batchId,
-            src_path: item.src,
-            dst_path: item.dst,
-            op_type: mode === 'virtual' ? 'virtual_assign' : 'move',
-            file_hash: null,
-            status: 'skipped',
-            error: msg,
-          });
-        else store.updateOperation(op.id, { status: 'skipped', error: msg });
-        results.push({ src: item.src, dst: item.dst, status: 'skipped', error: msg });
+        store.updateOperation(op.id, { status: 'skipped', error: msg });
+        report({ src: item.src, dst: item.dst, status: 'skipped', error: msg });
       } else {
         failed += 1;
-        if (!op)
-          op = store.addOperation({
-            batch_id: batchId,
-            src_path: item.src,
-            dst_path: item.dst,
-            op_type: mode === 'virtual' ? 'virtual_assign' : 'move',
-            file_hash: null,
-            status: 'failed',
-            error: msg,
-          });
-        else store.updateOperation(op.id, { status: 'failed', error: msg });
-        results.push({ src: item.src, dst: item.dst, status: 'failed', error: msg });
+        if (e && e.needsRecovery) {
+          // 源和目标可能同时存在：保留 preparing，撤销时由 recoverBatchOperations 核对后收尾
+          store.updateOperation(op.id, { status: 'preparing', error: msg });
+        } else {
+          store.updateOperation(op.id, { status: 'failed', error: msg });
+        }
+        report({ src: item.src, dst: item.dst, status: 'failed', error: msg });
       }
-    }
-    if (typeof onProgress === 'function') {
-      onProgress({ current: idx + 1, total: selected.length, item: results[results.length - 1] });
     }
   }
 
   const summary = { total: selected.length, done, skipped, failed, durationMs: Date.now() - t0 };
   const status = failed === 0 ? 'completed' : done === 0 ? 'failed' : 'partial';
   store.updateBatch(batchId, { status, summary: JSON.stringify(summary) });
+  store.flush();
 
   // JSON 批次日志（PRD A-3：每次执行生成 JSON 批次）
   try {
@@ -329,7 +536,7 @@ async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, o
       results,
       created_at: Date.now(),
     };
-    fs.writeFileSync(path.join(journalDir(appDataDir), `${batchId}.json`), JSON.stringify(journal, null, 2), 'utf8');
+    await fsp.writeFile(path.join(journalDir(appDataDir), `${batchId}.json`), JSON.stringify(journal, null, 2), 'utf8');
   } catch (_) {}
 
   return { batchId, status, summary, results };
@@ -341,6 +548,8 @@ async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, o
 async function rollbackBatch({ store, batchId, onProgress }) {
   const batch = store.getBatch(batchId);
   if (!batch) throw new Error('批次不存在');
+  // 先把上次中断留下的 preparing / rolling_back 处理掉
+  await recoverBatchOperations({ store, batchId });
   const ops = store
     .opsOfBatch(batchId)
     .filter((o) => o.status === 'done')
@@ -377,7 +586,7 @@ async function rollbackBatch({ store, batchId, onProgress }) {
         store.updateOperation(op.id, { status: 'skipped', error: '目标文件不存在' });
         continue;
       }
-      const currentHash = hashFileSync(dst);
+      const currentHash = await hashFile(dst);
       if (op.file_hash && currentHash !== op.file_hash) {
         skipped.push({ path: dst, reason: '文件已变更，跳过（不覆盖你的修改）' });
         store.updateOperation(op.id, { status: 'skipped', error: '文件已变更' });
@@ -388,15 +597,26 @@ async function rollbackBatch({ store, batchId, onProgress }) {
         store.updateOperation(op.id, { status: 'skipped', error: '原位置已存在同名文件' });
         continue;
       }
+
+      store.updateOperation(op.id, { status: 'rolling_back' });
+      store.flush();
       await fsp.mkdir(path.dirname(src), { recursive: true });
-      await moveFile(dst, src);
+      await moveFile(dst, src, { expectedHash: op.file_hash || currentHash });
       store.updateOperation(op.id, { status: 'rolled_back' });
+      store.flush();
       const row = store.findFileByPath(dst);
       if (row) store.updateFilePath(row.id, src);
       restored += 1;
     } catch (e) {
-      failed.push({ path: op.src_path, reason: (e && e.message) || String(e) });
-      store.updateOperation(op.id, { status: 'failed', error: (e && e.message) || String(e) });
+      const msg = friendlyFsError(e).message;
+      // 副本已回到原位、只是后续步骤报错：按已回撤处理，不制造“文件回去了但记录失败”的假象
+      if (fs.existsSync(op.src_path) && !fs.existsSync(op.dst_path)) {
+        store.updateOperation(op.id, { status: 'rolled_back', error: msg });
+        restored += 1;
+      } else {
+        failed.push({ path: op.src_path, reason: msg });
+        store.updateOperation(op.id, { status: 'failed', error: msg });
+      }
     }
     if (typeof onProgress === 'function') onProgress({ current: i + 1, total: ops.length });
   }
@@ -411,6 +631,7 @@ async function rollbackBatch({ store, batchId, onProgress }) {
     status,
     summary: JSON.stringify({ restored, skipped: skipped.length, failed: failed.length }),
   });
+  store.flush();
   return { batchId, status, restored, skipped, failed };
 }
 
@@ -504,14 +725,15 @@ async function findDuplicates({ store, root, depth = 2, onProgress }) {
     if (list.length > 1) candidates.push(...list);
   });
   const byHash = new Map();
-  candidates.forEach((f, i) => {
+  for (let i = 0; i < candidates.length; i += 1) {
+    const f = candidates[i];
     try {
-      const h = hashFileSync(f.path);
+      const h = await hashFile(f.path);
       if (!byHash.has(h)) byHash.set(h, []);
       byHash.get(h).push(f);
     } catch (_) {}
     if (typeof onProgress === 'function') onProgress({ current: i + 1, total: candidates.length });
-  });
+  }
   const groups = [];
   byHash.forEach((list, hash) => {
     if (list.length > 1) {
@@ -532,9 +754,11 @@ module.exports = {
   buildPlan,
   executePlan,
   rollbackBatch,
+  recoverBatchOperations,
   solidifyCategory,
   assignVirtual,
   findDuplicates,
+  moveFile,
   uniqueDst,
   UNMATCHED_FOLDER,
 };

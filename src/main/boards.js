@@ -188,7 +188,10 @@ class Boards {
     return { ok: true, board: b };
   }
 
-  /** 整理桌面 = 按类型建收藏格子，把桌面文件"引用"进去；文件一个都不动 */
+  /**
+   * @deprecated 1.14.1 起桌面整理改走 index.js 的 runDesktopOrganize（真移动 + 可撤销）。
+   * 这里保留旧 IPC 兼容：只建引用格子、不移动文件，不要在新 UI 使用。
+   */
   autoGroupDesktop() {
     const groups = [
       { key: 'doc', name: '桌面 · 文档', exts: ['.doc', '.docx', '.pdf', '.txt', '.md', '.xls', '.xlsx', '.ppt', '.pptx', '.csv'], color: 'blue' },

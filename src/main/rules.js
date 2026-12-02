@@ -8,6 +8,7 @@
  */
 
 const CONDITION_TYPES = ['ext', 'nameRegex', 'mtime', 'size'];
+const UNMATCHED_FOLDER = '其他';
 
 const EXT_GROUPS = {
   图片: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'heic', 'avif', 'ico', 'tif', 'tiff', 'psd'],
@@ -16,6 +17,7 @@ const EXT_GROUPS = {
   音频: ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'wma', 'ape'],
   压缩包: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso'],
   安装包: ['exe', 'msi', 'msix', 'appx', 'dmg', 'pkg', 'deb', 'rpm'],
+  快捷方式: ['lnk', 'url', 'website'],
   代码: ['js', 'mjs', 'cjs', 'ts', 'tsx', 'json', 'py', 'rs', 'go', 'java', 'c', 'h', 'cpp', 'html', 'css', 'sh', 'yml', 'yaml', 'toml', 'sql'],
 };
 
@@ -26,7 +28,7 @@ function newRuleId() {
 }
 
 function defaultRules() {
-  return Object.keys(EXT_GROUPS).map((name, i) => ({
+  const list = Object.keys(EXT_GROUPS).map((name, i) => ({
     id: 'D' + i,
     name: name + '归档',
     enabled: true,
@@ -34,6 +36,18 @@ function defaultRules() {
     conditions: [{ type: 'ext', values: EXT_GROUPS[name].slice() }],
     target: name,
   }));
+  // 兜底桶：未知扩展名、无扩展名、.fig/.dwg/.torrent 等全部进「其他」，
+  // 避免桌面整理完还剩一堆“未命中”文件。
+  list.push({
+    id: 'Dother',
+    name: '其他归档',
+    enabled: true,
+    matchMode: 'all',
+    fallback: true,
+    conditions: [{ type: 'nameRegex', pattern: '.*' }],
+    target: '其他',
+  });
+  return list;
 }
 
 function normalizeExt(v) {
@@ -145,13 +159,15 @@ function pickRule(file, rules) {
     return a.index - b.index; // 同数量按列表顺序
   });
   const winner = matched[0].rule;
-  const conflicts = matched.slice(1).map((m) => m.rule.name);
+  // 兜底规则只负责接住没命中任何具体规则的文件，不应在 UI 上显示成“冲突”
+  const conflicts = matched.slice(1).filter((m) => !m.rule.fallback).map((m) => m.rule.name);
   return { rule: winner, conflicts };
 }
 
 module.exports = {
   EXT_GROUPS,
   CONDITION_TYPES,
+  UNMATCHED_FOLDER,
   defaultRules,
   validateRule,
   evaluateCondition,

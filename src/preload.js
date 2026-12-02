@@ -125,8 +125,8 @@ contextBridge.exposeInMainWorld('api', {
   deskToggle: (on) => ipcRenderer.invoke('desk:toggle', on),
   deskRects: (rects) => ipcRenderer.invoke('desk:rects', rects),
   deskOrganizePlan: () => ipcRenderer.invoke('desk:organizePlan'),
-  deskOrganizeRun: () => ipcRenderer.invoke('desk:organizeRun'),
-  deskOrganizeUndo: () => ipcRenderer.invoke('desk:organizeUndo'),
+  deskOrganizeRun: (opts) => ipcRenderer.invoke('desk:organizeRun', opts || {}),
+  deskOrganizeUndo: (batchId) => ipcRenderer.invoke('desk:organizeUndo', batchId || null),
   deskIcons: (visible) => ipcRenderer.invoke('desk:icons', visible),
   deskIconsState: () => ipcRenderer.invoke('desk:iconsState'),
   pathForFile: (file) => {

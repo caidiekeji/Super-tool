@@ -33,11 +33,13 @@ module.exports = async function run(ctx) {
     const before = fs.readdirSync(app.getPath('desktop'));
     const planned = await api.plan();
     if (!planned.plan.summary.matched) return { skipped: true, before: before.length };
-    const run = await api.run();
+    const [run, busyRun] = await Promise.all([api.run(), Promise.resolve().then(() => api.run())]);
     const rootDir = run.rootDir;
     const folders = fs.existsSync(rootDir) ? fs.readdirSync(rootDir) : [];
     const afterDesktop = fs.readdirSync(app.getPath('desktop'));
     const inFolders = folders.reduce((n, f) => n + (fs.statSync(path.join(rootDir, f)).isDirectory() ? fs.readdirSync(path.join(rootDir, f)).length : 0), 0);
+    const other = planned.plan.items.find((i) => i.name === 'c.fig');
+    const shortcut = planned.plan.items.find((i) => i.name === 'd.lnk');
     const undo = await api.undo();
     const restored = fs.readdirSync(app.getPath('desktop'));
     return {
@@ -49,10 +51,44 @@ module.exports = async function run(ctx) {
       desktopShrank: afterDesktop.length < before.length,
       restoredCount: restored.length,
       undoRestored: undo.restored,
+      rootGone: !fs.existsSync(rootDir),
+      unknownToOther: other && other.targetFolder,
+      shortcutMoved: shortcut && shortcut.targetFolder,
+      secondRunBusy: busyRun && busyRun.busy === true,
     };
   });
 
-  await wait(1500);
+  await wait(1200);
+
+  /* 0.1 桌面整理预览：逐项勾选，不移动文件 */
+  await step('deskPreview', async () => {
+    const win = mainWin();
+    if (!win) return { skipped: true };
+    await win.webContents.executeJavaScript(`document.querySelector('[data-view="desktop"]').click(); document.querySelector('#btnAutoGroup').click();`);
+    await wait(1000);
+    const state = await win.webContents.executeJavaScript(`(() => {
+      const root = document.querySelector('#modalRoot');
+      const rows = root ? root.querySelectorAll('tbody tr') : [];
+      return {
+        visible: root && !root.classList.contains('hidden'),
+        title: root && root.querySelector('.modal-head h3') ? root.querySelector('.modal-head h3').textContent : '',
+        rows: rows.length,
+        selected: root ? root.querySelectorAll('input[data-src]:checked').length : 0,
+        hasEdit: root ? [...root.querySelectorAll('.modal-foot .btn')].some((b) => b.textContent === '编辑规则') : false,
+      };
+    })()`);
+    if (state.visible) fs.writeFileSync(path.join(OUT, 'desk-preview.png'), (await win.webContents.capturePage()).toPNG());
+    const afterUncheck = await win.webContents.executeJavaScript(`(() => {
+      const cb = document.querySelector('#modalRoot input[data-src]:checked');
+      if (cb) cb.click();
+      const el = document.querySelector('#deskPlanCount');
+      return el ? el.textContent : '';
+    })()`).catch(() => '');
+    await win.webContents.executeJavaScript(`document.querySelector('#modalRoot [data-close]')?.click()`).catch(() => {});
+    return Object.assign({}, state, { afterUncheck });
+  });
+
+  await wait(600);
 
   /* 1. 区域截图 */
   await step('region', async () => {

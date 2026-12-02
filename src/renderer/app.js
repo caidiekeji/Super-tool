@@ -583,53 +583,233 @@ async function newBoard(kind) {
 
 async function autoGroupDesktop() {
   busy(true, '正在扫描桌面…');
-  // 真整理：照 DeskBox 的做法——格子背后就是真实文件夹，整理 = 把桌面文件真的 move 进
-  // 「桌面\DeskFlow 收纳\<类型>」。桌面会当场变干净，资源管理器里看到的是同一批文件。
   const plan = await API.deskOrganizePlan();
   busy(false);
   if (!plan || !plan.ok) return toast((plan && plan.error) || '扫描桌面失败', 'bad');
-  const sum = plan.summary || {};
-  if (!sum.matched) {
-    return toast(`桌面上可整理的文件 0 个（共扫描到 ${plan.scanned || 0} 个）`, 'warn');
+  const items = Array.isArray(plan.items) ? plan.items : [];
+  const pending = items.filter((i) => i.status === 'pending');
+  if (!pending.length) {
+    const extra = plan.folderCount ? `；${plan.folderCount} 个文件夹不会移动` : '';
+    return toast(`桌面上没有可整理的文件（共扫描到 ${plan.scanned || 0} 个文件${extra}）`, 'warn', 6000);
   }
-  const run = await API.deskOrganizeRun(); // 内部会弹原生确认框，逐项列出目标文件夹与数量
+  showDesktopPlan(plan, pending);
+}
+
+function showDesktopPlan(plan, pending) {
+  const selected = new Set(pending.map((i) => i.src));
+  const rows = plan.items
+    .map((it) => {
+      const disabled = it.status !== 'pending';
+      const target = it.targetFolder ? `<span class="chip">${esc(it.targetFolder)}</span>` : '<span class="dim">留在桌面</span>';
+      return `<tr data-src="${esc(it.src)}" class="${disabled ? 'excluded' : ''}">
+        <td class="col-check"><input type="checkbox" data-src="${esc(it.src)}" ${selected.has(it.src) ? 'checked' : ''} ${disabled ? 'disabled' : ''} /></td>
+        <td><div class="file-cell"><span class="file-ico ${extClass(it.ext)}">${esc(iconLabel(it.ext))}</span><div style="min-width:0"><div class="file-name" title="${esc(it.src)}">${esc(it.name)}</div>${it.conflictWith && it.conflictWith.length ? `<div class="file-sub" style="color:var(--warn)">冲突：${esc(it.conflictWith.join('、'))}</div>` : ''}</div></div></td>
+        <td class="col-size num dim">${bytes(it.size)}</td>
+        <td>${target}</td>
+        <td class="dim">${it.ruleName ? esc(it.ruleName) : '<span class="dim">未命中</span>'}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const folderNote = plan.folderCount
+    ? `<div class="hint" style="margin-top:8px">桌面还有 <b>${plan.folderCount}</b> 个文件夹不会移动，会留在原位${plan.folderNames && plan.folderNames.length ? `：${esc(plan.folderNames.slice(0, 6).join('、'))}${plan.folderCount > 6 ? '…' : ''}` : ''}。</div>`
+    : '';
+  const skippedNote = plan.skippedFiles && plan.skippedFiles.length
+    ? `<div class="hint">另有 ${plan.skippedFiles.length} 个临时文件/下载中文件保持不动。</div>`
+    : '';
+  const body = `
+    <div class="desk-plan-head">
+      <div><b>${pending.length}</b> 个文件将被移动，收纳到 <span class="mono">${esc(plan.rootDir || 'DeskFlow 收纳')}</span></div>
+      <div class="desk-plan-actions"><button class="btn tiny ghost" id="deskPlanAll">全不选</button><span class="hint" id="deskPlanCount">已选 ${pending.length} 个</span></div>
+    </div>
+    <div class="table-wrap" style="max-height:46vh;margin-top:10px">
+      <table class="table">
+        <thead><tr><th class="col-check"></th><th>文件</th><th class="col-size">大小</th><th>目标</th><th>命中规则</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    ${folderNote}${skippedNote}
+    <div class="hint" style="margin-top:8px">这是真的移动，不是只建格子；执行前会再核对一遍内容哈希，撤销时也会核对，改过的文件不会被覆盖。</div>`;
+  const m = openModal({
+    title: '预览：整理桌面',
+    width: '880px',
+    body,
+    footer: [
+      { label: '取消' },
+      {
+        label: '编辑规则',
+        onClick: (close) => {
+          close();
+          switchView('organize');
+          toast('在「规则」里改分类和目标文件夹，回到桌面再点整理即可生效', 'info', 6000);
+        },
+      },
+      {
+        label: '开始整理',
+        cls: 'primary',
+        onClick: async (close) => {
+          const chosen = [...selected];
+          if (!chosen.length) return;
+          close();
+          await runDesktopOrganize(chosen);
+        },
+      },
+    ],
+  });
+  const primary = m.modal.querySelector('.modal-foot .btn.primary');
+  const countEl = m.modal.querySelector('#deskPlanCount');
+  const allBtn = m.modal.querySelector('#deskPlanAll');
+  const update = () => {
+    if (countEl) countEl.textContent = `已选 ${selected.size} 个`;
+    if (primary) primary.disabled = selected.size === 0;
+    if (allBtn) allBtn.textContent = selected.size ? '全不选' : '全选';
+  };
+  m.modal.querySelectorAll('input[data-src]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      if (cb.checked) selected.add(cb.dataset.src);
+      else selected.delete(cb.dataset.src);
+      update();
+    });
+  });
+  if (allBtn) {
+    allBtn.addEventListener('click', () => {
+      const on = selected.size === 0;
+      selected.clear();
+      m.modal.querySelectorAll('input[data-src]').forEach((cb) => {
+        if (cb.disabled) return;
+        cb.checked = on;
+        if (on) selected.add(cb.dataset.src);
+      });
+      update();
+    });
+  }
+  update();
+}
+
+async function runDesktopOrganize(selected) {
+  busy(true, '正在移动文件…');
+  const run = await API.deskOrganizeRun({ selected, confirmed: true });
+  busy(false);
   if (!run || !run.ok) {
     if (run && run.cancelled) return toast('已取消，文件没动', 'warn');
     return toast((run && run.error) || '整理失败', 'bad');
   }
   await loadBoards();
   const d = run;
-  if (d.nothing) return toast('桌面上没有需要整理的文件', 'warn');
-  // 文件已经真的搬走了；再把残留的原生图标层收起来，桌面就只剩格子（不然剩下的文件夹/快捷方式还是一条条图标）
-  const icons = await API.deskIcons(false);
-  if (!deskLayerOn) {
-    const layer = await API.deskToggle(true);
-    if (layer && layer.ok) {
-      deskLayerOn = true;
-      const lbtn = $('#btnDeskLayer');
-      if (lbtn) lbtn.classList.add('primary');
+  if (d.nothing) return toast('没有选中需要整理的文件', 'warn');
+
+  let iconWarning = '';
+  if (d.moved) {
+    const icons = await API.deskIcons(false);
+    if (!icons || !icons.ok) iconWarning = '；桌面图标未能收起，可手动点「显示桌面图标」';
+    if (!deskLayerOn) {
+      const layer = await API.deskToggle(true);
+      if (layer && layer.ok) {
+        deskLayerOn = true;
+        const lbtn = $('#btnDeskLayer');
+        if (lbtn) lbtn.classList.add('primary');
+      } else if (!iconWarning) {
+        iconWarning = '；桌面格子层未能铺上';
+      }
     }
+    updateDeskActions(!!(icons && icons.ok));
   }
-  updateDeskActions(!!(icons && icons.ok));
   const btn = $('#btnUndoOrganize');
-  if (btn) btn.classList.remove('hidden');
-  toast(`已整理：${d.moved} 个文件收进「DeskFlow 收纳」的分类文件夹（${(d.folders || []).join('、') || '无'}），桌面只剩格子`, 'ok', 6000);
+  if (btn && d.moved) btn.classList.remove('hidden');
+
+  const bits = [`已整理 ${d.moved || 0} 个文件`];
+  if (d.failed) bits.push(`失败 ${d.failed} 个`);
+  if (d.skipped) bits.push(`跳过 ${d.skipped} 个`);
+  if (d.folderCount) bits.push(`${d.folderCount} 个文件夹保留原位`);
+  if (d.remainingFiles) bits.push(`桌面仍有 ${d.remainingFiles} 个文件`);
+  if (d.transientFiles) bits.push(`${d.transientFiles} 个临时文件未动`);
+  toast(bits.join('，') + iconWarning, d.failed || d.skipped ? 'warn' : 'ok', 8000);
+  if ((d.failedItems && d.failedItems.length) || (d.skippedItems && d.skippedItems.length)) {
+    showOrganizeIssues(d);
+  }
+}
+
+function showOrganizeIssues(d) {
+  const rows = [...(d.failedItems || []), ...(d.skippedItems || [])].slice(0, 100);
+  const body = `
+    <div class="hint">有 ${rows.length} 个文件没有整理成功，仍留在桌面或原位置。原因如下：</div>
+    <div class="table-wrap" style="max-height:42vh;margin-top:10px">
+      <table class="table"><thead><tr><th>文件</th><th>原因</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td class="file-name" title="${esc(r.src || r.name)}">${esc(r.name || r.src)}</td><td>${esc(r.error || '未知错误')}</td></tr>`).join('')}
+      </tbody></table>
+    </div>`;
+  openModal({ title: '整理结果：有文件未完成', width: '720px', body, footer: [{ label: '知道了', cls: 'primary' }] });
 }
 
 async function undoOrganize() {
+  let list = [];
+  try {
+    const res = await API.batches();
+    list = (res && res.batches ? res.batches : []).filter((b) => {
+      try {
+        const s = JSON.parse(b.rule_snapshot || '{}');
+        return s.desktop && ['completed', 'partial', 'executing'].includes(b.status);
+      } catch (_) {
+        return false;
+      }
+    });
+  } catch (_) {}
+  if (!list.length) return undoOrganizeBatch(null);
+  if (list.length === 1) return undoOrganizeBatch(list[0].id);
+  const rows = list.slice(0, 20)
+    .map((b) => {
+      const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
+      return `<button class="batch-row" data-batch="${esc(b.id)}" style="display:flex;width:100%;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);text-align:left;margin-bottom:8px">
+        <span><b>${esc(fmtTime(b.created_at))}</b><span class="hint" style="display:block">已移动 ${s.done || 0} 个 · ${b.status === 'partial' ? '部分完成' : b.status === 'executing' ? '中断' : '已完成'}</span></span>
+        <span class="dim">选择撤销</span>
+      </button>`;
+    })
+    .join('');
+  const m = openModal({
+    title: '选择要撤销的整理批次',
+    width: '680px',
+    body: `<div class="hint" style="margin-bottom:10px">每次整理都有独立记录，可以只撤销其中一批；撤销前会核对内容哈希，改过的文件不会被覆盖。</div>${rows}`,
+    footer: [{ label: '取消' }],
+  });
+  m.modal.querySelectorAll('[data-batch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.batch;
+      m.close();
+      undoOrganizeBatch(id);
+    });
+  });
+}
+
+async function undoOrganizeBatch(batchId) {
   busy(true, '正在撤销…');
-  const r = await API.deskOrganizeUndo();
+  const r = await API.deskOrganizeUndo(batchId);
   busy(false);
   if (!r || !r.ok) return toast((r && r.error) || '撤销失败', 'bad');
   await loadBoards();
-  // 文件回桌面了，原生图标层也得放出来，否则桌面上还是空的
-  await API.deskIcons(true);
-  updateDeskActions(false);
-  const d = r;
-  toast(`已撤销：${d.restored || 0} 个文件回到桌面${d.skipped ? `，${d.skipped} 个跳过` : ''}`, 'ok', 6000);
+  const skipped = Array.isArray(r.skipped) ? r.skipped : [];
+  const failed = Array.isArray(r.failed) ? r.failed : [];
+  // 回到整理前的图标状态；如果期间用户又整理过别的批次，保持当前状态不动
+  if (r.iconsAction === 'hide') {
+    await API.deskIcons(false);
+    updateDeskActions(true);
+  } else if (r.iconsAction === 'show') {
+    await API.deskIcons(true);
+    updateDeskActions(false);
+  }
+  if (r.cleared) {
+    const btn = $('#btnUndoOrganize');
+    if (btn) btn.classList.add('hidden');
+  }
+  const bits = [`已撤销：${r.restored || 0} 个文件回到桌面`];
+  if (skipped.length) bits.push(`${skipped.length} 个跳过`);
+  if (failed.length) bits.push(`${failed.length} 个失败`);
+  toast(bits.join('，'), skipped.length || failed.length ? 'warn' : 'ok', 7000);
+  if (skipped.length || failed.length) {
+    showOrganizeIssues({ failedItems: failed.map((x) => ({ name: (x.path || '').split(/[\\/]/).pop(), error: x.reason })), skippedItems: skipped.map((x) => ({ name: (x.path || '').split(/[\\/]/).pop(), error: x.reason })) });
+  }
 }
 
-/** 桌面图标当前是否被收起：决定按钮显示"整理桌面"还是"还原桌面" */
+/** 桌面图标当前是否被收起：决定按钮显示"整理桌面"还是"显示桌面图标" */
 function updateDeskActions(hidden) {
   const restore = $('#btnRestoreDesk');
   if (restore) restore.classList.toggle('hidden', !hidden);
@@ -638,7 +818,7 @@ function updateDeskActions(hidden) {
 }
 
 async function restoreDesktop() {
-  busy(true, '正在还原桌面…');
+  busy(true, '正在显示桌面图标…');
   await API.deskIcons(true);
   const r = await API.deskToggle(false);
   busy(false);
@@ -646,7 +826,7 @@ async function restoreDesktop() {
   const btn = $('#btnDeskLayer');
   if (btn) btn.classList.remove('primary');
   updateDeskActions(false);
-  toast(r && r.ok ? '桌面已还原：原生图标回来了' : '还原失败', r && r.ok ? 'ok' : 'bad');
+  toast(r && r.ok ? '桌面图标已显示（文件仍在收纳目录，点「撤销整理」才会搬回）' : '显示失败', r && r.ok ? 'ok' : 'bad', 6000);
 }
 
 let deskLayerOn = false;
@@ -662,7 +842,7 @@ async function toggleDeskLayer() {
     updateDeskActions(!!(icons && icons.ok));
     toast('桌面层已铺上：原生图标已收起，鼠标移到格子上会展开，可按名字搜索', 'ok');
   } else {
-    toast('桌面层已收起（原生图标请点「还原桌面」）', 'ok');
+    toast('桌面层已收起（原生图标请点「显示桌面图标」）', 'ok');
   }
 }
 
@@ -1188,7 +1368,7 @@ $('#btnDeskLayer').addEventListener('click', toggleDeskLayer);
 if ($('#btnOrganizeRules')) $('#btnOrganizeRules').addEventListener('click', () => switchView('organize'));
 if ($('#btnRestoreDesk')) $('#btnRestoreDesk').addEventListener('click', restoreDesktop);
 if ($('#btnUndoOrganize')) $('#btnUndoOrganize').addEventListener('click', undoOrganize);
-// 启动时对齐真实状态：上次退出前如果桌面图标还收着，按钮要直接显示"还原桌面"
+// 启动时对齐真实状态：上次退出前如果桌面图标还收着，按钮要直接显示"显示桌面图标"
 if (API.deskIconsState) {
   API.deskIconsState().then((r) => {
     if (r && r.ok) updateDeskActions(!!r.hidden);
@@ -3032,6 +3212,11 @@ async function init() {
       }
     }
     applyTheme();
+    // 重启后仍能撤销上次整理：按钮不能因为没整理过就消失
+    if (state.config.lastOrganizeBatch) {
+      const ub = $('#btnUndoOrganize');
+      if (ub) ub.classList.remove('hidden');
+    }
     $('#rootPath').textContent = state.config.rootDir || '（未选择）';
     $$('#shotAfterSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.shotAfterAction || 'done') === b.dataset.after));
     $$('#closeSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.closeToTray !== false) === (b.dataset.close === 'tray')));

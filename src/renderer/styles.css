@@ -1135,3 +1135,24 @@ kbd.hk-inline.bad { border-color: rgba(239, 107, 107, 0.55); color: var(--danger
   box-shadow: inset 3px 0 0 var(--accent);
 }
 .cmd-item.active .cmd-name { color: var(--accent); }
+
+/* 桌面整理逐项预览 */
+.desk-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+.desk-plan-head b {
+  color: var(--text);
+  font-size: var(--fs-3);
+}
+.desk-plan-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.desk-plan-actions .hint {
+  white-space: nowrap;
+}

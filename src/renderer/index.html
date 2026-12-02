@@ -72,7 +72,7 @@
             <header class="view-head">
               <div class="vh-text">
                 <h1>桌面整理</h1>
-                <p class="sub">整理桌面 = 把桌面上的文件真正收进「桌面\DeskFlow 收纳\类型」这些真实文件夹，桌面当场变干净；每个文件夹再映射成一个格子摆在桌面上。每一步都可撤销。</p>
+                <p class="sub">整理桌面 = 把桌面上的文件真正收进「用户主目录\DeskFlow 收纳\类型」这些真实文件夹（不在桌面，桌面上不会多出文件夹图标）；每个分类文件夹再映射成一个格子摆在桌面上。移动前可逐项预览，每一步都可撤销。</p>
               </div>
               <div class="head-actions">
                 <button class="btn ghost" id="btnOrganizeRules" title="会真的移动文件，另一套用法">按规则归档</button>
@@ -85,21 +85,21 @@
                   <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10" /></svg>
                   整理桌面
                 </button>
-                <button class="btn ghost hidden" id="btnUndoOrganize">撤销整理</button>
-                <button class="btn ghost hidden" id="btnRestoreDesk">还原桌面</button>
+                <button class="btn ghost hidden" id="btnUndoOrganize" title="把文件搬回桌面">撤销整理</button>
+                <button class="btn ghost hidden" id="btnRestoreDesk" title="只显示桌面原生图标，不移动文件">显示桌面图标</button>
               </div>
             </header>
 
             <div class="board-note">
               <i class="dot"></i>
-              <span><b>格子背后是真实文件夹。</b>整理会把文件移动进分类文件夹（和 DeskBox 的收纳格子同一套思路），格子里看到的就是那个文件夹；不想要就点「撤销整理」，文件原样回到桌面。</span>
+              <span><b>格子背后是真实文件夹。</b>整理会把文件移动进「用户主目录\DeskFlow 收纳」里的分类文件夹（和 DeskBox 的收纳格子同一套思路）；不想整理就点「撤销整理」，文件会搬回桌面。文件夹和下载中的临时文件不会移动，会留在桌面。</span>
             </div>
 
             <div class="board-grid" id="boardGrid"></div>
             <div class="empty board-empty" id="boardEmpty">
               <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6" /></svg>
               <p>还没有格子</p>
-              <span>点「整理桌面」：收起桌面原生图标，按类型生成格子；文件不会移动，随时可还原。</span>
+              <span>点「整理桌面」：先逐项预览，再按类型移动文件并生成格子；文件会移动，但可随时撤销。文件夹和临时文件会留在桌面。</span>
             </div>
             <div class="board-menu" id="boardMenu"></div>
           </section>

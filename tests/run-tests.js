@@ -94,6 +94,17 @@ function write(p, content) {
     assert.strictEqual(rules.pickRule(f, [same1, same2]).rule.id, 'X');
   });
 
+  await test('A-2 默认规则有「其他」兜底：未知/无扩展名不会漏掉', () => {
+    const list = rules.defaultRules();
+    const fig = rules.pickRule({ name: 'a.fig', ext: 'fig', size: 1, mtime: 1 }, list);
+    const none = rules.pickRule({ name: 'README', ext: '', size: 1, mtime: 1 }, list);
+    const pdf = rules.pickRule({ name: 'a.pdf', ext: 'pdf', size: 1, mtime: 1 }, list);
+    assert.strictEqual(fig.rule.target, '其他');
+    assert.strictEqual(none.rule.target, '其他');
+    assert.strictEqual(pdf.rule.target, '文档');
+    assert.deepStrictEqual(pdf.conflicts, [], '兜底规则不应显示成冲突');
+  });
+
   /* ---------------- 扫描 / dry-run ---------------- */
   const root = tmpDir('root');
   const appData = tmpDir('data');
@@ -179,6 +190,136 @@ function write(p, content) {
     // 清理：回滚本批次，并移除手工写入的同名文件
     await organizer.rollbackBatch({ store, batchId: batch.id });
     fs.unlinkSync(dst);
+  });
+
+  await test('A-3 崩溃恢复：移动已完成但没写 done，撤销时能补记并恢复', async () => {
+    const dir = tmpDir('recover');
+    const data = tmpDir('recover-data');
+    const s = new Store(path.join(data, 'db.json'));
+    const src = path.join(dir, '恢复.txt');
+    const dst = path.join(dir, '其他', '恢复.txt');
+    write(dst, 'hello');
+    const batch = s.createBatch({ mode: 'move', ruleSnapshot: {} });
+    s.addOperation({
+      batch_id: batch.id,
+      src_path: src,
+      dst_path: dst,
+      op_type: 'move',
+      file_hash: hashFileSync(dst),
+      status: 'preparing',
+      error: null,
+    });
+    const rec = await organizer.recoverBatchOperations({ store: s, batchId: batch.id });
+    assert.strictEqual(rec.repaired, 1);
+    assert.strictEqual(s.opsOfBatch(batch.id)[0].status, 'done');
+    const rb = await organizer.rollbackBatch({ store: s, batchId: batch.id });
+    assert.strictEqual(rb.restored, 1);
+    assert(fs.existsSync(src), '恢复后源文件不在原位');
+    assert(!fs.existsSync(dst), '恢复后目标文件还在');
+  });
+
+  await test('A-3 崩溃恢复：源和目标同时存在且内容一致，收尾不覆盖', async () => {
+    const dir = tmpDir('recover-same');
+    const data = tmpDir('recover-same-data');
+    const s = new Store(path.join(data, 'db.json'));
+    const src = path.join(dir, 'same.bin');
+    const dst = path.join(dir, '其他', 'same.bin');
+    write(src, Buffer.from('same-content'));
+    write(dst, Buffer.from('same-content'));
+    const batch = s.createBatch({ mode: 'move', ruleSnapshot: {} });
+    s.addOperation({
+      batch_id: batch.id,
+      src_path: src,
+      dst_path: dst,
+      op_type: 'move',
+      file_hash: hashFileSync(dst),
+      status: 'preparing',
+      error: null,
+    });
+    await organizer.recoverBatchOperations({ store: s, batchId: batch.id });
+    assert.strictEqual(s.opsOfBatch(batch.id)[0].status, 'done');
+    assert(!fs.existsSync(src), '内容一致时应删掉源文件完成移动');
+    assert(fs.readFileSync(dst, 'utf8') === 'same-content');
+  });
+
+  await test('A-3 崩溃恢复：源和目标内容不一致时只报告，不删任何一边', async () => {
+    const dir = tmpDir('recover-diff');
+    const data = tmpDir('recover-diff-data');
+    const s = new Store(path.join(data, 'db.json'));
+    const src = path.join(dir, 'diff.bin');
+    const dst = path.join(dir, '其他', 'diff.bin');
+    write(src, 'source');
+    write(dst, 'target');
+    const batch = s.createBatch({ mode: 'move', ruleSnapshot: {} });
+    s.addOperation({
+      batch_id: batch.id,
+      src_path: src,
+      dst_path: dst,
+      op_type: 'move',
+      file_hash: hashFileSync(dst),
+      status: 'preparing',
+      error: null,
+    });
+    await organizer.recoverBatchOperations({ store: s, batchId: batch.id });
+    assert.strictEqual(s.opsOfBatch(batch.id)[0].status, 'failed');
+    assert(fs.existsSync(src) && fs.existsSync(dst), '内容不一致时不应删除任何一边');
+  });
+
+  await test('A-3 跨盘移动：临时文件 + 校验后改名，源文件不丢', async () => {
+    const dir = tmpDir('xdev');
+    const src = path.join(dir, '跨盘.txt');
+    const dst = path.join(dir, '目标', '跨盘.txt');
+    write(src, 'cross-device-content');
+    const fsp = fs.promises;
+    const origRename = fsp.rename;
+    let first = true;
+    fsp.rename = async (...args) => {
+      if (first) {
+        first = false;
+        const err = new Error('EXDEV');
+        err.code = 'EXDEV';
+        throw err;
+      }
+      return origRename.apply(fsp, args);
+    };
+    try {
+      await organizer.moveFile(src, dst, { expectedHash: hashFileSync(src) });
+    } finally {
+      fsp.rename = origRename;
+    }
+    assert(!fs.existsSync(src));
+    assert.strictEqual(fs.readFileSync(dst, 'utf8'), 'cross-device-content');
+    assert(!fs.readdirSync(path.dirname(dst)).some((n) => n.includes('.deskflow-')), '临时文件未清理');
+  });
+
+  await test('A-3 跨盘复制失败：不留半截目标、不删源文件', async () => {
+    const dir = tmpDir('xdev-fail');
+    const src = path.join(dir, '失败.txt');
+    const dst = path.join(dir, '目标', '失败.txt');
+    write(src, 'source');
+    const fsp = fs.promises;
+    const origRename = fsp.rename;
+    const origCopy = fsp.copyFile;
+    fsp.rename = async () => {
+      const err = new Error('EXDEV');
+      err.code = 'EXDEV';
+      throw err;
+    };
+    fsp.copyFile = async () => {
+      const err = new Error('ENOSPC');
+      err.code = 'ENOSPC';
+      throw err;
+    };
+    try {
+      await assert.rejects(() => organizer.moveFile(src, dst, { expectedHash: hashFileSync(src) }));
+    } finally {
+      fsp.rename = origRename;
+      fsp.copyFile = origCopy;
+    }
+    assert(fs.existsSync(src), '失败后源文件被删了');
+    assert(!fs.existsSync(dst), '失败后留下了目标文件');
+    const leftovers = fs.existsSync(path.dirname(dst)) ? fs.readdirSync(path.dirname(dst)) : [];
+    assert(!leftovers.some((n) => n.includes('.deskflow-')), '失败后临时文件未清理');
   });
 
   /* ---------------- 虚拟分类 / 固化 ---------------- */

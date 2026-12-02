@@ -2193,12 +2193,13 @@ function applyTitleTheme(theme) {
 /* ------------------------- 整理桌面（真收纳，照 DeskBox 的做法） ------------------------- */
 /**
  * DeskBox 的核心不是"在桌面上画个框"，而是：格子背后就是一个真实的 Windows 文件夹，
- * 点整理 = 把桌面文件真的 move 进 `桌面\DeskFlow 收纳\<类型>`，于是桌面当场变干净，
+ * 点整理 = 把桌面上可识别的文件真的 move 进 `用户主目录\DeskFlow 收纳\<类型>`，文件夹和临时文件留在原位，
  * 资源管理器里也能看到同样的文件。它不动系统桌面、不接管文件、给逐项预览，还带恢复日志。
  * 这里照这个模型实现：扫描 → 预览 → 事务式移动（带 journal、可撤销）→ 为每个落地的分类建"目录格子"。
  */
 const STORAGE_FOLDER = 'DeskFlow 收纳';
-const SKIP_EXT = ['lnk', 'url', 'ini', 'tmp', 'part', 'crdownload', 'db'];
+const SKIP_EXT = ['tmp', 'part', 'crdownload'];
+let desktopOrganizeBusy = false;
 
 function storageRoot() {
   // 收纳目录放在用户主目录，不放桌面：放桌面就会在桌面上多出一个文件夹图标，
@@ -2245,117 +2246,316 @@ async function migrateLegacyStorage() {
   return { migrated: moved };
 }
 
-async function buildDesktopOrganizePlan() {
+function isWithin(parent, child) {
+  if (!parent || !child) return false;
+  const rel = process.platform === 'win32'
+    ? path.relative(String(parent).toLowerCase(), String(child).toLowerCase())
+    : path.relative(String(parent), String(child));
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function scanDesktopState() {
   const desktop = app.getPath('desktop');
   const rootDir = storageRoot();
   const scan = await organizer.scanDirectory(desktop, { depth: 0 });
+  let folderNames = [];
+  try {
+    const entries = await fsp.readdir(desktop, { withFileTypes: true });
+    folderNames = entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => path.join(desktop, e.name))
+      .filter((p) => {
+        const key = p.toLowerCase();
+        return key !== rootDir.toLowerCase() && key !== legacyStorageRoot().toLowerCase();
+      })
+      .map((p) => path.basename(p));
+  } catch (_) {}
+  const skippedFiles = [];
   const files = (scan.files || []).filter((f) => {
     if (!f || !f.name) return false;
     if (f.name.startsWith('.')) return false;
     const ext = String(f.ext || '').toLowerCase();
-    if (SKIP_EXT.includes(ext)) return false;
-    // 自己建出来的收纳目录不能再次被收进去
+    if (SKIP_EXT.includes(ext)) {
+      skippedFiles.push({ name: f.name, reason: '临时文件/下载中，保持不动' });
+      return false;
+    }
     if (f.path && f.path.startsWith(rootDir)) return false;
     return true;
   });
-  const ruleList = rules.defaultRules();
-  const plan = organizer.buildPlan({ rootDir, files, rules: ruleList, mode: 'move' });
-  return { rootDir, plan, ruleList, scanned: files.length };
+  return { desktop, rootDir, scan, files, folderNames, skippedFiles };
 }
 
-async function runDesktopOrganize() {
-  await migrateLegacyStorage(); // 先把早期版本留在桌面上的收纳目录收走
-  const { rootDir, plan, ruleList, scanned } = await buildDesktopOrganizePlan();
-  const items = plan.items.filter((i) => i.selected !== false && i.status === 'pending');
-  if (!items.length) {
-    return { ok: true, nothing: true, scanned, rootDir };
+function desktopRuleList() {
+  const saved = store.getConfig().rules;
+  let list = Array.isArray(saved) && saved.length ? saved.slice() : rules.defaultRules();
+  // 桌面一键整理必须有兜底桶；老版本保存的 7 条默认规则没有「其他」，升级后补上
+  if (!list.some((r) => r && r.target === rules.UNMATCHED_FOLDER)) {
+    list = list.concat([
+      {
+        id: 'Dother-desktop',
+        name: '其他归档',
+        enabled: true,
+        matchMode: 'all',
+        fallback: true,
+        conditions: [{ type: 'nameRegex', pattern: '.*' }],
+        target: rules.UNMATCHED_FOLDER,
+      },
+    ]);
   }
-  const byTarget = plan.summary.byTarget || {};
-  const folderText = Object.keys(byTarget)
-    .map((k) => `· ${k}（${byTarget[k]}）`)
-    .join('\n');
-  // E2E 下不弹框（否则无人点确认），其余情况一定让用户逐项看过再动文件
-  const answer = process.env.DESKFLOW_E2E ? { response: 0 } : await dialog.showMessageBox({
-    type: 'question',
-    buttons: ['开始整理', '取消'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true,
-    title: '整理桌面',
-    message: `把 ${items.length} 个文件移入收纳目录「${STORAGE_FOLDER}」`,
-    detail:
-      `${folderText}\n\n` +
-      '这是真的移动：文件会进到分类文件夹里（收纳目录在用户主目录，不在桌面，桌面上不会多出文件夹图标）。\n' +
-      '每一步都写进恢复日志，随时可以一键撤销。',
-  });
-  if (answer.response !== 0) return { ok: false, cancelled: true };
+  return list;
+}
 
-  const batch = store.createBatch({ mode: 'move', ruleSnapshot: { rules: ruleList, items: items.length, rootDir } });
-  store.updateBatch(batch.id, { status: 'previewed' });
-  const res = await organizer.executePlan({
-    store,
-    appDataDir,
-    batchId: batch.id,
-    items,
-    rootDir,
-    mode: 'move',
-    onProgress: (p) => send('organizer:progress', Object.assign({ batchId: batch.id }, p)),
-  });
-
-  // 每个真的有文件的分类目录 → 一个目录格子（格子读的就是这些真实文件夹）
-  const created = [];
-  Object.keys(byTarget).forEach((name) => {
-    const dir = path.join(rootDir, name);
-    try {
-      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
-      if (!fs.readdirSync(dir).length) return;
-      const exists = boards.all().some((b) => b.kind === 'dir' && b.path === dir);
-      if (exists) return;
-      const r = boards.create({ name, kind: 'dir', dir });
-      if (r && r.ok) created.push(r.board.id);
-    } catch (_) {}
-  });
-
-  const config = store.getConfig();
-  store.setConfig(Object.assign({}, config, { lastOrganizeBatch: batch.id, lastOrganizeAt: Date.now() }));
+async function buildDesktopOrganizePlan() {
+  const state = await scanDesktopState();
+  const ruleList = desktopRuleList();
+  const plan = organizer.buildPlan({ rootDir: state.rootDir, files: state.files, rules: ruleList, mode: 'move' });
   return {
-    ok: true,
-    batchId: batch.id,
-    moved: (res.summary && res.summary.done) || 0,
-    failed: (res.summary && res.summary.failed) || 0,
-    skipped: (res.summary && res.summary.skipped) || 0,
-    rootDir,
-    boards: created.length,
-    folders: Object.keys(byTarget),
+    rootDir: state.rootDir,
+    plan,
+    ruleList,
+    summary: plan.summary,
+    items: plan.items,
+    scanned: state.files.length,
+    folderCount: state.folderNames.length,
+    folderNames: state.folderNames.slice(0, 30),
+    skippedFiles: state.skippedFiles.slice(0, 30),
   };
 }
 
-async function undoDesktopOrganize() {
-  const config = store.getConfig();
-  const batchId = config.lastOrganizeBatch;
-  if (!batchId) return { ok: false, error: '没有可撤销的整理记录' };
-  const res = await organizer.rollbackBatch({
-    store,
-    batchId,
-    onProgress: (p) => send('organizer:progress', Object.assign({ batchId }, p)),
-  });
-  // 撤销后把搬空的分类目录、收纳根目录和对应格子一起清掉，桌面要跟整理前一模一样
+async function withDesktopOrganizeLock(task) {
+  if (desktopOrganizeBusy) {
+    return { ok: false, busy: true, error: '桌面整理正在进行中，请稍候' };
+  }
+  desktopOrganizeBusy = true;
   try {
-    const rootDir = storageRoot();
-    if (fs.existsSync(rootDir)) {
-      fs.readdirSync(rootDir).forEach((name) => {
-        const dir = path.join(rootDir, name);
-        try {
-          if (fs.statSync(dir).isDirectory() && !fs.readdirSync(dir).length) fs.rmdirSync(dir);
-        } catch (_) {}
-      });
-      if (!fs.readdirSync(rootDir).length) fs.rmdirSync(rootDir);
+    return await task();
+  } finally {
+    desktopOrganizeBusy = false;
+  }
+}
+
+async function runDesktopOrganize({ selected = null, confirmed = false } = {}) {
+  return withDesktopOrganizeLock(async () => {
+    await migrateLegacyStorage(); // 先把早期版本留在桌面上的收纳目录收走
+    const { rootDir, plan, ruleList, scanned, folderCount, folderNames, skippedFiles } = await buildDesktopOrganizePlan();
+    const selectedSet = Array.isArray(selected) ? new Set(selected) : null;
+    const items = plan.items.filter(
+      (i) => i.selected !== false && i.status === 'pending' && (!selectedSet || selectedSet.has(i.src))
+    );
+    if (!items.length) {
+      return {
+        ok: true,
+        nothing: true,
+        scanned,
+        folderCount,
+        folderNames,
+        skippedFiles,
+        rootDir,
+        unmatched: plan.summary.unmatched,
+      };
     }
-    boards.all().forEach((b) => {
-      if (b.kind === 'dir' && b.path && b.path.startsWith(rootDir)) boards.remove(b.id);
+
+    const byTarget = {};
+    items.forEach((i) => {
+      if (!i.targetFolder) return;
+      byTarget[i.targetFolder] = (byTarget[i.targetFolder] || 0) + 1;
     });
+    const targetFolders = Object.keys(byTarget);
+    const folderText = targetFolders.map((k) => `· ${k}（${byTarget[k]}）`).join('\n');
+    const remainText = [
+      folderCount ? `桌面还有 ${folderCount} 个文件夹不会移动，会留在原位。` : '',
+      skippedFiles.length ? `另有 ${skippedFiles.length} 个临时文件/下载中文件保持不动。` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    // 渲染层已经做过逐文件预览并确认；直接调用主进程时仍保留原生确认框
+    if (!confirmed && !process.env.DESKFLOW_E2E) {
+      const answer = await dialog.showMessageBox({
+        type: 'question',
+        buttons: ['开始整理', '取消'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+        title: '整理桌面',
+        message: `把 ${items.length} 个文件移入收纳目录「${STORAGE_FOLDER}」`,
+        detail:
+          `${folderText}\n\n` +
+          '这是真的移动：文件会进到分类文件夹里（收纳目录在用户主目录，不在桌面）。\n' +
+          (remainText ? `${remainText}\n` : '') +
+          '每一步都写进恢复日志，随时可以一键撤销。',
+      });
+      if (answer.response !== 0) return { ok: false, cancelled: true };
+    }
+
+    const iconsHiddenBefore = Boolean(desktopIconsHidden);
+    const createdDirs = targetFolders.filter((name) => !fs.existsSync(path.join(rootDir, name)));
+    const snapshot = {
+      desktop: true,
+      rules: ruleList,
+      items: items.length,
+      rootDir,
+      iconsHiddenBefore,
+      createdDirs,
+      targetFolders,
+      folderCount,
+      createdAt: Date.now(),
+    };
+    const batch = store.createBatch({ mode: 'move', ruleSnapshot: snapshot });
+    store.updateBatch(batch.id, { status: 'previewed' });
+    const res = await organizer.executePlan({
+      store,
+      appDataDir,
+      batchId: batch.id,
+      items,
+      rootDir,
+      mode: 'move',
+      onProgress: (p) => send('organizer:progress', Object.assign({ batchId: batch.id }, p)),
+    });
+
+    // 每个真的有文件的分类目录 → 一个目录格子（格子读的就是这些真实文件夹）
+    const created = [];
+    Object.keys(byTarget).forEach((name) => {
+      const dir = path.join(rootDir, name);
+      try {
+        if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+        if (!fs.readdirSync(dir).length) return;
+        const exists = boards.all().some((b) => b.kind === 'dir' && b.path === dir);
+        if (exists) return;
+        const r = boards.create({ name, kind: 'dir', dir });
+        if (r && r.ok) created.push(r.board.id);
+      } catch (_) {}
+    });
+
+    const finalSnapshot = Object.assign({}, snapshot, { createdBoardIds: created });
+    store.updateBatch(batch.id, { rule_snapshot: JSON.stringify(finalSnapshot) });
+    if ((res.summary && res.summary.done) || created.length) {
+      const config = store.getConfig();
+      store.setConfig(Object.assign({}, config, { lastOrganizeBatch: batch.id, lastOrganizeAt: Date.now() }));
+    }
+    store.flush();
+
+    const after = await scanDesktopState();
+    const failedItems = (res.results || [])
+      .filter((r) => r.status === 'failed')
+      .map((r) => ({ name: path.basename(r.src || ''), error: r.error || '未知错误', src: r.src, dst: r.dst }));
+    const skippedItems = (res.results || [])
+      .filter((r) => r.status === 'skipped')
+      .map((r) => ({ name: path.basename(r.src || ''), error: r.error || '已跳过', src: r.src, dst: r.dst }));
+
+    return {
+      ok: true,
+      batchId: batch.id,
+      moved: (res.summary && res.summary.done) || 0,
+      failed: (res.summary && res.summary.failed) || 0,
+      skipped: (res.summary && res.summary.skipped) || 0,
+      failedItems,
+      skippedItems,
+      rootDir,
+      boards: created.length,
+      folders: targetFolders,
+      unmatched: plan.summary.unmatched,
+      folderCount: after.folderNames.length,
+      folderNames: after.folderNames.slice(0, 30),
+      remainingFiles: after.files.length,
+      transientFiles: after.skippedFiles.length,
+      iconsHiddenBefore,
+      scanned,
+    };
+  });
+}
+
+function cleanupDesktopBatch(batchId) {
+  const batch = store.getBatch(batchId);
+  if (!batch) return { boardsRemoved: 0, dirsRemoved: 0 };
+  let snapshot = {};
+  try {
+    snapshot = JSON.parse(batch.rule_snapshot || '{}');
   } catch (_) {}
-  return Object.assign({ ok: true }, res);
+  const rootDir = snapshot.rootDir || storageRoot();
+  let dirsRemoved = 0;
+  const createdDirs = Array.isArray(snapshot.createdDirs) ? snapshot.createdDirs : [];
+  createdDirs.forEach((name) => {
+    try {
+      const dir = path.join(rootDir, String(name));
+      if (!isWithin(rootDir, dir)) return;
+      if (fs.statSync(dir).isDirectory() && !fs.readdirSync(dir).length) {
+        fs.rmdirSync(dir);
+        dirsRemoved += 1;
+      }
+    } catch (_) {}
+  });
+
+  let boardsRemoved = 0;
+  const ids = Array.isArray(snapshot.createdBoardIds) ? snapshot.createdBoardIds : [];
+  ids.forEach((id) => {
+    const b = boards.get(id);
+    if (!b || b.kind !== 'dir') return;
+    // 只删这一批创建的、且仍指向收纳目录的格子；用户后来改过路径的不动
+    if (!b.path || !isWithin(rootDir, b.path)) return;
+    // 如果后续批次又往这个目录里放了文件，格子还要留着
+    try {
+      if (fs.existsSync(b.path) && fs.statSync(b.path).isDirectory() && fs.readdirSync(b.path).length) return;
+    } catch (_) {}
+    if (boards.remove(id).ok) boardsRemoved += 1;
+  });
+
+  try {
+    if (fs.existsSync(rootDir) && fs.statSync(rootDir).isDirectory() && !fs.readdirSync(rootDir).length) {
+      fs.rmdirSync(rootDir);
+    }
+  } catch (_) {}
+  return { boardsRemoved, dirsRemoved };
+}
+
+async function undoDesktopOrganize(explicitBatchId) {
+  return withDesktopOrganizeLock(async () => {
+    const config = store.getConfig();
+    let batchId = explicitBatchId || config.lastOrganizeBatch;
+    if (!batchId) {
+      const latest = store
+        .listBatches(80)
+        .find((b) => {
+          try {
+            const s = JSON.parse(b.rule_snapshot || '{}');
+            return s.desktop && (b.status === 'completed' || b.status === 'partial');
+          } catch (_) {
+            return false;
+          }
+        });
+      batchId = latest && latest.id;
+    }
+    if (!batchId) return { ok: false, error: '没有可撤销的整理记录' };
+    const batch = store.getBatch(batchId);
+    if (!batch) return { ok: false, error: '整理记录不存在' };
+    let snapshot = {};
+    try {
+      snapshot = JSON.parse(batch.rule_snapshot || '{}');
+    } catch (_) {}
+    if (!snapshot.desktop) return { ok: false, error: '这笔记录不是桌面整理批次' };
+    const res = await organizer.rollbackBatch({
+      store,
+      batchId,
+      onProgress: (p) => send('organizer:progress', Object.assign({ batchId }, p)),
+    });
+    const cleanup = cleanupDesktopBatch(batchId);
+    const rolledBack = res.status === 'rolled_back';
+    const wasLast = !config.lastOrganizeBatch || batchId === config.lastOrganizeBatch;
+    const iconsAction = Boolean(desktopIconsHidden) === Boolean(snapshot.iconsHiddenBefore)
+      ? snapshot.iconsHiddenBefore
+        ? 'hide'
+        : 'show'
+      : 'keep';
+    if (rolledBack && wasLast) {
+      store.setConfig(Object.assign({}, store.getConfig(), { lastOrganizeBatch: '' }));
+    }
+    store.flush();
+    return Object.assign(
+      { ok: true, batchId, cleared: rolledBack && wasLast, iconsAction },
+      res,
+      cleanup
+    );
+  });
 }
 
 /* ------------------------- Windows 右键菜单（HKCU，无需管理员） ------------------------- */
@@ -2971,12 +3171,29 @@ function registerIpc() {
 
   ipcMain.handle('organizer:rollback', async (_e, batchId) => {
     try {
+      const batch = store.getBatch(batchId);
+      let snapshot = {};
+      try {
+        snapshot = JSON.parse((batch && batch.rule_snapshot) || '{}');
+      } catch (_) {}
       const res = await organizer.rollbackBatch({
         store,
         batchId,
         onProgress: (p) => send('organizer:rollbackProgress', p),
       });
-      return ok(res);
+      let desktop = null;
+      if (snapshot.desktop) {
+        desktop = cleanupDesktopBatch(batchId);
+        if (typeof snapshot.iconsHiddenBefore === 'boolean') {
+          await setDesktopIcons(!snapshot.iconsHiddenBefore);
+          desktop.iconsRestored = true;
+        }
+        if (res.status === 'rolled_back') {
+          store.setConfig(Object.assign({}, store.getConfig(), { lastOrganizeBatch: '' }));
+          store.flush();
+        }
+      }
+      return ok(Object.assign({}, res, { desktop }));
     } catch (e) {
       return fail(e);
     }
@@ -3752,22 +3969,23 @@ function registerIpc() {
   }
   ipcMain.handle('desk:organizePlan', async () => {
     try {
-      const { rootDir, plan, scanned } = await buildDesktopOrganizePlan();
-      return ok({ rootDir, scanned, summary: plan.summary });
+      return ok(await buildDesktopOrganizePlan());
     } catch (e) {
       return fail(e);
     }
   });
-  ipcMain.handle('desk:organizeRun', async () => {
+  ipcMain.handle('desk:organizeRun', async (_e, opts) => {
     try {
-      return ok(await runDesktopOrganize());
+      const r = await runDesktopOrganize(opts || {});
+      return r && r.ok === false ? r : ok(r);
     } catch (e) {
       return fail(e);
     }
   });
-  ipcMain.handle('desk:organizeUndo', async () => {
+  ipcMain.handle('desk:organizeUndo', async (_e, batchId) => {
     try {
-      return ok(await undoDesktopOrganize());
+      const r = await undoDesktopOrganize(typeof batchId === 'string' ? batchId : null);
+      return r && r.ok === false ? r : ok(r);
     } catch (e) {
       return fail(e);
     }
