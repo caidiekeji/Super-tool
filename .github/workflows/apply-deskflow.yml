@@ -1,0 +1,33 @@
+name: apply-deskflow
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: contains(github.event.head_commit.message, '[apply-deskflow]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --max-time 60 "https://aka.doubaocdn.com/s/HdTGMMAXhb" -o /tmp/deskflow.patch.gz
+          gzip -t /tmp/deskflow.patch.gz
+          gunzip -c /tmp/deskflow.patch.gz > /tmp/deskflow.patch
+          git apply --check /tmp/deskflow.patch
+          git apply /tmp/deskflow.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/apply-deskflow.yml
+          git add -A
+          git commit -m "feat: DeskFlow 1.14.0 体验优化（倒计时/暂停/引导/命令面板/更新检查）"
+          git push
