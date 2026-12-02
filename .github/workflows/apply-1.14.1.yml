@@ -1,0 +1,36 @@
+name: Apply 1.14.1
+
+on:
+  push:
+    paths:
+      - '.deskflow-patch/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .deskflow-patch/part00.b64 .deskflow-patch/part01.b64 | base64 -d | gunzip > /tmp/deskflow.patch
+          git apply --check /tmp/deskflow.patch
+          git apply /tmp/deskflow.patch
+          rm -f .deskflow-patch/ready.txt
+          git config user.name "DeskFlow Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No source changes to commit"
+            exit 0
+          fi
+          git commit -m "fix: 1.14.1 desktop organize reliability and UX"
+          git push origin HEAD:main
