@@ -10,8 +10,6 @@ permissions:
 
 jobs:
   windows-installer:
-    # 临时补丁提交只负责把改动写进仓库，不需要构建；正式提交照常构建
-    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[apply-deskflow]')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
