@@ -1,0 +1,128 @@
+/* 决策指纹：D1=4 D2=2 D3=4 D4=1 · 任务=重构 · 证据=T1:现网代码+用户实拍反馈 · 性格=排版驱动监控台 · 规模=多页(8视图) · 锚点=对齐 */
+
+/* ============================================================
+   DeskFlow · 设计令牌（唯真源）
+   层级：Primitive → Semantic → Component
+   业务样式只允许引用 Semantic / Component，禁止直接引用 Primitive。
+   浅色单主题：1.13.2 起用户明确要求去掉夜间模式，原生标题栏同步浅色。
+   ============================================================ */
+:root {
+  /* ---------- Primitive · 纸与墨 ---------- */
+  --paper-0: #ffffff;
+  --paper-25: #fdfcfa;
+  --paper-50: #faf9f5;
+  --paper-100: #f5f3ed;
+  --paper-150: #efece4;
+  --paper-200: #e8e5db;
+  --paper-300: #dcd8cb;
+  --paper-400: #c8c3b3;
+
+  --ink-900: #1b1b16;
+  --ink-800: #2c2c25;
+  --ink-700: #45453e;
+  --ink-600: #5c5c53;
+  --ink-500: #76766c;
+  --ink-400: #94948a;
+  --ink-300: #b2b2a8;
+
+  /* ---------- Primitive · 唯一强调色（松墨绿） ---------- */
+  --pine-800: #1b3b30;
+  --pine-700: #244a3c;
+  --pine-600: #2d5a49;
+  --pine-500: #3d7360;
+  --pine-200: #cfdfd6;
+  --pine-100: #e7efe9;
+  --pine-50: #f2f7f4;
+
+  /* ---------- Primitive · 语义色（仅用于状态，不参与装饰） ---------- */
+  --forest-700: #2b6b4a;
+  --forest-100: #e5efe8;
+  --amber-700: #8a5f15;
+  --amber-100: #f7eeda;
+  --rust-700: #9a4130;
+  --rust-100: #f6e7e3;
+
+  /* ---------- Primitive · 字号 / 间距 / 圆角 ---------- */
+  --fs-micro: 11px;
+  --fs-meta: 12px;
+  --fs-label: 12.5px;
+  --fs-base: 13px;
+  --fs-lead: 13.5px;
+  --fs-title: 21px;
+  --fs-hero: 26px;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+  --sp-9: 56px;
+
+  --r-s: 5px;
+  --r-m: 7px;
+  --r-l: 10px;
+  --r-full: 999px;
+
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --dur-3: 240ms;
+  --ease: cubic-bezier(0.25, 0.7, 0.25, 1);
+
+  /* ---------- Semantic · 面 ---------- */
+  --bg: var(--paper-50);
+  --bg-alt: var(--paper-100);
+  --surface: var(--paper-0);
+  --surface-sunken: var(--paper-25);
+  --surface-hover: var(--paper-150);
+  --line: var(--paper-300);
+  --line-soft: var(--paper-200);
+
+  /* ---------- Semantic · 字 ---------- */
+  --text: var(--ink-900);
+  --text-2: var(--ink-700);
+  --text-3: var(--ink-600);
+  --text-4: var(--ink-500);
+
+  /* ---------- Semantic · 强调与状态 ---------- */
+  --accent: var(--pine-600);
+  --accent-strong: var(--pine-700);
+  --accent-soft: var(--pine-100);
+  --accent-line: var(--pine-200);
+  --ok: var(--forest-700);
+  --ok-soft: var(--forest-100);
+  --warn: var(--amber-700);
+  --warn-soft: var(--amber-100);
+  --danger: var(--rust-700);
+  --danger-soft: var(--rust-100);
+
+  /* 兼容别名：editor.css 等历史样式引用 */
+  --brand: var(--accent);
+  --brand-soft: var(--accent-soft);
+  --line-strong: var(--paper-400);
+
+  /* ---------- Component ---------- */
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+
+  --rail-w: 208px;
+  --top-h: 40px;
+  --status-h: 28px;
+  --content-max: 1040px;
+
+  --ctl-h: 30px;
+  --ctl-h-sm: 26px;
+  --field-h: 32px;
+
+  --shadow-1: 0 1px 2px rgba(27, 27, 22, 0.05);
+  --shadow-2: 0 12px 28px -16px rgba(27, 27, 22, 0.22);
+  --shadow-3: 0 28px 64px -32px rgba(27, 27, 22, 0.3);
+
+  --z-base: 0;
+  --z-dropdown: 100;
+  --z-sticky: 500;
+  --z-modal: 1000;
+  --z-toast: 2000;
+}
