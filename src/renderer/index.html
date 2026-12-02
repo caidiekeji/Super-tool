@@ -26,6 +26,7 @@
 
       <div class="shell">
         <nav class="rail" aria-label="主功能">
+          <span class="rail-glide" aria-hidden="true"></span>
           <p class="rail-label">整理</p>
           <div class="rail-group">
             <button class="nav-item active" data-view="desktop" title="桌面整理">
@@ -470,9 +471,9 @@
                       <button class="seg-item" data-auto="off">关闭</button>
                       <button class="seg-item" data-auto="on">开启</button>
                     </div>
+                    <span class="hint" id="autoLaunchState">检测中…</span>
                   </div>
                 </div>
-                <p class="hint" id="autoLaunchState">检测中…</p>
                 <div class="form-row">
                   <span class="form-label">当前截图快捷键</span>
                   <div class="form-control"><kbd id="hotkeyText">Alt+A</kbd></div>
@@ -603,6 +604,7 @@
     <div class="overlay-busy hidden" id="busy"><div class="spinner"></div><span id="busyText">处理中…</span></div>
 
     <script src="app.js"></script>
+    <script src="ui-nav.js"></script>
       <div class="cmd-root hidden" id="cmdRoot" role="dialog" aria-label="命令面板">
       <div class="cmd-panel">
         <input id="cmdInput" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="搜索功能、截图、设置…  Ctrl+K" />

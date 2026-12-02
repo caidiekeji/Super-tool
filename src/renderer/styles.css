@@ -149,6 +149,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 
 /* ---- 侧栏：文字导航，一行一个功能，不用一格格小卡片 ---- */
 .rail {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -158,6 +159,25 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
   overflow-y: auto;
 }
 .rail-group { display: flex; flex-direction: column; gap: 2px; }
+.rail-group + .rail-group { margin-top: var(--sp-4); }
+
+/* 选中块是一层会滑动的底色，而不是每个菜单项各画一个背景 */
+.rail-glide {
+  position: absolute;
+  left: var(--sp-3);
+  right: var(--sp-3);
+  top: 0;
+  z-index: 0;
+  height: 36px;
+  border-radius: var(--r-m);
+  background: var(--accent-soft);
+  opacity: 0;
+  pointer-events: none;
+}
+.rail-glide.ready {
+  opacity: 1;
+  transition: transform 420ms cubic-bezier(0.65, 0, 0.35, 1), height 280ms var(--ease), opacity 180ms var(--ease);
+}
 .rail-label {
   padding: var(--sp-4) var(--sp-2) var(--sp-1);
   font-size: var(--fs-micro);
@@ -166,15 +186,17 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
   color: var(--text-4);
 }
 .rail-group:first-of-type .rail-label { padding-top: var(--sp-2); }
-.rail-sep { height: 1px; margin: var(--sp-3) var(--sp-2); background: var(--line-soft); }
+.rail-sep { display: none; }
 .rail-spacer { flex: 1; min-height: var(--sp-4); }
 
 .nav-item {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  height: 32px;
-  padding: 0 var(--sp-2);
+  height: 36px;
+  padding: 0 var(--sp-3);
   border: 0;
   border-radius: var(--r-m);
   background: transparent;
@@ -185,11 +207,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
   cursor: pointer;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.nav-item svg { color: var(--text-4); transition: color var(--dur-1) var(--ease); }
+.nav-item svg { width: 20px; height: 20px; flex: none; color: var(--text-4); transition: color var(--dur-1) var(--ease); }
 .nav-item:hover { background: var(--surface-hover); color: var(--text); }
 .nav-item:hover svg { color: var(--text-3); }
 .nav-item.active {
-  background: var(--accent-soft);
+  background: transparent;
   color: var(--accent-strong);
   font-weight: 600;
 }
@@ -224,7 +246,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
   color: var(--text-3);
 }
 .vh-text .sub kbd { margin: 0 1px; }
-.head-actions { display: flex; align-items: center; gap: var(--sp-2); flex: none; padding-top: 2px; }
+.head-actions { display: flex; align-items: center; gap: var(--sp-3); flex: none; padding-top: 2px; }
 .head-actions .input.small { height: var(--ctl-h); }
 
 /* ---- 状态栏 ---- */
@@ -308,7 +330,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
   margin-top: var(--sp-1);
   padding: var(--sp-2) 0 0;
   border: 0;
-  border-top: 1px solid var(--line-soft);
   border-radius: 0;
   background: transparent;
   color: var(--text-4);
@@ -370,9 +391,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .input.small { height: var(--ctl-h-sm); font-size: var(--fs-meta); }
 
 /* 原生控件基座：app.js 里有大量裸 input / select */
-input:not([type='checkbox']):not([type='radio']),
-select,
-textarea {
+:where(input:not([type='checkbox']):not([type='radio'])),
+:where(select),
+:where(textarea) {
   height: var(--ctl-h-sm);
   padding: 0 var(--sp-2);
   border: 1px solid transparent;
@@ -598,7 +619,7 @@ input[type='checkbox'] { width: 14px; height: 14px; margin: 0; accent-color: var
 .board-more { padding: var(--sp-1) var(--sp-1) var(--sp-2); font-size: var(--fs-micro); color: var(--text-4); }
 .board-foot {
   padding-top: var(--sp-2);
-  border-top: 1px solid var(--line-soft);
+  border-top: 0;
   font-size: var(--fs-micro);
   color: var(--text-4);
   overflow: hidden;
@@ -658,8 +679,7 @@ input[type='checkbox'] { width: 14px; height: 14px; margin: 0; accent-color: var
   justify-content: space-between;
   gap: var(--sp-6);
   padding: var(--sp-3) 0;
-  border-top: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
+  border: 0;
 }
 .dirbar-main { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
 .dirbar-main .label { flex: none; font-size: var(--fs-meta); color: var(--text-4); }
@@ -695,8 +715,7 @@ input[type='checkbox'] { width: 14px; height: 14px; margin: 0; accent-color: var
 
 /* 规则行：横线分隔，编辑控件默认无框 */
 .rule-list { display: flex; flex-direction: column; padding-top: var(--sp-1); }
-.rule-card { padding: var(--sp-3) 0; border-bottom: 1px solid var(--line-soft); }
-.rule-card:last-child { border-bottom: 0; }
+.rule-card { padding: var(--sp-3) 0; }
 .rule-card.off { opacity: 0.5; }
 .rule-top { display: flex; align-items: center; gap: var(--sp-2); }
 .rule-card input:not([type='checkbox']),
@@ -929,17 +948,17 @@ mark {
 /* ============================================================
    6. 截图 / 录屏
    ============================================================ */
-/* 捕获入口：三行「图标 + 说明 + 快捷键」，用线分隔，不用卡片 */
-.run-list { display: flex; flex-direction: column; border-top: 1px solid var(--line-soft); }
+/* 捕获入口：三行「图标 + 说明 + 快捷键」，靠留白与悬停底色分组，不画线 */
+.run-list { display: flex; flex-direction: column; gap: 2px; }
 .run-row {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) 72px 14px;
   align-items: center;
   gap: var(--sp-4);
   width: 100%;
-  padding: var(--sp-3) var(--sp-1);
+  padding: var(--sp-3) var(--sp-3);
   border: 0;
-  border-bottom: 1px solid var(--line-soft);
+  border-radius: var(--r-m);
   background: transparent;
   color: var(--text-2);
   font-family: inherit;
@@ -947,7 +966,7 @@ mark {
   cursor: pointer;
   transition: background var(--dur-1) var(--ease), padding-left var(--dur-1) var(--ease);
 }
-.run-row:hover { background: var(--surface-sunken); padding-left: var(--sp-2); }
+.run-row:hover { background: var(--surface-hover); padding-left: var(--sp-4); }
 .run-row svg { width: 20px; height: 20px; color: var(--text-4); }
 .run-row:hover svg { color: var(--accent); }
 .run-text { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
@@ -965,8 +984,8 @@ mark {
   gap: var(--sp-8);
   align-items: start;
 }
-.rec-start { display: flex; flex-direction: column; border-top: 1px solid var(--line-soft); }
-.rec-start .run-row { padding: var(--sp-4) var(--sp-1); grid-template-columns: 20px minmax(0, 1fr) auto; }
+.rec-start { display: flex; flex-direction: column; }
+.rec-start .run-row { padding: var(--sp-4) var(--sp-3); grid-template-columns: 20px minmax(0, 1fr) auto; }
 .rec-start .run-text { flex-direction: column; gap: 2px; }
 .rec-start .run-go { opacity: 1; color: var(--text-4); font-style: normal; }
 .rec-start .run-row:hover .run-go { color: var(--accent); }
@@ -978,12 +997,11 @@ mark {
   justify-content: space-between;
   gap: var(--sp-3);
   min-height: 34px;
-  border-bottom: 1px solid var(--line-soft);
+  border-bottom: 0;
   font-size: var(--fs-meta);
   color: var(--text-3);
 }
-.rec-options .check { min-height: 30px; border-bottom: 1px solid var(--line-soft); }
-.rec-options .check:last-child { border-bottom: 0; }
+.rec-options .check { min-height: 30px; }
 
 .rec-banner {
   display: flex;
@@ -1071,6 +1089,7 @@ mark {
   padding: var(--sp-3) 0;
   border-bottom: 1px solid var(--line-soft);
 }
+.tl-item:last-child { border-bottom: 0; }
 .tl-item:hover { background: var(--surface-sunken); }
 .tl-item.picked { background: var(--accent-soft); padding-left: 24px; }
 .tl-time { font-size: var(--fs-micro); color: var(--text-4); font-variant-numeric: tabular-nums; line-height: 1.6; white-space: nowrap; }
@@ -1119,16 +1138,7 @@ mark {
 
 /* 剪贴板页头：一排只读状态 + 轻量控件，搜索框走下划线而不是灰底盒子 */
 #view-clipboard .head-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: var(--sp-1); }
-#view-clipboard #clipSearch {
-  width: 160px;
-  height: 26px;
-  border-color: transparent;
-  border-bottom-color: var(--line);
-  border-radius: 0;
-  background: transparent;
-  padding: 0 2px;
-}
-#view-clipboard #clipSearch:focus { border-bottom-color: var(--accent); background: transparent; }
+#view-clipboard #clipSearch { width: 168px; height: var(--ctl-h); }
 /* 复制是行内主操作，但不必每行都顶着实心块：常态是文字，悬停才上底色 */
 .clip-actions .btn.primary {
   border-color: transparent;
@@ -1145,9 +1155,13 @@ mark {
 .setting {
   display: block;
   padding: var(--sp-6) 0;
-  border-top: 1px solid var(--line);
+  border-top: 0;
 }
-.setting:first-child { border-top: 0; padding-top: 0; }
+.setting:first-child { padding-top: 0; }
+/* 分组靠留白起势，最后一行不再补一条线，避免和下一组标题之间出现双线 */
+.setting > .form-row:last-of-type,
+.setting > .kv:last-of-type,
+.setting > .hk-row:last-of-type { border-bottom: 0; }
 .setting-head {
   display: flex;
   align-items: flex-start;
@@ -1173,6 +1187,12 @@ mark {
 }
 .setting > .hint { max-width: 66ch; margin-bottom: var(--sp-3); }
 /* 紧跟表单行的状态说明，和控件守同一条竖线 */
+/* 行内分段：不要一条横贯的底线，选中就是一枚浅底药丸 */
+.form-row .seg, .kv .seg, .rec-row .seg { border-bottom: 0; gap: var(--sp-1); }
+.form-row .seg .seg-item, .kv .seg .seg-item, .rec-row .seg .seg-item { height: 26px; padding: 0 10px; border-radius: var(--r-s); }
+.form-row .seg .seg-item.active, .kv .seg .seg-item.active, .rec-row .seg .seg-item.active { background: var(--accent-soft); }
+.form-row .seg .seg-item.active::after, .kv .seg .seg-item.active::after, .rec-row .seg .seg-item.active::after { display: none; }
+
 .setting > .form-row + .hint { margin-left: 176px; margin-top: calc(var(--sp-1) * -1 + 2px); }
 
 /* form-row：标签 160 / 控件 1fr；说明落在控件列，纵向对齐 */
@@ -1187,7 +1207,8 @@ mark {
 }
 .form-row:last-child { border-bottom: 0; }
 .form-label { font-size: var(--fs-label); color: var(--text-3); }
-.form-control { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.form-control { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; min-width: 0; }
+.form-control .hint { margin-left: 0; }
 .form-note { grid-column: 2; font-size: var(--fs-micro); line-height: 1.6; color: var(--text-4); }
 
 /* 旧结构 .kv 保留兼容：设置里的「键 → 值」行 */
