@@ -510,6 +510,7 @@ module.exports = async function run(ctx) {
       screens: (d.screenSources || []).length,
       windows: d.windowSources,
       hotkeys: (d.hotkeys || []).map((h) => h.accel + ':' + h.registered),
+      boot: d.boot,
       ocr: d.ocr && { ok: d.ocr.ok, error: d.ocr.error, detail: d.ocr.detail },
     };
   });

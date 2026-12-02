@@ -2244,6 +2244,13 @@ async function runDiag() {
     diagRow('窗口捕获源', typeof d.windowSources === 'number' ? d.windowSources > 0 : null, `${d.windowSources == null ? '未知' : d.windowSources} 个可捕获窗口`),
     diagRow('热键注册', (d.hotkeys || []).every((h) => h.registered), (d.hotkeys || []).map((h) => `${h.accel}${h.registered ? '✓' : '✗'}`).join('  ')),
     diagRow('本地 OCR', ocrOk, ocrOk ? `引擎 ${d.ocr.activeTag || '默认'} · 可用语言 ${(d.ocr.engines || []).length} 个 · ${d.ocr.ms}ms` : (d.ocr && (d.ocr.detail || d.ocr.error)) || '不可用'),
+    diagRow(
+      '启动耗时',
+      d.boot && d.boot.firstPaint ? (d.boot.firstPaint < 4000 ? true : null) : null,
+      d.boot
+        ? `首帧 ${d.boot.firstPaint || '—'}ms · 页面加载完 ${d.boot.didFinishLoad || '—'}ms · 窗口创建 ${d.boot['window+tray'] || '—'}ms`
+        : '无记录（本次是旧版本启动）'
+    ),
     diagRow('录制目录可写', d.writable[d.paths.recordings] === true, d.paths.recordings),
     diagRow('数据目录可写', d.writable[d.paths.appData] === true, d.paths.appData),
   ];
@@ -2478,10 +2485,23 @@ function bindNav() {
   $$('.nav-item').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
 }
 
+/** 首帧就绪就通知主进程：主进程据此才 show 窗口，Windows 不会把"还没画完"的窗口标成未响应 */
+function signalFirstPaint() {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      try {
+        if (API.rendererReady) API.rendererReady();
+      } catch (_) {}
+    });
+  });
+}
+
 async function init() {
   bindNav();
   bindBoardEvents();
   bindBehaviorSettings();
+  // 先让骨架画出来（上面三个都是纯前端绑定，几十毫秒），再去做要等 IPC 的事情
+  signalFirstPaint();
   await bindAutoLaunch();
   await bindHotkeySettings();
   const info = await API.info();
@@ -2515,9 +2535,13 @@ async function init() {
     if (hkInfo && hkInfo.ok) paintHotkeyLabels(hkInfo.status || {});
   }
   renderRules();
-  renderPreview();
-  await loadBatches();
-  if (document.querySelector('#view-desktop.active')) await loadBoards();
+  // 首屏之后再做"看一眼就够"的工作：批次列表要读 journal 目录、桌面格子要扫文件夹，
+  // 这些曾经和窗口显示抢同一个渲染帧，表现为"装完第一次打开就未响应"。
+  setTimeout(() => {
+    renderPreview();
+    loadBatches().catch(() => {});
+    if (document.querySelector('#view-desktop.active')) loadBoards().catch(() => {});
+  }, 80);
 
   API.on('organizer:progress', (p) => {
     if (p && p.total) setBusyText(`处理中 ${p.current} / ${p.total}…`);

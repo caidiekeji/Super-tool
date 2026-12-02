@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
   setTitleTheme: (theme) => ipcRenderer.invoke('win:theme', theme),
   autoLaunch: (enabled) => ipcRenderer.invoke('app:autoLaunch', enabled),
+  rendererReady: () => ipcRenderer.invoke('app:rendererReady'),
   getHotkeys: (refresh) => ipcRenderer.invoke('hotkeys:get', !!refresh),
   setHotkeys: (next) => ipcRenderer.invoke('hotkeys:set', next),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),

@@ -116,6 +116,16 @@ function createMainWindow() {
     },
   });
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  const bootT0 = bootPhases ? bootPhases.t0 : Date.now();
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (bootPhases) bootPhases.didFinishLoad = Date.now() - bootT0;
+    if (process.env.DESKFLOW_PERF || process.env.DESKFLOW_E2E) console.log('[boot] did-finish-load', Date.now() - bootT0, 'ms');
+  });
+  // 首屏 12 秒还没加载完：记一条，用户来报"卡住"时能直接对上
+  setTimeout(() => {
+    if (!bootPhases || bootPhases.firstPaint) return;
+    console.warn('[boot] slow-start', JSON.stringify(bootPhases));
+  }, 12000);
   if (process.env.DESKFLOW_E2E) {
     mainWindow.webContents.on('console-message', (_e, level, message) => console.log('[renderer]', message));
   }
@@ -126,7 +136,18 @@ function createMainWindow() {
   mainWindow.once('ready-to-show', () => {
     // 冷启动就带 --action=capture / record 时不要亮窗口：亮了就会被截进去
     const quiet = startupHidden || startupAction === 'capture' || startupAction === 'record';
-    if (!quiet) mainWindow.show();
+    // 不立刻 show：等渲染层把首帧画出来再显示。
+    // 装完第一次启动时，Windows Defender 在扫刚解压的 ~300MB 文件，窗口如果先显示、主线程又被
+    // 磁盘/杀软拖住几秒，系统就会给它盖上"未响应"的灰窗（你截图里那个）。
+    // 窗口在画完之前一直不可见，就不存在"卡住的可见窗口"；3.5s 兜底保证渲染层异常时仍能看到界面。
+    mainWindow.__allowShow = !quiet;
+    if (!quiet) {
+      // 首帧信号可能比 ready-to-show 还早到（极快的机器），那就现在显示
+      if (bootPhases && bootPhases.firstPaint) mainWindow.show();
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.__allowShow && !mainWindow.isVisible()) mainWindow.show();
+      }, 3500);
+    }
     try {
       applyTitleTheme('light');
     } catch (_) {}
@@ -1865,6 +1886,7 @@ function readActionArgv(argv) {
 
 let startupAction = '';
 let startupHidden = false;
+let bootPhases = null;
 
 /**
  * 右键菜单 / 快捷方式唤起。
@@ -2200,6 +2222,18 @@ function registerIpc() {
   ipcMain.handle('win:theme', (_e, theme) => {
     applyTitleTheme(theme);
     return ok({ theme });
+  });
+
+  ipcMain.handle('app:rendererReady', () => {
+    if (bootPhases && !bootPhases.firstPaint) {
+      bootPhases.firstPaint = Date.now() - bootPhases.t0;
+      if (process.env.DESKFLOW_PERF || process.env.DESKFLOW_E2E) console.log('[boot] first-paint', bootPhases.firstPaint, 'ms');
+    }
+    // 首帧到了才把窗口显示出来（见 createMainWindow 里的说明）
+    try {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.__allowShow && !mainWindow.isVisible()) mainWindow.show();
+    } catch (_) {}
+    return ok({ at: bootPhases && bootPhases.firstPaint });
   });
 
   ipcMain.handle('app:autoLaunch', (_e, enabled) => {
@@ -2865,6 +2899,7 @@ function registerIpc() {
     // 自检必须报告「真正生效」的键位：以前读的是遗留字段 config.hotkey，
     // 用户改过键之后这里还显示旧值，看起来像"热键没生效"（其实生效的是另一组）。
     const hkStatus = hotkeyStatus();
+    out.boot = bootPhases ? Object.assign({}, bootPhases) : null;
     out.hotkeys = ['capture', 'stopRec', 'pin'].map((k) => ({
       name: { capture: '区域截图', stopRec: '停止录制', pin: '钉图穿透' }[k],
       accel: hkStatus[k].accel,
@@ -3236,6 +3271,12 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    // 启动分段计时：首启"未响应"必须能定位到是哪一段慢，而不是靠猜
+    bootPhases = { t0: Date.now() };
+    const bootMark = (name) => {
+      bootPhases[name] = Date.now() - bootPhases.t0;
+      if (process.env.DESKFLOW_PERF || process.env.DESKFLOW_E2E) console.log('[boot]', name, bootPhases[name], 'ms');
+    };
     app.setAppUserModelId('com.deskflow.workbench');
     appDataDir = path.join(app.getPath('userData'), 'data');
     fs.mkdirSync(appDataDir, { recursive: true });
@@ -3268,15 +3309,18 @@ if (!gotLock) {
         }, 1200);
       }
     } catch (_) {}
+    bootMark('config');
     shotService = new ShotService({ store, appDataDir });
+    bootMark('shots');
     recorder = new Recorder({ store, getDir: recordingsDir });
     boards = new Boards({ store });
     clipStore = new ClipStore({ dir: appDataDir });
     clipStore.startWatch(900);
+    bootMark('clip');
     // 启动时就把抓屏宿主热起来，第一次按截图键不用再等 PowerShell 冷启动
     setTimeout(() => {
       capHost.warm().catch(() => {});
-    }, 800);
+    }, 3000);
 
     // 屏幕录制：由主进程直接指定捕获源，不弹 Chromium 自带的选源框
     try {
@@ -3308,6 +3352,7 @@ if (!gotLock) {
     startupHidden = !process.env.DESKFLOW_E2E && !process.env.DESKFLOW_SMOKE_OUT && process.argv.some((a) => a === '--hidden' || a === '--silent');
     createMainWindow();
     createTray();
+    bootMark('window+tray');
 
     // 右键菜单：默认自动装一次（免管理员），失败不打扰启动，只在设置页显示状态
     if (process.platform === 'win32' && store.getConfig().shellMenu !== false) {
@@ -3319,7 +3364,7 @@ if (!gotLock) {
           const r = await installContextMenu(true);
           if (!r.ok) console.error('[ctxMenu] install failed', r.error);
         } catch (_) {}
-      }, 2500);
+      }, 6000);
     }
 
     // 冷启动：由右键菜单 / 带 --action= 的快捷方式拉起（进程原本没在跑）
@@ -3329,7 +3374,12 @@ if (!gotLock) {
       Menu.setApplicationMenu(null);
     }
 
-    applyHotkeys();
+    // 全局快捷键注册会调 RegisterHotKey（Windows 上偶尔要等系统热键表），
+    // 放到首屏绘制之后再注册，避免"窗口已出现但还在 5 秒响应窗口内"而被标成未响应。
+    setTimeout(() => {
+      applyHotkeys();
+      bootMark('hotkeys');
+    }, 250);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
