@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows-installer:
     # 临时补丁提交只负责把改动写进仓库，不需要构建；正式提交照常构建
@@ -37,3 +40,14 @@ jobs:
             dist/*.exe
             dist/*.blockmap
           if-no-files-found: error
+
+      - name: Publish GitHub Release (update source)
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v$VERSION"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target main --title "DeskFlow $VERSION" --notes "DeskFlow $VERSION"
+          gh release upload "$TAG" dist/*.exe dist/*.blockmap --clobber
