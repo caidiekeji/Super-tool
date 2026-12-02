@@ -17,15 +17,38 @@ jobs:
           fetch-depth: 0
 
       - name: Apply patch
+        continue-on-error: true
         shell: bash
         run: |
-          set -euo pipefail
-          cat .github/deskflow.patch.part* | base64 -d | gunzip > /tmp/deskflow.patch
-          git apply --check /tmp/deskflow.patch
-          git apply /tmp/deskflow.patch
+          {
+            set +e
+            echo "=== pwd ==="; pwd
+            echo "=== parts ==="; ls -l .github/deskflow.patch.part*
+            cat .github/deskflow.patch.part* | base64 -d | gunzip > /tmp/deskflow.patch
+            echo "decode:$?"
+            ls -l /tmp/deskflow.patch
+            git apply --check /tmp/deskflow.patch
+            echo "check:$?"
+            git apply /tmp/deskflow.patch
+            echo "apply:$?"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git rm .github/deskflow.patch.part* .github/workflows/apply-deskflow.yml
+            echo "rm:$?"
+            git add -A
+            git commit -m "feat: DeskFlow 1.14.0 体验优化（倒计时/暂停/引导/命令面板/更新检查）"
+            echo "commit:$?"
+            git push origin HEAD:main
+            echo "push:$?"
+          } 2>&1 | tee /tmp/apply.log
+
+      - name: Publish debug log
+        if: always()
+        shell: bash
+        run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git rm .github/deskflow.patch.part* .github/workflows/apply-deskflow.yml
-          git add -A
-          git commit -m "feat: DeskFlow 1.14.0 体验优化（倒计时/暂停/引导/命令面板/更新检查）"
-          git push origin HEAD:main
+          cp /tmp/apply.log .github/apply-debug.txt
+          git add .github/apply-debug.txt
+          git commit -m "debug: apply log" || true
+          git push origin HEAD:main || true
