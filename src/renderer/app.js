@@ -1789,10 +1789,30 @@ async function cropTrack(track, rect, opts) {
   }
 
   const r = rect || { nx: 0, ny: 0, nw: 1, nh: 1 };
-  const baseW = Math.max(16, Math.round(r.nw * vw)) & ~1;
-  const baseH = Math.max(16, Math.round(r.nh * vh)) & ~1;
-  const outW = baseW;
-  const outH = baseH;
+  const rx = r.nx * vw;
+  const ry = r.ny * vh;
+  const rw = Math.max(16, r.nw * vw);
+  const rh = Math.max(16, r.nh * vh);
+
+  // 跟随 / 高亮是逐帧重绘，4K 全屏时把最长边压到 2560：
+  // 既给"推近"留出解析力余量，也避免编码器被 4K 30fps 拖死。
+  let outW = Math.max(16, Math.round(rw)) & ~1;
+  let outH = Math.max(16, Math.round(rh)) & ~1;
+  const MAX_OUT = 2560;
+  if (follow || highlight) {
+    const k = Math.min(1, MAX_OUT / outW, MAX_OUT / outH);
+    if (k < 1) {
+      outW = Math.max(16, Math.round(outW * k)) & ~1;
+      outH = Math.max(16, Math.round(outH * k)) & ~1;
+    }
+  }
+
+  // 放大上限由"原图 / 输出"的解析力余量决定：1080p 屏最多 1.4×，4K 屏可到 1.7×+
+  const headroom = rw / outW;
+  const maxZoom = Math.min(1.8, Math.max(1.4, headroom * 1.15));
+  const ZOOM_LEVELS = Array.from(new Set([maxZoom, 1.5, 1.25].map((z) => Math.round(z * 100) / 100)))
+    .filter((z) => z <= maxZoom + 0.001)
+    .sort((a, b) => b - a);
 
   const canvas = document.createElement('canvas');
   canvas.width = outW;
@@ -1811,12 +1831,49 @@ async function cropTrack(track, rect, opts) {
 
   let stopped = false;
   let raf = 0;
-  let smoothX = null;
-  let smoothY = null;
   let zoom = 1;
+  let zoomVel = 0;
   let zoomTarget = 1;
-  let zoomHoldUntil = 0;
+  let zoomLevel = 1;
+  let zoomUntil = 0;
+  let camX = rx + rw / 2;
+  let camY = ry + rh / 2;
+  let camVX = 0;
+  let camVY = 0;
+  let curSX = null;
+  let curSY = null;
+  let curVX = 0;
+  let curVY = 0;
+  let groupStart = 0;
+  let groupLast = 0;
+  let groupClicks = [];
+  let groupCX = rx + rw / 2;
+  let groupCY = ry + rh / 2;
+  const startedAt = Date.now();
+  let lastFrameAt = 0;
   const getClicks = typeof o.getClicks === 'function' ? o.getClicks : () => [];
+
+  const boundsOf = (list) => {
+    let x1 = Infinity;
+    let y1 = Infinity;
+    let x2 = -Infinity;
+    let y2 = -Infinity;
+    list.forEach((c) => {
+      x1 = Math.min(x1, c.x);
+      y1 = Math.min(y1, c.y);
+      x2 = Math.max(x2, c.x);
+      y2 = Math.max(y2, c.y);
+    });
+    return { w: x2 - x1, h: y2 - y1, cx: (x1 + x2) / 2, cy: (y1 + y2) / 2 };
+  };
+
+  // 一组点击能被完整框进画面时，选最深的那一档；框不下就退到浅一档
+  const pickZoom = (bw, bh) => {
+    for (const z of ZOOM_LEVELS) {
+      if (bw <= (rw / z) * 0.84 && bh <= (rh / z) * 0.84) return z;
+    }
+    return ZOOM_LEVELS[ZOOM_LEVELS.length - 1] || 1;
+  };
 
   const render = () => {
     if (stopped) return;
@@ -1830,59 +1887,100 @@ async function cropTrack(track, rect, opts) {
       const cur = getCursor(vw, vh);
       const clicks = getClicks(vw, vh) || [];
       const now = Date.now();
+      const dt = lastFrameAt ? Math.min(0.05, Math.max(0.001, (now - lastFrameAt) / 1000)) : 0.016;
+      lastFrameAt = now;
 
-      let focusX = null;
-      let focusY = null;
-      if (clicks.length) {
-        const last = clicks[clicks.length - 1];
-        if (last && now - last.t < 120) zoomHoldUntil = Math.max(zoomHoldUntil, last.t + 700);
-        if (last && now - last.t < 700) {
-          focusX = last.x;
-          focusY = last.y;
+      // 光标路径平滑：录到的高亮圈和镜头都用平滑后的位置，避免 33ms 采样带来的细微抖动
+      let drawCur = null;
+      if (cur) {
+        if (curSX === null || Math.abs(cur.x - curSX) > vw * 0.5 || Math.abs(cur.y - curSY) > vh * 0.5) {
+          curSX = cur.x;
+          curSY = cur.y;
+          curVX = 0;
+          curVY = 0;
+        } else {
+          const kK = 260;
+          const kD = 30;
+          curVX += (-kK * (curSX - cur.x) - kD * curVX) * dt;
+          curVY += (-kK * (curSY - cur.y) - kD * curVY) * dt;
+          curSX += curVX * dt;
+          curSY += curVY * dt;
+          if (Math.abs(curSX - cur.x) < 0.4 && Math.abs(curVX) < 1.5) { curSX = cur.x; curVX = 0; }
+          if (Math.abs(curSY - cur.y) < 0.4 && Math.abs(curVY) < 1.5) { curSY = cur.y; curVY = 0; }
         }
-      }
-      zoomTarget = now < zoomHoldUntil ? 1.16 : 1;
-      zoom += (zoomTarget - zoom) * 0.1;
-
-      const sw = Math.max(32, Math.round(baseW / zoom)) & ~1;
-      const sh = Math.max(32, Math.round(baseH / zoom)) & ~1;
-
-      let cx;
-      let cy;
-      if (follow && cur) {
-        if (smoothX === null) {
-          smoothX = cur.x;
-          smoothY = cur.y;
-        }
-        const deadX = sw * 0.18;
-        const deadY = sh * 0.18;
-        const dx = cur.x - smoothX;
-        const dy = cur.y - smoothY;
-        if (Math.abs(dx) > deadX) smoothX += dx - Math.sign(dx) * deadX;
-        if (Math.abs(dy) > deadY) smoothY += dy - Math.sign(dy) * deadY;
-        smoothX += (cur.x - smoothX) * 0.12;
-        smoothY += (cur.y - smoothY) * 0.12;
-        cx = smoothX;
-        cy = smoothY;
-        if (focusX != null) {
-          cx = cx * 0.55 + focusX * 0.45;
-          cy = cy * 0.55 + focusY * 0.45;
-        }
-      } else {
-        cx = r.nx * vw + (r.nw * vw) / 2;
-        cy = r.ny * vh + (r.nh * vh) / 2;
+        drawCur = { x: curSX, y: curSY, angle: cur.angle };
       }
 
-      let sx = Math.round(cx - sw / 2);
-      let sy = Math.round(cy - sh / 2);
-      sx = Math.max(0, Math.min(Math.max(0, vw - sw), sx)) & ~1;
-      sy = Math.max(0, Math.min(Math.max(0, vh - sh), sy)) & ~1;
-      const cw = Math.min(sw, vw - sx);
-      const ch = Math.min(sh, vh - sy);
-      c2d.drawImage(video, sx, sy, cw, ch, 0, 0, outW, outH);
+      // 只认落在录制区域里的点击；开录前 2.5 秒保持全画幅（OpenScreen 的起手留白）
+      const fresh = clicks.filter((c) => (
+        now - c.t >= 0 && now - c.t < 120 &&
+        c.x >= rx && c.x <= rx + rw && c.y >= ry && c.y <= ry + rh
+      ));
+      if (follow && now - startedAt > 2500 && fresh.length) {
+        if (!groupStart || now - groupLast > 1400) {
+          groupStart = now;
+          groupClicks = [];
+        }
+        fresh.forEach((c) => {
+          if (!groupClicks.some((g) => Math.abs(g.t - c.t) < 1 && g.x === c.x && g.y === c.y)) {
+            groupClicks.push(c);
+          }
+        });
+        if (groupClicks.length > 32) groupClicks = groupClicks.slice(-32);
+        groupLast = now;
+        const b = boundsOf(groupClicks);
+        zoomLevel = pickZoom(b.w, b.h);
+        groupCX = b.cx;
+        groupCY = b.cy;
+        zoomUntil = now + 900;
+      }
+      zoomTarget = follow && now < zoomUntil ? zoomLevel : 1;
 
-      const mapX = (px) => ((px - sx) * outW) / sw;
-      const mapY = (py) => ((py - sy) * outH) / sh;
+      // 弹簧：比线性插值更像 Recordly/OpenScreen 的镜头，且与帧率无关
+      const zK = 170;
+      const zD = 24;
+      zoomVel += (-zK * (zoom - zoomTarget) - zD * zoomVel) * dt;
+      zoom += zoomVel * dt;
+      if (Math.abs(zoom - zoomTarget) < 0.0015 && Math.abs(zoomVel) < 0.02) {
+        zoom = zoomTarget;
+        zoomVel = 0;
+      }
+      zoom = Math.max(1, Math.min(maxZoom * 1.02, zoom));
+
+      const viewW = rw / zoom;
+      const viewH = rh / zoom;
+
+      // 推近后以点击簇为主、光标为辅，镜头既跟手又不会离开刚点的位置
+      let tx = rx + rw / 2;
+      let ty = ry + rh / 2;
+      if (follow && zoom > 1.01 && drawCur) {
+        // 以"点击簇"为锚、光标做少量牵引：点完立刻甩鼠标时，镜头不会被带离刚点的位置
+        tx = groupCX * 0.72 + drawCur.x * 0.28;
+        ty = groupCY * 0.72 + drawCur.y * 0.28;
+      }
+      const cK = 210;
+      const cD = 30;
+      camVX += (-cK * (camX - tx) - cD * camVX) * dt;
+      camVY += (-cK * (camY - ty) - cD * camVY) * dt;
+      camX += camVX * dt;
+      camY += camVY * dt;
+
+      const halfW = viewW / 2;
+      const halfH = viewH / 2;
+      camX = Math.max(rx + halfW, Math.min(rx + rw - halfW, camX));
+      camY = Math.max(ry + halfH, Math.min(ry + rh - halfH, camY));
+
+      let sx = camX - viewW / 2;
+      let sy = camY - viewH / 2;
+      sx = Math.max(rx, Math.min(rx + rw - viewW, sx));
+      sy = Math.max(ry, Math.min(ry + rh - viewH, sy));
+
+      c2d.imageSmoothingEnabled = true;
+      c2d.imageSmoothingQuality = 'high';
+      c2d.drawImage(video, sx, sy, viewW, viewH, 0, 0, outW, outH);
+
+      const mapX = (px) => ((px - sx) * outW) / viewW;
+      const mapY = (py) => ((py - sy) * outH) / viewH;
 
       clicks.forEach((c) => {
         const age = now - c.t;
@@ -1906,6 +2004,7 @@ async function cropTrack(track, rect, opts) {
       });
 
       if (highlight && cur) {
+        // 高亮圈必须贴住真实光标（系统光标还在画面里），平滑只用于镜头
         const px = mapX(cur.x);
         const py = mapY(cur.y);
         if (px >= -80 && py >= -80 && px <= outW + 80 && py <= outH + 80) {
@@ -1988,14 +2087,14 @@ async function startRecording(mode, presetRect) {
   let outTrack = srcTrack;
   const needFollow = !!state.config.recFollow;
   const needHighlight = !!state.config.recCursorHi;
-  const cropRect = rect || (needHighlight ? { nx: 0, ny: 0, nw: 1, nh: 1 } : null);
+  const cropRect = rect || (needFollow || needHighlight ? { nx: 0, ny: 0, nw: 1, nh: 1 } : null);
   let croppedW = 0;
   let croppedH = 0;
   const outW = rect ? Math.round(rect.nw * (settings.width || 0)) : settings.width || 0;
   const outH = rect ? Math.round(rect.nh * (settings.height || 0)) : settings.height || 0;
-  if (cropRect && (rect || needHighlight)) {
+  if (cropRect) {
     const cropped = await cropTrack(srcTrack, cropRect, {
-      follow: needFollow && !!rect,
+      follow: needFollow,
       highlight: needHighlight,
       width: outW,
       height: outH,
@@ -2053,13 +2152,16 @@ async function startRecording(mode, presetRect) {
   rec.stream = displayStream;
   rec.id = begin.rec.id;
   rec.startedAt = Date.now();
+  rec.clicks.length = 0;
   rec.mode = mode;
   rec.width = width;
   rec.height = height;
   rec.mime = pickRecMime();
 
   const outStream = new MediaStream(tracks);
-  const opts = { videoBitsPerSecond: 8_000_000 };
+  // 码率跟着输出尺寸走：1080p 8Mbps，2560 宽约 11Mbps，避免推近后细节被压糊
+  const videoBitsPerSecond = Math.min(24_000_000, Math.max(8_000_000, Math.round(width * height * fps * 0.1)));
+  const opts = { videoBitsPerSecond };
   if (rec.mime) opts.mimeType = rec.mime;
   try {
     rec.mediaRecorder = new MediaRecorder(outStream, opts);

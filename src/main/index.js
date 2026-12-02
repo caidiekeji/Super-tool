@@ -631,8 +631,8 @@ async function openOverlay(mode) {
       }
       const health = frameHealth(got.file);
       attempts.push({ i, got: true, src: got.source, black: !!health.black, mean: Math.round(health.mean || 0) });
-      // 全黑帧：留最后一次的结果兜底，但先再抓一遍（DWM 切换/锁屏回来最常见的形态）
-      if (health.black && i < 2) {
+      if (health.black) {
+        // 三次都黑就别再"兜底存一张黑图"：宁可明确报错，也不让用户拿到一张全黑截图
         try {
           fs.unlinkSync(got.file);
         } catch (_) {}
@@ -647,7 +647,10 @@ async function openOverlay(mode) {
     perf.attempts = attempts;
     perf.capture = Date.now() - tCap;
     if (!shot.file) {
-      shot.error = '没能抓到屏幕画面：锁屏、远程桌面、显示器未就绪或被安全软件拦截都可能导致';
+      const allBlack = attempts.length > 0 && attempts.every((a) => a.got && a.black);
+      shot.error = allBlack
+        ? '连续三次只抓到全黑画面：多为 HDR/独显直连/远程桌面/安全软件拦截抓屏，可先关闭 HDR 或改用「系统抓屏」再试'
+        : '没能抓到屏幕画面：锁屏、远程桌面、显示器未就绪或被安全软件拦截都可能导致';
     }
     return shot;
   })();
@@ -732,8 +735,8 @@ async function openOverlay(mode) {
       overlayWindow.webContents.on('console-message', (ev, level, message) => console.log('[overlay]', message));
     }
     overlayWindow.once('ready-to-show', () => {
-      // 正常流程等渲染层把图画上屏后自己喊 ready；这里只做兜底，别让一次读图失败把截图卡住
-      setTimeout(reveal, 1500);
+      // 正常流程等渲染层把图画上屏后自己喊 ready；这里只做兜底，8 秒还没动静才强制显示
+      setTimeout(reveal, 8000);
     });
     // 页面加载完 + 抓屏完成，两者都好了才推图，避免"推早了渲染层还没监听"
     let imgSent = false;
@@ -2518,6 +2521,12 @@ function registerIpc() {
     } catch (_) {}
     try {
       overlayWindow.setBounds(overlayWindow.__wantBounds || overlayWindow.getBounds(), false);
+      // 和 reveal 一样处理"窗口被任务栏夹矮"：否则底部会露出任务栏，看起来像两个桌面
+      const b = overlayWindow.getBounds();
+      const want = overlayWindow.__wantBounds;
+      if (want && (b.width < want.width - 1 || b.height < want.height - 1) && !overlayWindow.isFullScreen()) {
+        overlayWindow.setFullScreen(true);
+      }
     } catch (_) {}
   });
 

@@ -54,6 +54,7 @@
         font: 11px/1.4 "Cascadia Mono", Consolas, monospace; letter-spacing: 0.02em;
         pointer-events: none;
       }
+      #capInfo:empty { display: none; }
 
       /* ---------- 提取文字面板：点一下就地出结果，不再关窗+弹窗二次提示 ---------- */
       #ocrPanel {
@@ -190,6 +191,62 @@
         z-index: 12;
         display: none;
       }
+
+      /* 微信式放大镜：取色 + 像素网格 + 坐标，框选时始终跟着指针 */
+      #loupe {
+        position: fixed;
+        z-index: 47;
+        width: 150px;
+        height: 120px;
+        border-radius: 10px;
+        overflow: hidden;
+        pointer-events: none;
+        background: #0b0e14;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.4);
+      }
+      #loupe.hide { display: none; }
+      #loupe canvas {
+        position: static;
+        inset: auto;
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      /* 微信式右键菜单：只保留截图当场最常用的动作 */
+      #ctxMenu {
+        position: fixed;
+        z-index: 60;
+        min-width: 148px;
+        padding: 5px;
+        border-radius: 9px;
+        background: rgba(28, 32, 40, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+        backdrop-filter: blur(10px);
+      }
+      #ctxMenu.hide { display: none; }
+      #ctxMenu button {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        height: 30px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: #f2f4f7;
+        font-size: 12.5px;
+        text-align: left;
+        cursor: pointer;
+      }
+      #ctxMenu button:hover { background: rgba(255, 255, 255, 0.1); }
+      #ctxMenu button kbd {
+        color: rgba(255, 255, 255, 0.42);
+        font: 11px Consolas, monospace;
+      }
+      #ctxMenu .ctx-sep { display: block; height: 1px; margin: 4px 6px; background: rgba(255, 255, 255, 0.12); }
     </style>
   </head>
   <body>
@@ -198,6 +255,16 @@
     <div id="hint">拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消</div>
     <div id="capInfo"></div>
     <div id="sizeTip"></div>
+    <div id="loupe" class="hide"><canvas id="loupeCv"></canvas></div>
+    <div id="ctxMenu" class="hide">
+      <button data-act="done">复制 <kbd>Enter</kbd></button>
+      <button data-act="save">另存为 <kbd>Ctrl+S</kbd></button>
+      <button data-act="pin">钉在桌面</button>
+      <button data-act="ocr">提取文字 <kbd>Ctrl+T</kbd></button>
+      <button data-act="edit">在编辑器中打开</button>
+      <span class="ctx-sep"></span>
+      <button data-act="cancel">取消截图 <kbd>Esc</kbd></button>
+    </div>
     <input id="textInput" spellcheck="false" />
 
     <div id="annoBar" class="hide">
@@ -291,6 +358,28 @@
       const sizeTip = document.getElementById('sizeTip');
       const hint = document.getElementById('hint');
       const textInput = document.getElementById('textInput');
+      const loupeEl = document.getElementById('loupe');
+      const loupeCv = document.getElementById('loupeCv');
+      const loupeCtx = loupeCv.getContext('2d');
+      const ctxMenu = document.getElementById('ctxMenu');
+      const LOUPE_W = 150;
+      const LOUPE_H = 120;
+      const LOUPE_ZOOM = 6;
+      let probeCv = null;
+      let probeCtx = null;
+      let loupeRaf = 0;
+      let loupePending = null;
+
+      function clampNum(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+      function setupLoupe() {
+        const ratio = window.devicePixelRatio || 1;
+        loupeCv.width = Math.round(LOUPE_W * ratio);
+        loupeCv.height = Math.round(LOUPE_H * ratio);
+        loupeCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        loupeCtx.imageSmoothingEnabled = false;
+      }
+      setupLoupe();
 
       const COLOR = '#f5222d';
       let textOpen = false;
@@ -494,6 +583,152 @@
 
       function pointOf(e) { return { x: e.clientX, y: e.clientY }; }
 
+      function hideLoupe() {
+        loupeEl.classList.add('hide');
+        loupePending = null;
+      }
+
+      function canShowLoupe() {
+        return !!bg.naturalWidth && !shotFailed && !textOpen &&
+          ocrPanel.classList.contains('hide') && (!state.sel || !!state.drag);
+      }
+
+      // 指针移动很密，合到一帧里画，4K 图上也不会拖慢框选
+      function queueLoupe(p) {
+        if (!canShowLoupe()) { hideLoupe(); return; }
+        loupePending = p;
+        if (loupeRaf) return;
+        loupeRaf = requestAnimationFrame(() => {
+          loupeRaf = 0;
+          if (loupePending) drawLoupe(loupePending);
+        });
+      }
+
+      function drawLoupe(p) {
+        const iw = bg.naturalWidth;
+        const ih = bg.naturalHeight;
+        if (!iw || !ih) { hideLoupe(); return; }
+        const px = clampNum(p.x * sx(), 0, iw - 1);
+        const py = clampNum(p.y * sy(), 0, ih - 1);
+        const sw = LOUPE_W / LOUPE_ZOOM;
+        const sh = LOUPE_H / LOUPE_ZOOM;
+        const sx0 = clampNum(px - sw / 2, 0, Math.max(0, iw - sw));
+        const sy0 = clampNum(py - sh / 2, 0, Math.max(0, ih - sh));
+
+        loupeCtx.clearRect(0, 0, LOUPE_W, LOUPE_H);
+        loupeCtx.imageSmoothingEnabled = false;
+        loupeCtx.drawImage(bg, sx0, sy0, sw, sh, 0, 0, LOUPE_W, LOUPE_H);
+
+        // 1 像素网格：对齐真实像素边界，方便看清"选到了哪一格"
+        loupeCtx.strokeStyle = 'rgba(255,255,255,0.13)';
+        loupeCtx.lineWidth = 0.5;
+        loupeCtx.beginPath();
+        for (let gx = Math.ceil(sx0); gx < sx0 + sw; gx++) {
+          const x = (gx - sx0) * LOUPE_ZOOM;
+          loupeCtx.moveTo(x, 0);
+          loupeCtx.lineTo(x, LOUPE_H);
+        }
+        for (let gy = Math.ceil(sy0); gy < sy0 + sh; gy++) {
+          const y = (gy - sy0) * LOUPE_ZOOM;
+          loupeCtx.moveTo(0, y);
+          loupeCtx.lineTo(LOUPE_W, y);
+        }
+        loupeCtx.stroke();
+
+        // 中心像素框 + 十字线
+        const cx = LOUPE_W / 2;
+        const cy = LOUPE_H / 2;
+        loupeCtx.strokeStyle = 'rgba(34,197,94,0.95)';
+        loupeCtx.lineWidth = 1.2;
+        loupeCtx.strokeRect(cx - LOUPE_ZOOM / 2, cy - LOUPE_ZOOM / 2, LOUPE_ZOOM, LOUPE_ZOOM);
+        loupeCtx.beginPath();
+        loupeCtx.moveTo(cx - 16, cy); loupeCtx.lineTo(cx - 7, cy);
+        loupeCtx.moveTo(cx + 7, cy); loupeCtx.lineTo(cx + 16, cy);
+        loupeCtx.moveTo(cx, cy - 16); loupeCtx.lineTo(cx, cy - 7);
+        loupeCtx.moveTo(cx, cy + 7); loupeCtx.lineTo(cx, cy + 16);
+        loupeCtx.stroke();
+
+        // 取色：从原图取 1px，避免把十字线颜色算进去
+        if (!probeCv) {
+          probeCv = document.createElement('canvas');
+          probeCv.width = 1;
+          probeCv.height = 1;
+          probeCtx = probeCv.getContext('2d', { willReadFrequently: true });
+          probeCtx.imageSmoothingEnabled = false;
+        }
+        let hex = '#000000';
+        try {
+          probeCtx.clearRect(0, 0, 1, 1);
+          probeCtx.drawImage(bg, Math.floor(px), Math.floor(py), 1, 1, 0, 0, 1, 1);
+          const d = probeCtx.getImageData(0, 0, 1, 1).data;
+          hex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+        } catch (_) { /* 取色失败不影响放大镜 */ }
+
+        const barH = 18;
+        loupeCtx.fillStyle = 'rgba(8,11,16,0.74)';
+        loupeCtx.fillRect(0, LOUPE_H - barH, LOUPE_W, barH);
+        loupeCtx.fillStyle = '#f2f4f7';
+        loupeCtx.font = '10px Consolas, "Microsoft YaHei UI", monospace';
+        loupeCtx.textBaseline = 'middle';
+        loupeCtx.fillText(`${Math.round(px)}, ${Math.round(py)}   ${hex}`, 6, LOUPE_H - barH / 2 + 0.5);
+        loupeCtx.fillStyle = hex;
+        loupeCtx.fillRect(LOUPE_W - 14, LOUPE_H - barH + 5, 8, 8);
+        loupeCtx.strokeStyle = 'rgba(255,255,255,0.55)';
+        loupeCtx.lineWidth = 0.8;
+        loupeCtx.strokeRect(LOUPE_W - 14, LOUPE_H - barH + 5, 8, 8);
+
+        const gap = 16;
+        let left = p.x + gap;
+        let top = p.y + gap;
+        if (left + LOUPE_W > window.innerWidth - 6) left = p.x - LOUPE_W - gap;
+        if (top + LOUPE_H > window.innerHeight - 6) top = p.y - LOUPE_H - gap;
+        left = clampNum(left, 6, window.innerWidth - LOUPE_W - 6);
+        top = clampNum(top, 6, window.innerHeight - LOUPE_H - 6);
+        loupeEl.style.left = Math.round(left) + 'px';
+        loupeEl.style.top = Math.round(top) + 'px';
+        loupeEl.classList.remove('hide');
+      }
+
+      function hideCtxMenu() {
+        ctxMenu.classList.add('hide');
+      }
+
+      function showCtxMenu(p) {
+        if (!state.sel || shotFailed) return;
+        const mw = ctxMenu.offsetWidth || 160;
+        const mh = ctxMenu.offsetHeight || 218;
+        let left = p.x;
+        let top = p.y;
+        if (left + mw > window.innerWidth - 8) left = p.x - mw;
+        if (top + mh > window.innerHeight - 8) top = p.y - mh;
+        left = clampNum(left, 8, window.innerWidth - mw - 8);
+        top = clampNum(top, 8, window.innerHeight - mh - 8);
+        ctxMenu.style.left = Math.round(left) + 'px';
+        ctxMenu.style.top = Math.round(top) + 'px';
+        ctxMenu.classList.remove('hide');
+      }
+
+      cv.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        if (shotFailed) return;
+        if (!state.sel) { cancel(); return; }
+        showCtxMenu(pointOf(e));
+      });
+
+      ctxMenu.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-act]');
+        if (!b) return;
+        const kind = b.dataset.act;
+        hideCtxMenu();
+        if (kind === 'cancel') return cancel();
+        if (kind === 'ocr') return runOcrPanel();
+        act(kind);
+      });
+
+      document.addEventListener('pointerdown', (e) => {
+        if (!ctxMenu.classList.contains('hide') && !ctxMenu.contains(e.target)) hideCtxMenu();
+      }, true);
+
       function hitHandle(p) {
         if (!state.sel || mode !== 'capture') return null;
         return handlePoints(state.sel).find((h) => Math.abs(p.x - h.x) <= 7 && Math.abs(p.y - h.y) <= 7) || null;
@@ -535,6 +770,7 @@
 
       cv.addEventListener('pointermove', (e) => {
         const p = pointOf(e);
+        queueLoupe(p);
         const d = state.drag;
         if (!d) return;
         if (d.kind === 'new') {
@@ -563,18 +799,19 @@
           placeSizeTip();
           render();
         } else if (d.kind === 'resize') {
-          let x = d.orig.x;
-          let y = d.orig.y;
-          let w = d.orig.w;
-          let h = d.orig.h;
           const dx = p.x - d.start.x;
           const dy = p.y - d.start.y;
-          if (d.handle.indexOf('w') >= 0) { x = d.orig.x + dx; w = d.orig.w - dx; }
-          if (d.handle.indexOf('e') >= 0) { w = d.orig.w + dx; }
-          if (d.handle.indexOf('n') >= 0) { y = d.orig.y + dy; h = d.orig.h - dy; }
-          if (d.handle.indexOf('s') >= 0) { h = d.orig.h + dy; }
-          if (w < 8 || h < 8) return;
-          state.sel = { x, y, w, h };
+          let x1 = d.orig.x;
+          let y1 = d.orig.y;
+          let x2 = d.orig.x + d.orig.w;
+          let y2 = d.orig.y + d.orig.h;
+          // 四条边各自夹在视口内，避免从左边/上边拖出屏幕后产生负坐标选区
+          if (d.handle.indexOf('w') >= 0) x1 = clampNum(x1 + dx, 0, x2 - 8);
+          if (d.handle.indexOf('e') >= 0) x2 = clampNum(x2 + dx, x1 + 8, window.innerWidth);
+          if (d.handle.indexOf('n') >= 0) y1 = clampNum(y1 + dy, 0, y2 - 8);
+          if (d.handle.indexOf('s') >= 0) y2 = clampNum(y2 + dy, y1 + 8, window.innerHeight);
+          if (x2 - x1 < 8 || y2 - y1 < 8) return;
+          state.sel = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
           placeToolbar();
           placeSizeTip();
           render();
@@ -583,7 +820,11 @@
         }
       });
 
+      cv.addEventListener('pointerleave', hideLoupe);
+      cv.addEventListener('pointercancel', hideLoupe);
+
       cv.addEventListener('pointerup', () => {
+        hideLoupe();
         const d = state.drag;
         state.drag = null;
         if (!d) return;
@@ -720,6 +961,7 @@
       textInput.addEventListener('blur', () => {
         if (textOpen) commitText();
       });
+      textInput.addEventListener('focus', hideLoupe);
 
       function updateUndoState() {
         document.getElementById('tbUndo').disabled = !state.annos.length;
@@ -808,6 +1050,8 @@
       async function runOcrPanel() {
         if (!state.sel) return;
         closeTextInput();
+        hideLoupe();
+        hideCtxMenu();
         placeOcrPanel();
         ocrPanel.classList.remove('hide');
         ocrStatus.textContent = '识别中…';
@@ -874,7 +1118,15 @@
 
       window.addEventListener('keydown', (e) => {
         if (textOpen) return;
+        if (e.key === 'Escape' && !ctxMenu.classList.contains('hide')) {
+          hideCtxMenu();
+          return;
+        }
         if (e.key === 'Escape') {
+          if (!ocrPanel.classList.contains('hide')) {
+            ocrPanel.classList.add('hide');
+            return;
+          }
           if (state.sel) {
             state.sel = null;
             state.annos = [];
@@ -904,10 +1156,6 @@
         }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
           if (state.sel) runOcrPanel();
-          return;
-        }
-        if (e.key === 'Escape' && !ocrPanel.classList.contains('hide')) {
-          ocrPanel.classList.add('hide');
           return;
         }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -978,9 +1226,11 @@
           return;
         }
         shotApplied = true;
+        shotFailed = false;
         // 图到了：撤掉载入态、恢复显示、把 canvas 背景清成透明（它是叠在 img 上面的那一层）
         document.body.classList.remove('loading');
         cv.style.background = 'transparent';
+        cv.style.cursor = 'crosshair';
         bg.style.display = 'block';
         shotW = Number(payload.sw || payload.shotW) || 0;
         shotH = Number(payload.sh || payload.shotH) || 0;
@@ -990,6 +1240,10 @@
         bg.onload = () => {
           fitCanvas();
           placeSizeTip();
+          hint.textContent = mode === 'select'
+            ? '拖动框选录制区域 · Enter 确认 · Esc 取消'
+            : '拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消';
+          hint.style.display = 'block';
           const err = document.getElementById('shotErr');
           if (err) err.remove();
           if (window.api && window.api.overlayReady) window.api.overlayReady();
@@ -1030,12 +1284,16 @@
         if (imgPath) {
           applyShot({ path: imgPath, sw: shotW, sh: shotH, src: shotSrc });
         } else {
-          // 等图推过来的这段时间只显示底色；图到了由 applyShot 撤掉
+          // 等图推过来的这段时间只显示底色；图到了由 applyShot 撤掉。
+          // 不要再"40ms 就先 show"——那会在慢抓屏时先亮一块黑底，正是偶发黑屏的来源。
           document.body.classList.add('loading');
           bg.style.display = 'none';
           setTimeout(() => {
+            if (!shotApplied && !shotFailed) {
+              showShotError('抓屏超时：6 秒内没有收到屏幕画面，请重试');
+            }
             if (window.api && window.api.overlayReady) window.api.overlayReady();
-          }, 40);
+          }, 6000);
         }
         if (mode === 'select') {
           hint.textContent = '拖动框选录制区域 · Enter 确认 · Esc 取消';
