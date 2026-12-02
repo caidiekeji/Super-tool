@@ -42,13 +42,9 @@ jobs:
             echo "push:$?"
           } 2>&1 | tee /tmp/apply.log
 
-      - name: Publish debug log
+      - name: Upload log
         if: always()
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          cp /tmp/apply.log .github/apply-debug.txt
-          git add .github/apply-debug.txt
-          git commit -m "debug: apply log" || true
-          git push origin HEAD:main || true
+        uses: actions/upload-artifact@v4
+        with:
+          name: apply-log
+          path: /tmp/apply.log
