@@ -14,7 +14,7 @@ const state = {
   categories: [],
   activeCategory: null,
   shots: [],
-  view: 'organize',
+  view: 'desktop',
   scanInfo: null,
   busy: 0,
 };
@@ -150,11 +150,198 @@ function switchView(view) {
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
   if (view === 'desktop') loadBoards();
   if (view === 'categories') loadCategories();
-  if (view === 'shots') loadShots();
+  if (view === 'shots') loadHistory();
   if (view === 'record') loadRecordings();
-  if (view === 'history') loadHistory();
   if (view === 'settings') { loadSettings(); refreshCtxState(); }
   if (view === 'clipboard') loadClipboard();
+}
+
+/* ---------------------------- 命令面板（Ctrl+K） ---------------------------- */
+function cmdKey(name) {
+  const st = state.hotkeyStatus || {};
+  return prettyAccel((st[name] && st[name].accel) || '');
+}
+
+function commandItems() {
+  return [
+    { id: 'shot-region', icon: '◻', name: '区域截图', sub: '框选一块屏幕，立即标注或识别文字', key: cmdKey('capture'), run: () => $('#capRegion').click() },
+    { id: 'shot-window', icon: '▣', name: '窗口截图', sub: '从窗口列表里选一个，整窗捕获', key: '', run: () => { switchView('shots'); setTimeout(() => $('#capWindow').click(), 30); } },
+    { id: 'shot-full', icon: '▤', name: '整屏截图', sub: '捕获当前光标所在显示器', key: '', run: () => $('#capFull').click() },
+    { id: 'rec-full', icon: '●', name: '开始整屏录制', sub: '3 秒倒计时后开始，HUD 可暂停', key: '', run: () => startRecording('full') },
+    { id: 'rec-region', icon: '◉', name: '开始区域录制', sub: '先框选范围，再倒计时', key: '', run: () => startRecording('region') },
+    { id: 'nav-desktop', icon: '▦', name: '桌面整理', sub: '把桌面文件收进真实分类文件夹', key: '', run: () => switchView('desktop') },
+    { id: 'nav-search', icon: '⌕', name: '内容搜索', sub: '按文件名和 OCR 文本检索', key: '', run: () => switchView('search') },
+    { id: 'nav-shots', icon: '▧', name: '截图历史', sub: '浏览、编辑、钉图、重新识别', key: '', run: () => switchView('shots') },
+    { id: 'nav-clipboard', icon: '▤', name: '历史剪贴板', sub: '找回复制过的文字和图片', key: '', run: () => switchView('clipboard') },
+    { id: 'nav-settings', icon: '⚙', name: '设置', sub: '快捷键、隐私、更新与自检', key: '', run: () => switchView('settings') },
+    { id: 'clip-pause', icon: '⏸', name: '暂停记录剪贴板 15 分钟', sub: '临时复制密码或隐私内容时用', key: '', run: () => pauseClipboard(15) },
+    { id: 'clip-resume', icon: '▶', name: '恢复记录剪贴板', sub: '结束临时暂停', key: '', run: () => resumeClipboard() },
+    { id: 'check-update', icon: '↻', name: '检查更新', sub: '从 GitHub Releases 获取最新安装包', key: '', run: () => checkUpdates(true) },
+    { id: 'data-dir', icon: '⌂', name: '打开数据目录', sub: '截图、缩略图、配置与日志都在本机', key: '', run: () => API.open(state.paths && state.paths.appData) },
+    { id: 'diag', icon: '✚', name: '运行自检', sub: '检查抓屏、热键、OCR 和目录权限', key: '', run: () => runDiagFromCommand() },
+  ];
+}
+
+let cmdIndex = 0;
+let cmdRows = [];
+
+function renderCommandList() {
+  const q = ($('#cmdInput').value || '').trim().toLowerCase();
+  cmdRows = commandItems().filter((c) => !q || (c.name + ' ' + c.sub + ' ' + c.id).toLowerCase().includes(q));
+  if (cmdIndex >= cmdRows.length) cmdIndex = Math.max(0, cmdRows.length - 1);
+  const box = $('#cmdList');
+  if (!cmdRows.length) {
+    box.innerHTML = '<div class="cmd-empty">没有匹配的功能</div>';
+    return;
+  }
+  box.innerHTML = cmdRows
+    .map((c, i) => `<button class="cmd-item${i === cmdIndex ? ' active' : ''}" data-i="${i}">
+      <span class="cmd-ico">${esc(c.icon)}</span>
+      <span class="cmd-name">${esc(c.name)}<span class="cmd-sub">${esc(c.sub)}</span></span>
+      ${c.key ? `<span class="cmd-key">${esc(c.key)}</span>` : ''}
+    </button>`)
+    .join('');
+}
+
+function openCommandPalette() {
+  const root = $('#cmdRoot');
+  if (!root) return;
+  root.classList.remove('hidden');
+  $('#cmdInput').value = '';
+  cmdIndex = 0;
+  renderCommandList();
+  setTimeout(() => $('#cmdInput').focus(), 20);
+}
+
+function closeCommandPalette() {
+  $('#cmdRoot').classList.add('hidden');
+}
+
+function runCommand(i) {
+  const c = cmdRows[i];
+  if (!c) return;
+  closeCommandPalette();
+  try {
+    c.run();
+  } catch (e) {
+    toast((e && e.message) || String(e), 'err');
+  }
+}
+
+function bindCommandPalette() {
+  const root = $('#cmdRoot');
+  if (!root) return;
+  $('#cmdInput').addEventListener('input', () => { cmdIndex = 0; renderCommandList(); });
+  $('#cmdList').addEventListener('click', (e) => {
+    const b = e.target.closest('.cmd-item');
+    if (b) runCommand(Number(b.dataset.i));
+  });
+  root.addEventListener('mousedown', (e) => {
+    if (e.target === root) closeCommandPalette();
+  });
+  document.addEventListener('keydown', (e) => {
+    const open = !root.classList.contains('hidden');
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (open) closeCommandPalette();
+      else openCommandPalette();
+      return;
+    }
+    if (!open) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeCommandPalette(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); cmdIndex = Math.min(cmdRows.length - 1, cmdIndex + 1); renderCommandList(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); cmdIndex = Math.max(0, cmdIndex - 1); renderCommandList(); }
+    else if (e.key === 'Enter') { e.preventDefault(); runCommand(cmdIndex); }
+  });
+}
+
+async function runDiagFromCommand() {
+  switchView('settings');
+  setTimeout(() => {
+    const btn = $('#btnDiag');
+    if (btn) btn.click();
+  }, 40);
+}
+
+/* ---------------------------- 首次引导 ---------------------------- */
+function maybeShowOnboarding() {
+  if (state.e2e || state.config.onboarded === true) return;
+  showOnboarding();
+}
+
+function showOnboarding() {
+  const body = `
+    <div class="onboard-step active" data-step="0">
+      <div class="onboard-hero">
+        <span class="logo-badge">DF</span>
+        <div><b>DeskFlow 已就绪</b><p class="hint" style="margin:2px 0 0">先花 30 秒确认三件事，之后所有功能都能用 Ctrl+K 找到。</p></div>
+      </div>
+      <div class="onboard-list">
+        <div class="onboard-line"><span>截图快捷键</span><kbd class="hk" id="obCapture" tabindex="-1">Alt+A</kbd></div>
+        <div class="onboard-line"><span>录屏倒计时</span><span class="dim">3 秒，按 Esc 可取消</span></div>
+        <div class="onboard-line"><span>命令面板</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd></span></div>
+      </div>
+      <p class="hint">如果截图键被微信/QQ 占用，DeskFlow 会自动换一个可用的组合，并在界面上显示真实键位。</p>
+    </div>
+    <div class="onboard-step" data-step="1">
+      <h3 style="margin-top:0">默认习惯</h3>
+      <p class="hint">之后可以在「设置」里随时改。</p>
+      <label class="check" style="margin:10px 0"><input type="checkbox" id="obClip" checked /> 记录剪贴板历史（只存本机，默认保留 7 天）</label><br />
+      <label class="check" style="margin:10px 0"><input type="checkbox" id="obUpdate" checked /> 启动时检查更新（发现新版本只提示，不自动安装）</label>
+    </div>
+    <div class="onboard-step" data-step="2">
+      <h3 style="margin-top:0">可以开始了</h3>
+      <p class="hint">推荐先截一张：框选后可以直接标注、打码、提取文字，或按 Ctrl+R 把这块区域录下来。</p>
+      <div class="onboard-list">
+        <div class="onboard-line"><span>整理桌面</span><span class="dim">先预览，再执行，随时撤销</span></div>
+        <div class="onboard-line"><span>窗口 / 滚动截图</span><span class="dim">截图覆盖层里悬停窗口或右键选择</span></div>
+      </div>
+    </div>`;
+  const m = openModal({ title: '3 步开始使用 DeskFlow', width: '620px', body });
+  m.modal.insertAdjacentHTML('beforeend', `<div class="modal-foot">
+    <div class="onboard-dots"><i class="on"></i><i></i><i></i></div>
+    <button class="btn ghost" id="obSkip">跳过</button>
+    <button class="btn ghost hidden" id="obPrev">上一步</button>
+    <button class="btn primary" id="obNext">下一步</button>
+  </div>`);
+  let step = 0;
+  const paint = () => {
+    $$('.onboard-step', m.modal).forEach((n) => n.classList.toggle('active', Number(n.dataset.step) === step));
+    $$('.onboard-dots i', m.modal).forEach((n, i) => n.classList.toggle('on', i <= step));
+    $('#obPrev', m.modal).classList.toggle('hidden', step === 0);
+    $('#obNext', m.modal).textContent = step === 2 ? '先截一张' : '下一步';
+    if (step === 0) {
+      const st = state.hotkeyStatus || {};
+      const cap = st.capture || {};
+      const k = $('#obCapture', m.modal);
+      if (k) {
+        k.textContent = prettyAccel(cap.accel || cap.requested || 'Alt+A');
+        k.classList.toggle('warn', !!cap.fallback);
+        k.classList.toggle('bad', cap.ok === false);
+      }
+    }
+  };
+  const finish = async (capture) => {
+    await API.setConfig({ onboarded: true });
+    state.config.onboarded = true;
+    m.close();
+    if (capture) setTimeout(() => { const b = $('#capRegion'); if (b) b.click(); }, 160);
+  };
+  $('#obSkip', m.modal).addEventListener('click', () => finish(false));
+  const closeBtn = m.modal.querySelector('[data-close]');
+  if (closeBtn) closeBtn.addEventListener('click', () => finish(false));
+  $('#obPrev', m.modal).addEventListener('click', () => { step = Math.max(0, step - 1); paint(); });
+  $('#obNext', m.modal).addEventListener('click', () => {
+    if (step < 2) { step += 1; paint(); return; }
+    finish(true);
+  });
+  const clip = $('#obClip', m.modal);
+  const upd = $('#obUpdate', m.modal);
+  clip.checked = state.config.clipWatch !== false;
+  upd.checked = state.config.checkUpdates !== false;
+  clip.addEventListener('change', () => { API.setConfig({ clipWatch: clip.checked }); state.config.clipWatch = clip.checked; });
+  upd.addEventListener('change', () => { API.setConfig({ checkUpdates: upd.checked }); state.config.checkUpdates = upd.checked; });
+  paint();
 }
 
 
@@ -168,10 +355,56 @@ function fmtClipTime(t) {
   return (sameDay ? '' : d.getMonth() + 1 + '/' + d.getDate() + ' ') + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
+let clipPausedUntil = 0;
+
+function paintClipStatus(st) {
+  if (!st) return;
+  clipPausedUntil = st.pausedUntil || 0;
+  if ($('#clipRetention')) $('#clipRetention').value = String(st.retentionDays || 7);
+  const pill = $('#clipState');
+  const btn = $('#btnClipPause');
+  if (!pill || !btn) return;
+  if (st.paused && clipPausedUntil) {
+    const left = Math.max(0, Math.ceil((clipPausedUntil - Date.now()) / 60000));
+    pill.textContent = `已暂停 · 约 ${left} 分钟`;
+    pill.classList.add('warn');
+    btn.textContent = '恢复记录';
+    btn.dataset.mode = 'resume';
+  } else if (st.watching === false) {
+    pill.textContent = '未记录';
+    pill.classList.remove('warn');
+    btn.textContent = '开始记录';
+    btn.dataset.mode = 'start';
+  } else {
+    pill.textContent = '记录中';
+    pill.classList.remove('warn');
+    btn.textContent = '暂停 15 分钟';
+    btn.dataset.mode = 'pause';
+  }
+}
+
+async function pauseClipboard(minutes = 15) {
+  const r = await API.clipPause(minutes);
+  if (!r || !r.ok) return toast((r && r.error) || '暂停失败', 'err');
+  paintClipStatus(r.status);
+  toast(`已暂停记录剪贴板 ${minutes} 分钟，恢复后不会补记暂停期间的内容`, 'ok');
+}
+
+async function resumeClipboard() {
+  const r = await API.clipResume();
+  if (!r || !r.ok) return toast((r && r.error) || '恢复失败', 'err');
+  paintClipStatus(r.status);
+  toast('已恢复记录剪贴板', 'ok');
+}
+
 async function loadClipboard() {
   const q = ($('#clipSearch').value || '').trim();
   const res = await API.clipList({ limit: 100, query: q });
   clipItems = (res && res.items) || [];
+  try {
+    const st = await API.clipStatus();
+    if (st && st.ok) paintClipStatus(st.status);
+  } catch (_) {}
   const box = $('#clipList');
   if (!clipItems.length) {
     box.innerHTML = '<div class="empty"><p>还没有记录</p><span>复制一段文字或一张图，这里就会出现；数据只在本机。</span></div>';
@@ -193,6 +426,31 @@ async function loadClipboard() {
     </div>`).join('');
 }
 
+$('#btnClipPause').addEventListener('click', async () => {
+  const mode = $('#btnClipPause').dataset.mode || 'pause';
+  if (mode === 'resume') return resumeClipboard();
+  if (mode === 'start') {
+    await API.setConfig({ clipWatch: true });
+    return loadClipboard();
+  }
+  return pauseClipboard(15);
+});
+$('#clipRetention').addEventListener('change', async (e) => {
+  const r = await API.clipRetention(Number(e.target.value));
+  if (r && r.ok) toast(`剪贴板记录只保留 ${r.days} 天`, 'ok');
+});
+setInterval(async () => {
+  if (!clipPausedUntil) return;
+  if (Date.now() < clipPausedUntil) {
+    paintClipStatus({ paused: true, pausedUntil: clipPausedUntil, watching: false, retentionDays: Number($('#clipRetention') && $('#clipRetention').value) || 7 });
+    return;
+  }
+  clipPausedUntil = 0;
+  try {
+    const r = await API.clipStatus();
+    if (r && r.ok) paintClipStatus(r.status);
+  } catch (_) {}
+}, 30000);
 $('#clipSearch').addEventListener('input', () => {
   clearTimeout(state.clipTimer);
   state.clipTimer = setTimeout(loadClipboard, 160);
@@ -839,6 +1097,18 @@ $('#btnClearPlan').addEventListener('click', () => {
   renderScanMeta(null);
 });
 
+$('#btnQuickOrganize').addEventListener('click', async () => {
+  const res = await API.rulesDefaults();
+  state.rules = res.rules || [];
+  renderRules();
+  saveRules();
+  await scan();
+  if (state.plan && state.plan.items && state.plan.items.length) {
+    toast('已用推荐规则生成方案，确认预览后再点「执行整理」', 'ok', 5000);
+  } else {
+    toast('推荐规则已恢复，当前目录没有可整理的文件', 'info', 4000);
+  }
+});
 $('#btnScan').addEventListener('click', scan);
 $('#btnPickRoot').addEventListener('click', async () => {
   const res = await API.pickFolder();
@@ -1315,63 +1585,59 @@ $('#searchResults').addEventListener('click', (e) => {
 
 /* ------------------------------ 截图 ------------------------------ */
 async function loadShots() {
-  const res = await API.shotList({ limit: 30 });
-  if (!res.ok) return;
-  state.shots = res.shots;
-  renderShots();
+  // 兼容旧调用点：截图页已经和「历史」合并，刷新历史就是刷新截图页
+  return loadHistory();
 }
 
-function shotActions(id, extra = '') {
-  return `<button class="btn" data-act="edit" data-id="${esc(id)}">编辑</button>
-    <button class="btn" data-act="pin" data-id="${esc(id)}">钉图</button>
-    ${extra}`;
+function showCaptureError(message, retry) {
+  const m = openModal({
+    title: '截图没有成功',
+    width: '520px',
+    body: `<p class="hint" style="margin:0 0 10px;line-height:1.7">${esc(message || '抓屏失败')}</p>
+      <div class="onboard-list">
+        <div class="onboard-line"><span>先试一次</span><span class="dim">关闭 HDR / 独显直连后重试</span></div>
+        <div class="onboard-line"><span>还是不行</span><span class="dim">运行自检，确认抓屏链路和热键</span></div>
+      </div>`,
+  });
+  m.modal.insertAdjacentHTML('beforeend', `<div class="modal-foot">
+    <button class="btn ghost" id="capErrDiag">运行自检</button>
+    <button class="btn ghost" id="capErrCopy">复制诊断信息</button>
+    <button class="btn ghost" data-err-close>关闭</button>
+    <button class="btn primary" id="capErrRetry">重试</button>
+  </div>`);
+  m.modal.querySelector('[data-err-close]').addEventListener('click', m.close);
+  $('#capErrRetry', m.modal).addEventListener('click', () => { m.close(); setTimeout(retry, 120); });
+  $('#capErrDiag', m.modal).addEventListener('click', () => {
+    m.close();
+    switchView('settings');
+    setTimeout(() => { const b = $('#btnDiag'); if (b) b.click(); }, 120);
+  });
+  $('#capErrCopy', m.modal).addEventListener('click', async () => {
+    try {
+      const r = await API.diag();
+      await API.writeText(JSON.stringify(r, null, 2));
+      toast('诊断信息已复制', 'ok');
+    } catch (e) {
+      toast('复制失败：' + ((e && e.message) || e), 'err');
+    }
+  });
 }
-
-function renderShots() {
-  const box = $('#shotGrid');
-  if (!state.shots.length) {
-    box.innerHTML = `<div class="empty" style="grid-column:1/-1"><p>还没有截图</p><span>用上方的区域 / 整屏 / 窗口截图开始，保存后会自动识别文字并加入索引。</span></div>`;
-    return;
-  }
-  box.innerHTML = state.shots
-    .map(
-      (s) => `<div class="shot-card">
-        <div class="shot-thumb">
-          <img src="${toFileUrl(s.original)}" alt="${esc(s.id)}" loading="lazy" />
-          <div class="shot-overlay">${shotActions(s.id)}</div>
-        </div>
-        <div class="shot-info">
-          <span class="shot-name">${esc(s.id)}</span>
-          <div class="shot-meta">
-            <span>${fmtTime(s.created_at)}</span>
-            <span class="badge ${s.ocr_status === 'done' ? 'ok' : s.ocr_status === 'failed' ? 'danger' : ''}">${
-              { done: '已识别', pending: '识别中', failed: '识别失败', skipped: '未索引' }[s.ocr_status] || s.ocr_status
-            }</span>
-          </div>
-        </div>
-      </div>`
-    )
-    .join('');
-}
-
-$('#shotGrid').addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-act]');
-  if (!btn) return;
-  const id = btn.dataset.id;
-  if (btn.dataset.act === 'edit') API.shotOpenEditor(id);
-  if (btn.dataset.act === 'pin') {
-    const shot = state.shots.find((s) => s.id === id);
-    API.shotPin({ id, width: shot ? shot.width : 420, height: shot ? shot.height : 260 });
-  }
-});
 
 $('#capRegion').addEventListener('click', async () => {
   const res = await API.shotRegion();
-  if (!res.ok) toast(res.error === 'CAPTURE_IN_PROGRESS' ? '已有截图进行中' : res.error, 'warn');
+  if (!res.ok) {
+    if (res.error === 'CANCELLED') return;
+    if (res.error === 'CAPTURE_IN_PROGRESS' || res.error === 'SCROLL_IN_PROGRESS') return toast('已有截图进行中', 'warn');
+    showCaptureError(res.error, () => $('#capRegion').click());
+  }
 });
 $('#capFull').addEventListener('click', async () => {
   const res = await API.shotFullscreen();
-  if (!res.ok) return toast(res.error, 'err');
+  if (!res.ok) {
+    if (res.error === 'CANCELLED') return;
+    if (res.error === 'CAPTURE_IN_PROGRESS' || res.error === 'SCROLL_IN_PROGRESS') return toast('已有截图进行中', 'warn');
+    return showCaptureError(res.error, () => $('#capFull').click());
+  }
   toast('整屏截图已打开编辑器', 'ok');
   setTimeout(loadShots, 800);
 });
@@ -1447,7 +1713,7 @@ async function loadHistory() {
           <div class="tl-main">
             <div class="tl-title">
               <span class="mono">${esc(s.id)}</span>
-              <span class="badge">${{ region: '区域', fullscreen: '整屏', window: '窗口' }[s.source] || s.source}</span>
+              <span class="badge">${{ region: '区域', fullscreen: '整屏', window: '窗口', scroll: '滚动' }[s.source] || s.source}</span>
               <span class="badge ${s.ocr_status === 'done' ? 'ok' : ''}">${
                 { done: '已识别', pending: '识别中', failed: '识别失败', skipped: '未索引' }[s.ocr_status] || s.ocr_status
               }</span>
@@ -1585,7 +1851,85 @@ async function loadSettings() {
   if ($('#hotkeyText')) $('#hotkeyText').textContent = prettyAccel(hk);
   const ver = appVer();
   if ($('#sbVersion')) $('#sbVersion').textContent = ver;
+  if ($('#updateVersion')) $('#updateVersion').textContent = 'v' + info.version;
+  paintUpdate(info.update || {});
+  $$('#clipWatchSeg .seg-item').forEach((b) => b.classList.toggle('active', (info.config.clipWatch !== false) === (b.dataset.watch === 'on')));
+  if ($('#settingsClipRetention')) $('#settingsClipRetention').value = String(info.config.clipRetentionDays || 7);
+  $$('#updateCheckSeg .seg-item').forEach((b) => b.classList.toggle('active', (info.config.checkUpdates !== false) === (b.dataset.check === 'on')));
   renderStats();
+}
+
+function paintUpdate(u) {
+  const st = $('#updateState');
+  const btn = $('#btnDownloadUpdate');
+  const notes = $('#updateNotes');
+  if (!st) return;
+  const info = u && u.info;
+  if (u && u.checking) {
+    st.textContent = '正在检查…';
+    st.classList.remove('warn', 'danger');
+  } else if (u && u.downloading) {
+    st.textContent = `正在下载 ${u.progress || 0}%`;
+    st.classList.remove('danger');
+    st.classList.add('warn');
+  } else if (info && info.latest) {
+    st.textContent = `发现 v${info.version}`;
+    st.classList.remove('danger');
+    st.classList.add('warn');
+  } else if (info && info.ok) {
+    st.textContent = `已是最新 · v${info.current}`;
+    st.classList.remove('warn', 'danger');
+  } else if (u && u.error === 'NO_RELEASE') {
+    st.textContent = '更新源暂无正式发布，当前为手动更新版本';
+    st.classList.remove('warn', 'danger');
+  } else if (u && u.error === 'RATE_LIMIT') {
+    st.textContent = 'GitHub 接口暂时限流，请稍后再试';
+    st.classList.remove('danger');
+    st.classList.add('warn');
+  } else if (u && u.error) {
+    st.textContent = `检查失败：${u.error}`;
+    st.classList.remove('warn');
+    st.classList.add('danger');
+  } else {
+    st.textContent = '尚未检查';
+  }
+  if (btn) btn.classList.toggle('hidden', !(info && info.latest && info.asset));
+  if (btn && u && u.downloading) {
+    btn.disabled = true;
+    btn.textContent = `下载中 ${u.progress || 0}%`;
+  } else if (btn) {
+    btn.disabled = false;
+    btn.textContent = '下载并安装';
+  }
+  if (notes) {
+    if (info && info.notes) {
+      notes.textContent = info.notes;
+      notes.classList.remove('hidden');
+    } else {
+      notes.classList.add('hidden');
+    }
+  }
+}
+
+async function checkUpdates(manual = false) {
+  const btn = $('#btnCheckUpdate');
+  if (btn) btn.disabled = true;
+  paintUpdate({ checking: true });
+  try {
+    const r = await API.updateCheck(!!manual);
+    paintUpdate(r || {});
+    if (manual) {
+      if (r && r.ok && r.info && r.info.latest) toast(`发现新版本 ${r.info.version}`, 'ok');
+      else if (r && r.ok) toast('当前已是最新版本', 'ok');
+      else if (r && r.error === 'RATE_LIMIT') toast('GitHub 接口暂时限流，请稍后再试', 'warn');
+      else toast((r && r.error === 'NO_RELEASE') ? '更新源还没有正式 Release，当前只能手动安装' : (r && r.error) || '检查失败', 'warn');
+    }
+    return r;
+  } catch (e) {
+    if (manual) toast((e && e.message) || String(e), 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderStats() {
@@ -1601,6 +1945,41 @@ function renderStats() {
   if ($('#sbStats')) $('#sbStats').textContent = `已索引 ${s.files || 0} · 截图 ${s.shots || 0}`;
 }
 
+$('#btnCheckUpdate').addEventListener('click', () => checkUpdates(true));
+$('#btnDownloadUpdate').addEventListener('click', async () => {
+  busy(true, '正在下载安装包…');
+  try {
+    const r = await API.updateDownload();
+    if (!r || !r.ok) toast((r && r.error) || '下载失败', 'err', 6000);
+    else toast('安装程序已打开，按提示完成升级', 'ok', 6000);
+  } finally {
+    busy(false);
+    const info = await API.info();
+    if (info.ok) paintUpdate(info.update || {});
+  }
+});
+$('#clipWatchSeg').addEventListener('click', async (e) => {
+  const b = e.target.closest('.seg-item');
+  if (!b) return;
+  const on = b.dataset.watch === 'on';
+  await API.setConfig({ clipWatch: on });
+  state.config.clipWatch = on;
+  $$('#clipWatchSeg .seg-item').forEach((x) => x.classList.toggle('active', x === b));
+  toast(on ? '已开启剪贴板记录' : '已关闭剪贴板记录', 'ok');
+});
+$('#settingsClipRetention').addEventListener('change', async (e) => {
+  const r = await API.clipRetention(Number(e.target.value));
+  if (r && r.ok) toast(`剪贴板记录只保留 ${r.days} 天`, 'ok');
+});
+$('#updateCheckSeg').addEventListener('click', async (e) => {
+  const b = e.target.closest('.seg-item');
+  if (!b) return;
+  const on = b.dataset.check === 'on';
+  await API.setConfig({ checkUpdates: on });
+  state.config.checkUpdates = on;
+  $$('#updateCheckSeg .seg-item').forEach((x) => x.classList.toggle('active', x === b));
+  toast(on ? '启动时会检查更新' : '已关闭启动检查更新', 'ok');
+});
 $('#btnOpenData').addEventListener('click', async () => {
   const info = await API.info();
   if (info.ok) API.open(info.paths.appData);
@@ -1664,6 +2043,8 @@ const rec = {
   clockTimer: null,
   cursor: null,
   clicks: [],
+  paused: false,
+  ms: 0,
 };
 
 function pickRecMime() {
@@ -2051,22 +2432,33 @@ function stopAllTracks() {
   rec.micStream = null;
 }
 
-async function startRecording(mode, presetRect) {
+async function startRecording(mode, presetRect, opts = {}) {
   if (rec.id) return toast('已经在录制中');
-  const fps = Number(state.config.recFps) || 30;
-  let rect = null;
-  if (mode === 'region' && presetRect) {
-    // 从截图覆盖层直接进来：选区已经框好了，不再弹一次框选
-    rect = presetRect;
-  } else if (mode === 'region') {
+  let rect = presetRect || null;
+  if (mode === 'region' && !presetRect) {
     const r = await API.overlayRegion();
     if (!r.ok) {
-      if (r.cancelled) toast('已取消录制', 'info');
+      const cancelled = r.cancelled || r.error === 'CANCELLED';
+      if (cancelled) toast('已取消录制', 'info');
+      else toast((r && r.error) || '无法打开选区', 'err');
+      API.recAbort({ restore: opts.restore !== false });
       return;
     }
     rect = r.rect;
   }
+  const res = await API.recCountdown({ mode, rect, restore: opts.restore !== false });
+  if (!res || !res.ok) return toast((res && res.error) || '无法开始倒计时', 'err');
+  toast('3 秒后开始录制，按 Esc 可取消', 'info', 2600);
+}
 
+async function beginRecording(mode, rect) {
+  if (rec.id) return toast('已经在录制中');
+  if (mode === 'region' && !rect) {
+    toast('区域录制缺少选区，请重新框选', 'warn');
+    API.recAbort();
+    return;
+  }
+  const fps = Number(state.config.recFps) || 30;
   let displayStream;
   try {
     displayStream = await Promise.race([
@@ -2079,6 +2471,7 @@ async function startRecording(mode, presetRect) {
   } catch (e) {
     const msg = (e && e.message) || String(e);
     toast('无法开始录制：' + msg + '。若是被安全软件拦截，请在「设置 → 运行自检」里看捕获链路。', 'err', 6000);
+    API.recAbort();
     return;
   }
 
@@ -2125,6 +2518,7 @@ async function startRecording(mode, presetRect) {
       // 区域录制失败就明确失败，绝不"退化成整屏"糊弄过去（那正是之前录出全屏的原因）
       try { displayStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
       toast('区域录制初始化失败：拿不到屏幕帧。请重试一次；仍失败请把「设置 → 运行自检」结果发我。', 'err', 7000);
+      API.recAbort();
       return;
     }
   }
@@ -2146,6 +2540,7 @@ async function startRecording(mode, presetRect) {
   const begin = await API.recBegin({ mode, width, height, fps });
   if (!begin.ok) {
     stopAllTracks();
+    API.recAbort();
     return toast(begin.error, 'err');
   }
 
@@ -2169,6 +2564,7 @@ async function startRecording(mode, presetRect) {
     API.recCancel();
     stopAllTracks();
     rec.id = null;
+    API.recAbort();
     return toast('本机不支持 WebM 录制：' + (e.message || e), 'err');
   }
 
@@ -2180,13 +2576,14 @@ async function startRecording(mode, presetRect) {
     } catch (_) {}
   };
   rec.mediaRecorder.onstop = async () => {
-    const ms = Date.now() - rec.startedAt;
+    const ms = rec.ms || Math.max(0, Date.now() - rec.startedAt);
     try {
       await API.recEnd({ ms, width: rec.width, height: rec.height, mime: rec.mime || 'video/webm' });
     } catch (_) {}
     stopAllTracks();
     rec.id = null;
     rec.mediaRecorder = null;
+    rec.paused = false;
     if (rec.clockTimer) clearInterval(rec.clockTimer);
     rec.clockTimer = null;
     $('#recBanner').classList.add('hide');
@@ -2194,8 +2591,11 @@ async function startRecording(mode, presetRect) {
   };
 
   rec.mediaRecorder.start(1000);
+  rec.paused = false;
+  rec.ms = 0;
   $('#recBanner').classList.remove('hide');
-  rec.clockTimer = setInterval(() => renderRecClock(Date.now() - rec.startedAt), 500);
+  $('#recBanner').classList.remove('paused');
+  rec.clockTimer = setInterval(() => renderRecClock(rec.ms || 0), 500);
   renderRecClock(0);
   toast(mode === 'region' ? '区域录制已开始，窗口已隐藏' : '整屏录制已开始，窗口已隐藏', 'ok');
 }
@@ -2422,7 +2822,8 @@ let PIN_KEY = 'Alt+W';
  */
 function paintHotkeyLabels(status) {
   const st = status || {};
-  $$('kbd.hk').forEach((n) => {
+  state.hotkeyStatus = st;
+  $$('kbd.hk, kbd.hk-inline').forEach((n) => {
     const it = st[n.dataset.hk];
     if (!it) return;
     n.textContent = prettyAccel(it.accel || it.requested);
@@ -2440,6 +2841,10 @@ function paintHotkeyLabels(status) {
     hkText.textContent = cap.fallback ? `${prettyAccel(cap.requested)} → ${label}（已降级）` : label;
     hkText.classList.toggle('warn', !!cap.fallback);
     hkText.classList.toggle('bad', !!cap.blocked || cap.ok === false);
+  }
+  if (cap.fallback && !window.__hkNoticeShown) {
+    window.__hkNoticeShown = true;
+    toast(`截图快捷键 ${prettyAccel(cap.requested)} 被占用，已改用 ${label}`, 'warn', 7000);
   }
   PIN_KEY = prettyAccel((st.pin && st.pin.accel) || 'Alt+W');
   const recKey = $('#recStopKey');
@@ -2607,6 +3012,7 @@ function signalFirstPaint() {
 
 async function init() {
   bindNav();
+  bindCommandPalette();
   bindBoardEvents();
   bindBehaviorSettings();
   // 先让骨架画出来（上面三个都是纯前端绑定，几十毫秒），再去做要等 IPC 的事情
@@ -2617,6 +3023,8 @@ async function init() {
   if (info.ok) {
     state.config = info.config || {};
     state.stats = info.stats || {};
+    state.paths = info.paths || {};
+    state.e2e = !!info.e2e;
     if (info.version) {
       APPVER = info.version;
       if ($('#sbVersion')) {
@@ -2655,6 +3063,7 @@ async function init() {
   API.on('organizer:progress', (p) => {
     if (p && p.total) setBusyText(`处理中 ${p.current} / ${p.total}…`);
   });
+  API.on('update:state', (u) => paintUpdate(u || {}));
   API.on('toast', (p) => {
     if (!p) return;
     toast(p.msg, p.type || 'ok');
@@ -2663,11 +3072,39 @@ async function init() {
   });
   API.on('rec:startRequest', async (p) => {
     try {
-      await startRecording((p && p.mode) || 'full', (p && p.rect) || null);
+      await beginRecording((p && p.mode) || 'full', (p && p.rect) || null);
     } catch (e) {
       toast('无法直接开始录制，请在「录屏」页点按钮：' + (e.message || e), 'warn');
+      API.recAbort();
       switchView('record');
     }
+  });
+  API.on('rec:selectRegion', async (p) => {
+    try {
+      await startRecording('region', null, { restore: !(p && p.restore === false) });
+    } catch (e) {
+      toast('无法打开区域选择：' + (e.message || e), 'err');
+      API.recAbort();
+    }
+  });
+  API.on('rec:tick', (p) => {
+    if (!p) return;
+    rec.ms = Number(p.ms) || 0;
+    rec.paused = !!p.paused;
+    if (rec.paused) $('#recClock').textContent = '已暂停';
+    else renderRecClock(rec.ms);
+  });
+  API.on('rec:pauseRequest', (p) => {
+    if (!rec.mediaRecorder) return;
+    const next = !!(p && p.paused);
+    try {
+      if (next && rec.mediaRecorder.state === 'recording') rec.mediaRecorder.pause();
+      if (!next && rec.mediaRecorder.state === 'paused') rec.mediaRecorder.resume();
+    } catch (_) {}
+    rec.paused = next;
+    $('#recBanner').classList.toggle('paused', next);
+    $('#recClock').textContent = next ? '已暂停' : fmtDur(rec.ms);
+    toast(next ? '录制已暂停' : '继续录制', 'info', 2200);
   });
   API.on('rec:cursor', (p) => {
     rec.cursor = p;
@@ -2679,7 +3116,10 @@ async function init() {
     // 只保留 1.5s 内的点击，避免长录制时数组无限膨胀
     while (rec.clicks.length && now - rec.clicks[0].t > 1500) rec.clicks.shift();
   });
-  API.on('rec:stop', () => finishRecording(false));
+  API.on('rec:stop', (p) => {
+    if (p && Number(p.ms)) rec.ms = Number(p.ms);
+    finishRecording(false);
+  });
   API.on('rec:cancel', () => finishRecording(true));
   API.on('rec:finished', (p) => {
     $('#recBanner').classList.add('hide');
@@ -2688,6 +3128,7 @@ async function init() {
       if (state.view === 'record') loadRecordings();
     }
   });
+  setTimeout(maybeShowOnboarding, 500);
   API.on('pin:through', (on) => {
     if (on) toast(`钉图已开启鼠标穿透（${PIN_KEY} 取消）`, 'info');
     else toast('钉图已恢复可交互', 'info');

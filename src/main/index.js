@@ -22,6 +22,7 @@ const { ScrollSession } = require('./scroll');
 const clipImg = require('./clipboard-image');
 const ocrEngine = require('./ocr');
 const guard = require('./capture-guard');
+const updater = require('./updater');
 
 const APP_NAME = 'DeskFlow 桌面效率工作台';
 app.setName(APP_NAME);
@@ -1400,6 +1401,80 @@ let recSession = null;
 let recTray = null;
 let recTimer = null;
 
+function recordingElapsedMs() {
+  if (!recSession) return 0;
+  const pausedNow = recSession.paused && recSession.pausedAt ? Date.now() - recSession.pausedAt : 0;
+  return Math.max(0, Date.now() - recSession.startedAt - (recSession.pausedTotal || 0) - pausedNow);
+}
+
+function fmtRecMs(ms) {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function refreshRecTrayMenu() {
+  if (!recSession || !recTray || recTray.isDestroyed()) return;
+  const paused = !!recSession.paused;
+  recTray.setToolTip('DeskFlow · ' + (paused ? '已暂停 ' : '录制中 ') + fmtRecMs(recordingElapsedMs()));
+  recTray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: paused ? '继续录制' : '暂停录制', click: () => toggleRecordingPause() },
+      { label: '停止录制并保存', click: () => stopRecording() },
+      { label: '取消并删除', click: () => cancelRecording() },
+      { type: 'separator' },
+      { label: '打开录制文件夹', click: () => shell.openPath(recordingsDir()) },
+    ])
+  );
+}
+
+function startRecUi(rec) {
+  recSession = { id: rec.id, startedAt: Date.now(), mode: rec.mode, paused: false, pausedAt: 0, pausedTotal: 0 };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isVisible()) mainWindow.hide();
+  }
+  createRecHud();
+  refreshTray();
+  try {
+    recTray = new Tray(trayImage());
+    recTray.setToolTip('DeskFlow · 录制中');
+    refreshRecTrayMenu();
+  } catch (_) {
+    recTray = null;
+  }
+  const tick = () => {
+    if (!recSession) return;
+    const ms = recordingElapsedMs();
+    if (recTray && !recTray.isDestroyed()) {
+      recTray.setToolTip('DeskFlow · ' + (recSession.paused ? '已暂停 ' : '录制中 ') + fmtRecMs(ms));
+    }
+    const payload = { ms, paused: !!recSession.paused };
+    send('rec:tick', payload);
+    if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:tick', payload);
+  };
+  recTimer = setInterval(tick, 900);
+  tick();
+  startCursorFeed();
+}
+
+function toggleRecordingPause() {
+  if (!recSession) return { ok: false, error: '当前没有录制' };
+  const now = Date.now();
+  if (recSession.paused) {
+    recSession.paused = false;
+    recSession.pausedTotal += now - (recSession.pausedAt || now);
+    recSession.pausedAt = 0;
+  } else {
+    recSession.paused = true;
+    recSession.pausedAt = now;
+  }
+  const payload = { paused: !!recSession.paused, ms: recordingElapsedMs() };
+  send('rec:pauseRequest', payload);
+  if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:pauseState', payload);
+  refreshRecTrayMenu();
+  if (recTray && !recTray.isDestroyed()) recTray.setToolTip('DeskFlow · ' + (recSession.paused ? '已暂停 ' : '录制中 ') + fmtRecMs(payload.ms));
+  return Object.assign({ ok: true }, payload);
+}
+
 function recordingsDir() {
   let base;
   try {
@@ -1426,38 +1501,6 @@ function trayImage() {
   return nativeImage.createEmpty();
 }
 
-function startRecUi(rec) {
-  recSession = { id: rec.id, startedAt: Date.now(), mode: rec.mode };
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
-  createRecHud();
-  refreshTray();
-  try {
-    recTray = new Tray(trayImage());
-    recTray.setToolTip('DeskFlow · 录制中');
-    recTray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: '停止录制并保存', click: () => stopRecording() },
-        { label: '取消并删除', click: () => cancelRecording() },
-        { type: 'separator' },
-        { label: '打开录制文件夹', click: () => shell.openPath(recordingsDir()) },
-      ])
-    );
-  } catch (_) {
-    recTray = null;
-  }
-  const tick = () => {
-    if (!recSession) return;
-    const s = Math.floor((Date.now() - recSession.startedAt) / 1000);
-    const label = `录制中 ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-    if (recTray && !recTray.isDestroyed()) recTray.setToolTip('DeskFlow · ' + label);
-    send('rec:tick', { ms: Date.now() - recSession.startedAt });
-    if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:tick', { ms: Date.now() - recSession.startedAt });
-  };
-  recTimer = setInterval(tick, 900);
-  tick();
-  startCursorFeed();
-}
-
 let cursorTimer = null;
 
 function startCursorFeed() {
@@ -1465,6 +1508,7 @@ function startCursorFeed() {
   startClickFeed();
   cursorTimer = setInterval(() => {
     if (!recSession) return;
+    if (recSession.paused) return;
     let cur;
     try {
       cur = screen.getCursorScreenPoint();
@@ -1564,6 +1608,7 @@ function startClickFeed() {
     parts.forEach((line) => {
       const btn = line.trim();
       if (btn !== 'L' && btn !== 'R') return;
+      if (!recSession || recSession.paused) return;
       const p = clickPoint();
       if (p) recBroadcast('rec:click', Object.assign({ button: btn }, p));
     });
@@ -1606,7 +1651,8 @@ function finishRecUi(payload) {
 
 function stopRecording() {
   if (!recSession) return;
-  if (mainWindow && !mainWindow.isDestroyed()) send('rec:stop');
+  const ms = recordingElapsedMs();
+  if (mainWindow && !mainWindow.isDestroyed()) send('rec:stop', { ms });
   else finishRecUi(null);
 }
 
@@ -1633,6 +1679,95 @@ function showMain() {
   mainWindow.focus();
 }
 
+let countdownWin = null;
+let countdownTimer = null;
+let countdownRestore = false;
+let countdownToken = 0;
+
+function closeRecCountdown() {
+  countdownToken += 1;
+  if (countdownTimer) clearTimeout(countdownTimer);
+  countdownTimer = null;
+  if (countdownWin && !countdownWin.isDestroyed()) {
+    try {
+      countdownWin.close();
+    } catch (_) {}
+  }
+  countdownWin = null;
+}
+
+function cancelRecCountdown({ restore = true } = {}) {
+  // 倒计时已经结束/窗口已被系统关掉时，迟到的 Esc 不能把录制中的主窗口拉出来
+  if (!countdownWin && !countdownTimer) return { ok: false, error: '倒计时已结束' };
+  const wasVisible = countdownRestore;
+  closeRecCountdown();
+  if (restore && wasVisible) showMain();
+  return { ok: true };
+}
+
+function startRecCountdown(mode, rect, opts = {}) {
+  if (recSession) return { ok: false, error: '已有录制在进行中' };
+  if (countdownWin && !countdownWin.isDestroyed()) return { ok: false, error: '倒计时已在进行中' };
+  // restore 只用于"取消/失败时把窗口还回来"，与静默录制无关：
+  // 托盘菜单在主窗口可见时发起，也要能撤回，否则取消后应用会消失。
+  countdownRestore = opts.restore != null
+    ? !!opts.restore
+    : !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) mainWindow.hide();
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const area = display.workArea || display.bounds;
+  const w = 280;
+  const h = 190;
+  countdownWin = new BrowserWindow({
+    x: Math.round(area.x + (area.width - w) / 2),
+    y: Math.round(area.y + Math.max(24, area.height * 0.18)),
+    width: w,
+    height: h,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  countdownWin.setAlwaysOnTop(true, 'screen-saver');
+  try {
+    if (process.platform === 'win32') countdownWin.setContentProtection(true);
+  } catch (_) {}
+  countdownWin.loadFile(path.join(__dirname, '..', 'renderer', 'countdown.html'));
+  // 等首帧再显示，避免透明窗口先闪一块白；showInactive 不抢目标窗口焦点
+  const showCountdown = () => {
+    if (countdownWin && !countdownWin.isDestroyed() && !countdownWin.isVisible()) countdownWin.showInactive();
+  };
+  countdownWin.once('ready-to-show', showCountdown);
+  countdownWin.webContents.once('did-finish-load', showCountdown);
+  const token = ++countdownToken;
+  countdownTimer = setTimeout(() => {
+    if (token !== countdownToken) return;
+    closeRecCountdown();
+    send('rec:startRequest', { mode, rect: rect || null });
+  }, 3000);
+  countdownWin.on('closed', () => {
+    countdownWin = null;
+    // 用户用 Alt+F4 / 系统关闭按钮关掉倒计时：等同于取消，绝不能继续开录
+    if (countdownTimer) {
+      clearTimeout(countdownTimer);
+      countdownTimer = null;
+      countdownToken += 1;
+      if (countdownRestore) showMain();
+    }
+  });
+  return { ok: true, seconds: 3 };
+}
+
 function requestRecording(mode, opts = {}) {
   if (recSession) {
     stopRecording();
@@ -1640,7 +1775,94 @@ function requestRecording(mode, opts = {}) {
   }
   // silent：从右键菜单/托盘进来时窗口必须保持隐藏，否则录制画面里会出现工作台
   if (!opts.silent) showMain();
-  send('rec:startRequest', { mode });
+  if (mode === 'region') {
+    // 区域录制必须先框选再倒计时；restore 按"发起时主窗口是否可见"决定，
+    // 不能只按 silent：托盘菜单在主窗口可见时发起，取消后也应把窗口还回来。
+    const wasVisible = !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+    send('rec:selectRegion', { restore: wasVisible });
+    return;
+  }
+  startRecCountdown(mode, null, { silent: !!opts.silent });
+}
+
+/* ------------------------- 更新检查（GitHub Releases） ------------------------- */
+let updateState = { ok: false, checking: false, info: null, error: '', progress: 0, downloading: false, downloaded: '' };
+let updateTimer = null;
+
+function broadcastUpdate() {
+  send('update:state', updateState);
+  refreshTray();
+}
+
+async function checkUpdates(force = false) {
+  const cfg = store.getConfig();
+  if (!force && cfg.checkUpdates === false) return { ok: false, error: 'DISABLED' };
+  if (updateState.checking) return { ok: true, checking: true, state: updateState };
+  updateState = Object.assign({}, updateState, { checking: true, error: '' });
+  broadcastUpdate();
+  let r;
+  try {
+    r = await updater.checkForUpdates({ currentVersion: app.getVersion() });
+  } catch (e) {
+    r = { ok: false, error: (e && e.message) || String(e) };
+  }
+  updateState.checking = false;
+  updateState.ok = !!r.ok;
+  if (r.ok) {
+    updateState.info = r;
+    updateState.error = '';
+    if (r.latest && cfg.updateSkippedVersion !== r.version) {
+      notify(`发现新版本 ${r.version}`, '设置 → 关于与更新 里可以下载安装');
+    }
+  } else {
+    updateState.info = null;
+    updateState.error = r.error || '检查失败';
+  }
+  broadcastUpdate();
+  return updateState;
+}
+
+async function downloadUpdate() {
+  if (updateState.downloading) return { ok: false, error: '正在下载中' };
+  const info = updateState.info;
+  if (!info || !info.latest || !info.asset) return { ok: false, error: '没有可下载的新版本' };
+  const dir = path.join(app.getPath('temp'), 'DeskFlow-update');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (_) {}
+  const dest = path.join(dir, info.asset.name || `DeskFlow-Setup-${info.version}-x64.exe`);
+  updateState.downloading = true;
+  updateState.progress = 0;
+  updateState.error = '';
+  broadcastUpdate();
+  try {
+    await updater.download(info.asset.url, dest, (got, total) => {
+      updateState.progress = total ? Math.min(100, Math.round((got / total) * 100)) : 0;
+      if (updateState.progress % 5 === 0) broadcastUpdate();
+    });
+    updateState.downloading = false;
+    updateState.downloaded = dest;
+    updateState.progress = 100;
+    broadcastUpdate();
+    notify('安装包已下载', '正在打开安装程序，按提示完成升级');
+    const err = await shell.openPath(dest);
+    if (err) return { ok: false, error: '下载完成，但打开安装程序失败：' + err, file: dest };
+    return { ok: true, file: dest };
+  } catch (e) {
+    updateState.downloading = false;
+    updateState.error = (e && e.message) || String(e);
+    broadcastUpdate();
+    return { ok: false, error: updateState.error };
+  }
+}
+
+function scheduleUpdateCheck() {
+  if (updateTimer) clearTimeout(updateTimer);
+  const cfg = store.getConfig();
+  if (cfg.checkUpdates === false) return;
+  updateTimer = setTimeout(() => {
+    checkUpdates(false).catch(() => {});
+  }, 8000);
 }
 
 function recentShotItems(limit) {
@@ -1668,6 +1890,9 @@ function recentShotItems(limit) {
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
     { label: '打开 DeskFlow', click: () => showMain() },
+    updateState.info && updateState.info.latest
+      ? { label: `发现新版本 ${updateState.info.version}`, click: () => { showMain(); send('nav:go', 'settings'); } }
+      : { label: '检查更新', click: () => { showMain(); checkUpdates(true).catch(() => {}); } },
     { label: `最近截图（${shotService.list({ limit: 5 }).length}）`, submenu: recentShotItems(5) },
     { label: '历史截图', click: () => { showMain(); send('nav:go', 'shots'); } },
     { label: `历史剪贴板（${clipStore ? clipStore.items.length : 0}）`, click: () => { showMain(); send('nav:go', 'clipboard'); } },
@@ -1675,10 +1900,9 @@ function buildTrayMenu() {
     { label: '区域截图', accelerator: hotkeyLabel(hotkeyStatus().capture.accel) || undefined, click: () => startRegionCapture() },
     { label: '整屏截图', click: () => startFullscreenCapture().catch(() => {}) },
     { type: 'separator' },
-    { label: recSession ? '停止录制' : '开始整屏录制', click: () => (recSession ? stopRecording() : requestRecording('full')) },
-    { label: recSession ? '停止录制' : '区域录制（框选）', click: () => (recSession ? stopRecording() : requestRecording('region')) },
+    { label: recSession ? (recSession.paused ? '继续录制' : '暂停录制') : '开始整屏录制', click: () => (recSession ? toggleRecordingPause() : requestRecording('full', { silent: true })) },
+    { label: recSession ? '停止录制' : '区域录制（框选）', click: () => (recSession ? stopRecording() : requestRecording('region', { silent: true })) },
     { label: '打开录制文件夹', click: () => shell.openPath(recordingsDir()) },
-    { type: 'separator' },
     { type: 'separator' },
     // 兜底出口：格子层出任何问题，用户都能从这里把桌面图标要回来
     {
@@ -1749,6 +1973,7 @@ function refreshTray() {
   if (!tray) return;
   try {
     tray.setToolTip(APP_NAME);
+    tray.setContextMenu(buildTrayMenu());
   } catch (_) {}
 }
 
@@ -1758,7 +1983,7 @@ let hudHoldUntil = 0;
 
 function createRecHud() {
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const w = 232;
+  const w = 272;
   const h = 60;
   const margin = 24;
   const area = display.workArea || display.bounds;
@@ -1774,6 +1999,7 @@ function createRecHud() {
     alwaysOnTop: true,
     skipTaskbar: true,
     hasShadow: false,
+    show: false,
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
@@ -1797,7 +2023,7 @@ function createRecHud() {
   });
 }
 
-const HUD_FULL = { w: 232, h: 60 };
+const HUD_FULL = { w: 272, h: 60 };
 const HUD_MINI = { w: 48, h: 48 };
 
 function setHudMode(mode) {
@@ -2571,10 +2797,12 @@ function registerIpc() {
       stats: store.stats(),
       version: app.getVersion(),
       platform: process.platform,
+      e2e: !!(process.env.DESKFLOW_E2E || process.env.DESKFLOW_SMOKE_OUT),
       versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
       paths: { appData: appDataDir, shots: path.join(appDataDir, 'shots'), journals: path.join(appDataDir, 'journals') },
       hotkeyRegistered: !!globalShortcut.isRegistered((cfg.hotkeys && cfg.hotkeys.capture) || cfg.hotkey || 'Alt+A'),
       recordings: store.listRecordings({ limit: 1 }).length,
+      update: updateState,
       recording: !!recSession,
       pinClickThrough,
     });
@@ -2650,6 +2878,13 @@ function registerIpc() {
   ipcMain.handle('config:set', (_e, patch) => {
     const cfg = store.setConfig(patch || {});
     store.flush();
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'clipWatch') && clipStore) {
+      if (patch.clipWatch) clipStore.startWatch(900);
+      else clipStore.stopWatch();
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'clipRetentionDays') && clipStore) {
+      clipStore.setRetention(patch.clipRetentionDays);
+    }
     return ok({ config: cfg });
   });
 
@@ -3009,6 +3244,16 @@ function registerIpc() {
   });
   ipcMain.handle('clip:remove', (_e, ids) => ok(clipStore ? clipStore.remove(ids) : { removed: 0 }));
   ipcMain.handle('clip:clear', () => ok(clipStore ? clipStore.clear() : { removed: 0 }));
+  ipcMain.handle('clip:writeText', (_e, text) => { try { clipboard.writeText(String(text == null ? '' : text)); return ok({}); } catch (e) { return fail(e); } });
+  ipcMain.handle('clip:status', () => ok({ status: clipStore ? clipStore.status() : { watching: false, paused: false, retentionDays: 7, count: 0 } }));
+  ipcMain.handle('clip:pause', (_e, minutes) => ok({ status: clipStore ? clipStore.pause(minutes) : {} }));
+  ipcMain.handle('clip:resume', () => ok({ status: clipStore ? clipStore.resume() : {} }));
+  ipcMain.handle('clip:retention', (_e, days) => {
+    const d = clipStore ? clipStore.setRetention(days) : 7;
+    store.setConfig({ clipRetentionDays: d });
+    store.flush();
+    return ok({ days: d, status: clipStore ? clipStore.status() : {} });
+  });
 
   /* ---- 窗口拖动（原生拖动失效时的兜底，见 renderer 的 dragFallback） ---- */
   ipcMain.handle('win:bounds', () => {
@@ -3171,8 +3416,7 @@ function registerIpc() {
       settleOverlay(null);
       if (overlayWindow) overlayWindow.close();
       if (!r || !r.nw || !r.nh) return fail('选区无效');
-      showMain();
-      setTimeout(() => send('rec:startRequest', { mode: 'region', rect: r }), 250);
+      startRecCountdown('region', r, { restore: true });
       return ok({ started: true, rect: r });
     }
 
@@ -3238,10 +3482,30 @@ function registerIpc() {
 
   ipcMain.handle('rec:startRect', (_e, rect) => {
     if (!rect || !rect.nw || !rect.nh) return fail('选区无效');
-    showMain();
-    setTimeout(() => send('rec:startRequest', { mode: 'region', rect }), 200);
+    if (recSession) return fail('已有录制在进行中');
+    return ok(startRecCountdown('region', rect));
+  });
+
+  ipcMain.handle('rec:countdown', (_e, payload) => {
+    const p = payload || {};
+    return ok(startRecCountdown(p.mode === 'region' ? 'region' : 'full', p.rect || null, { silent: !!p.silent, restore: p.restore != null ? !!p.restore : undefined }));
+  });
+
+  ipcMain.handle('rec:countdownCancel', () => cancelRecCountdown({ restore: true }));
+
+  ipcMain.handle('rec:abort', (_e, opts) => {
+    closeRecCountdown();
+    // 从托盘静默发起、用户主动取消时不要把主窗口弹出来
+    if (!opts || opts.restore !== false) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (!mainWindow.isVisible()) mainWindow.show();
+        mainWindow.focus();
+      }
+    }
     return ok({});
   });
+
+  ipcMain.handle('rec:pauseToggle', () => toggleRecordingPause());
 
   ipcMain.handle('rec:hudStop', () => {
     stopRecording();
@@ -3313,12 +3577,22 @@ function registerIpc() {
     else shell.openPath(recordingsDir());
     return ok({});
   });
-  ipcMain.handle('rec:state', () => ok({ recording: !!recSession, startedAt: recSession ? recSession.startedAt : null, id: recSession ? recSession.id : null }));
+  ipcMain.handle('rec:state', () => ok({ recording: !!recSession, startedAt: recSession ? recSession.startedAt : null, id: recSession ? recSession.id : null, paused: !!(recSession && recSession.paused), ms: recordingElapsedMs() }));
+
+  /* ---- 更新 ---- */
+  ipcMain.handle('update:check', (_e, force) => checkUpdates(!!force));
+  ipcMain.handle('update:download', () => downloadUpdate());
+  ipcMain.handle('update:skip', (_e, version) => {
+    store.setConfig({ updateSkippedVersion: String(version || '') });
+    store.flush();
+    return ok({ skipped: String(version || '') });
+  });
 
   /* ---- 运行自检 ---- */
   ipcMain.handle('diag:run', async () => {
     const out = {
       platform: process.platform,
+      e2e: !!(process.env.DESKFLOW_E2E || process.env.DESKFLOW_SMOKE_OUT),
       arch: process.arch,
       packaged: app.isPackaged,
       appVersion: app.getVersion(),
@@ -3555,12 +3829,69 @@ function registerIpc() {
 
 async function runSmoke() {
   try {
-    await wait(2200);
+    if (mainWindow.webContents.isLoading()) {
+      await new Promise((resolve) => mainWindow.webContents.once('did-finish-load', resolve));
+    }
+    await wait(2600);
     // 用示例目录跑一遍扫描 -> 预览，截取真实状态
     await mainWindow.webContents.executeJavaScript("document.querySelector('#btnSeedDemo').click()");
     await wait(2600);
     const mainPng = await mainWindow.webContents.capturePage();
     fs.writeFileSync(process.env.DESKFLOW_SMOKE_OUT, mainPng.toPNG());
+
+    if (process.env.DESKFLOW_SMOKE_OVERLAY) {
+      const opening = startRegionCapture();
+      for (let i = 0; i < 30 && !overlayWindow; i += 1) await wait(100);
+      await wait(700);
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        const wc = overlayWindow.webContents;
+        wc.sendInputEvent({ type: 'mouseDown', x: 200, y: 200, button: 'left', clickCount: 1 });
+        wc.sendInputEvent({ type: 'mouseMove', x: 820, y: 620, button: 'left' });
+        wc.sendInputEvent({ type: 'mouseUp', x: 820, y: 620, button: 'left', clickCount: 1 });
+        await wait(400);
+        fs.writeFileSync(path.join(path.dirname(process.env.DESKFLOW_SMOKE_OUT), 'overlay.png'), (await overlayWindow.webContents.capturePage()).toPNG());
+        await overlayWindow.webContents.executeJavaScript("document.getElementById('tbMore').click()");
+        await wait(250);
+        fs.writeFileSync(path.join(path.dirname(process.env.DESKFLOW_SMOKE_OUT), 'overlay-more.png'), (await overlayWindow.webContents.capturePage()).toPNG());
+        await overlayWindow.webContents.executeJavaScript("document.getElementById('tbCancel').click()");
+      }
+      await opening.catch(() => {});
+      await wait(300);
+    }
+
+    if (process.env.DESKFLOW_SMOKE_RECORD) {
+      const dirBefore = new Set(fs.readdirSync(recordingsDir()));
+      await mainWindow.webContents.executeJavaScript("beginRecording('full', null)");
+      await wait(1800);
+      toggleRecordingPause();
+      await wait(1200);
+      toggleRecordingPause();
+      await wait(1200);
+      stopRecording();
+      await wait(3000);
+      const newFiles = fs.readdirSync(recordingsDir()).filter((f) => !dirBefore.has(f) && /\.(webm|mp4)$/i.test(f)).map((f) => ({ f, size: fs.statSync(path.join(recordingsDir(), f)).size }));
+      console.log('SMOKE_RECORD', JSON.stringify({ newFiles, state: recSession ? 'recording' : 'stopped' }));
+    }
+
+    if (process.env.DESKFLOW_SMOKE_COUNTDOWN) {
+      const r = startRecCountdown('full', null, { restore: true });
+      await wait(700);
+      const cw = BrowserWindow.getAllWindows().find((w) => /countdown\.html/.test(w.webContents.getURL()));
+      if (cw) fs.writeFileSync(path.join(path.dirname(process.env.DESKFLOW_SMOKE_OUT), 'countdown.png'), (await cw.webContents.capturePage()).toPNG());
+      cancelRecCountdown({ restore: true });
+      console.log('SMOKE_COUNTDOWN', JSON.stringify(r));
+    }
+
+    if (process.env.DESKFLOW_SMOKE_UI) {
+      await mainWindow.webContents.executeJavaScript('openCommandPalette()');
+      await wait(500);
+      fs.writeFileSync(path.join(path.dirname(process.env.DESKFLOW_SMOKE_OUT), 'command.png'), (await mainWindow.webContents.capturePage()).toPNG());
+      await mainWindow.webContents.executeJavaScript('closeCommandPalette(); showOnboarding()');
+      await wait(500);
+      fs.writeFileSync(path.join(path.dirname(process.env.DESKFLOW_SMOKE_OUT), 'onboarding.png'), (await mainWindow.webContents.capturePage()).toPNG());
+      await mainWindow.webContents.executeJavaScript("document.querySelector('#obSkip').click()");
+      await wait(300);
+    }
 
     const dir = path.dirname(process.env.DESKFLOW_SMOKE_OUT);
     await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"desktop\"]').click()");
@@ -3623,9 +3954,7 @@ async function runSmoke() {
     await wait(900);
     fs.writeFileSync(path.join(dir, 'shots.png'), (await mainWindow.webContents.capturePage()).toPNG());
 
-    // 历史截图批量管理态：勾选两条，界面要出现勾选框与删除按钮
-    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-view=\"history\"]').click()");
-    await wait(700);
+    // 截图历史已合并进「截图」页：直接进入批量管理态
     await mainWindow.webContents.executeJavaScript("document.querySelector('#btnShotSelect').click()");
     await wait(600);
     await mainWindow.webContents.executeJavaScript(`(() => {
@@ -3761,8 +4090,11 @@ if (!gotLock) {
     bootMark('shots');
     recorder = new Recorder({ store, getDir: recordingsDir });
     boards = new Boards({ store });
-    clipStore = new ClipStore({ dir: appDataDir });
-    clipStore.startWatch(900);
+    {
+      const c0 = store.getConfig();
+      clipStore = new ClipStore({ dir: appDataDir, retentionDays: c0.clipRetentionDays });
+      if (c0.clipWatch !== false) clipStore.startWatch(900);
+    }
     bootMark('clip');
     // 启动时就把抓屏宿主热起来，第一次按截图键不用再等 PowerShell 冷启动
     setTimeout(() => {
@@ -3799,6 +4131,7 @@ if (!gotLock) {
     startupHidden = !process.env.DESKFLOW_E2E && !process.env.DESKFLOW_SMOKE_OUT && process.argv.some((a) => a === '--hidden' || a === '--silent');
     createMainWindow();
     createTray();
+    scheduleUpdateCheck();
     bootMark('window+tray');
 
     // 右键菜单：默认自动装一次（免管理员），失败不打扰启动，只在设置页显示状态

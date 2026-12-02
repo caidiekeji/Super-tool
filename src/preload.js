@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new', 'scroll:progress'];
+    'rec:pauseRequest', 'rec:pauseState', 'rec:selectRegion', 'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new', 'clip:state', 'update:state', 'scroll:progress'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -50,6 +50,11 @@ contextBridge.exposeInMainWorld('api', {
   clipCopy: (id) => ipcRenderer.invoke('clip:copy', id),
   clipRemove: (ids) => ipcRenderer.invoke('clip:remove', ids),
   clipClear: () => ipcRenderer.invoke('clip:clear'),
+  clipStatus: () => ipcRenderer.invoke('clip:status'),
+  writeText: (text) => ipcRenderer.invoke('clip:writeText', text),
+  clipPause: (minutes) => ipcRenderer.invoke('clip:pause', minutes),
+  clipResume: () => ipcRenderer.invoke('clip:resume'),
+  clipRetention: (days) => ipcRenderer.invoke('clip:retention', days),
   winBounds: () => ipcRenderer.invoke('win:bounds'),
   winMoveStart: () => ipcRenderer.invoke('win:moveStart'),
   winMoveBy: (d) => ipcRenderer.invoke('win:moveBy', d),
@@ -70,6 +75,10 @@ contextBridge.exposeInMainWorld('api', {
   pinZoom: (opts) => ipcRenderer.invoke('pin:zoom', opts),
 
   recBegin: (opts) => ipcRenderer.invoke('rec:begin', opts),
+  recCountdown: (payload) => ipcRenderer.invoke('rec:countdown', payload),
+  recCountdownCancel: () => ipcRenderer.invoke('rec:countdownCancel'),
+  recAbort: (opts) => ipcRenderer.invoke('rec:abort', opts || {}),
+  recPauseToggle: () => ipcRenderer.invoke('rec:pauseToggle'),
   recChunk: (buf) => ipcRenderer.send('rec:chunk', buf),
   recEnd: (meta) => ipcRenderer.invoke('rec:end', meta),
   recCancel: () => ipcRenderer.invoke('rec:cancel'),
@@ -78,6 +87,9 @@ contextBridge.exposeInMainWorld('api', {
   recReveal: (opts) => ipcRenderer.invoke('rec:reveal', opts),
   recState: () => ipcRenderer.invoke('rec:state'),
   diag: () => ipcRenderer.invoke('diag:run'),
+  updateCheck: (force) => ipcRenderer.invoke('update:check', !!force),
+  updateDownload: () => ipcRenderer.invoke('update:download'),
+  updateSkip: (version) => ipcRenderer.invoke('update:skip', version),
   overlayRegion: () => ipcRenderer.invoke('overlay:region'),
 
   overlayAction: (payload) => ipcRenderer.invoke('overlay:action', payload),

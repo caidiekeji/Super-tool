@@ -307,7 +307,6 @@ textarea:focus-visible,
 .nav-item[data-view='search'] { --tone: var(--tone-search); }
 .nav-item[data-view='shots'] { --tone: var(--tone-shots); }
 .nav-item[data-view='record'] { --tone: var(--tone-record); }
-.nav-item[data-view='history'] { --tone: var(--tone-history); }
 .nav-item[data-view='clipboard'] { --tone: var(--tone-search); }
 .nav-item:hover { color: var(--tone, var(--text-2)); }
 .nav-item.active svg, .nav-item:hover svg { opacity: 1; }
@@ -664,6 +663,8 @@ input[type='checkbox'] { accent-color: var(--accent); width: 14px; height: 14px;
   color: var(--text);
 }
 .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: pulse 1.4s var(--ease-standard) infinite; }
+.rec-banner.paused .rec-dot { background: var(--warn); animation: none; }
+.rec-banner.paused #recClock { color: var(--warn); }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 .section-head { display: flex; align-items: baseline; gap: var(--s-3); margin: var(--s-5) 0 var(--s-3); }
@@ -959,3 +960,178 @@ kbd.hk.warn { border-color: rgba(224, 161, 59, 0.5); color: var(--warn); }
 .clip-thumb { max-width: 240px; max-height: 120px; border-radius: var(--r-2); border: 1px solid var(--line); }
 .clip-meta { margin-top: var(--s-1); font-size: var(--fs-0); color: var(--text-3); }
 .clip-actions { display: flex; gap: var(--s-1); flex-shrink: 0; }
+
+/* 截图页：历史工具条（原「历史」页合并进来） */
+.history-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  margin: 0 0 var(--s-3);
+}
+kbd.hk-inline.warn { border-color: rgba(224, 161, 59, 0.55); color: var(--warn); }
+kbd.hk-inline.bad { border-color: rgba(239, 107, 107, 0.55); color: var(--danger); }
+
+/* 命令面板 Ctrl+K */
+.cmd-root {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: start center;
+  padding-top: 12vh;
+  background: rgba(12, 18, 28, 0.34);
+  backdrop-filter: blur(3px);
+}
+.cmd-panel {
+  width: min(640px, calc(100vw - 48px));
+  max-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-4);
+  box-shadow: 0 30px 80px -30px rgba(10, 20, 40, 0.55);
+}
+.cmd-input {
+  height: 48px;
+  padding: 0 var(--s-4);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-4);
+  outline: none;
+}
+.cmd-list {
+  overflow: auto;
+  padding: var(--s-2);
+}
+.cmd-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.cmd-item:hover:not(.active) {
+  background: var(--surface-2);
+}
+.cmd-item .cmd-ico {
+  width: 24px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+.cmd-item .cmd-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-2);
+}
+.cmd-item .cmd-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--fs-1);
+}
+.cmd-item .cmd-key {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  font: 11px/1.4 Consolas, monospace;
+}
+.cmd-empty {
+  padding: 28px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+.cmd-foot {
+  display: flex;
+  gap: var(--s-4);
+  padding: 8px var(--s-4);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--fs-1);
+}
+
+/* 首次引导 */
+.onboard-step {
+  display: none;
+}
+.onboard-step.active {
+  display: block;
+}
+.onboard-hero {
+  display: flex;
+  gap: var(--s-3);
+  align-items: center;
+  padding: var(--s-3);
+  margin-bottom: var(--s-3);
+  border-radius: var(--r-3);
+  background: var(--surface-2);
+}
+.onboard-hero .logo-badge {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+.onboard-list {
+  display: grid;
+  gap: 10px;
+  margin: var(--s-3) 0;
+}
+.onboard-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--surface);
+}
+.onboard-dots {
+  display: flex;
+  gap: 6px;
+  margin-right: auto;
+}
+.onboard-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.onboard-dots i.on {
+  background: var(--accent);
+}
+.update-notes {
+  margin-top: var(--s-3);
+  max-height: 160px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-1);
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.cmd-item.active {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.cmd-item.active .cmd-name { color: var(--accent); }

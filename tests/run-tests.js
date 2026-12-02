@@ -309,6 +309,32 @@ function write(p, content) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  await test('剪贴板隐私：保留期清理与临时暂停', () => {
+    const { ClipStore } = require('../src/main/clip');
+    const dir = tmpDir('clip-privacy');
+    const cs = new ClipStore({ dir, retentionDays: 1 });
+    const old = Date.now() - 3 * 24 * 3600 * 1000;
+    cs.items = [
+      { id: 'OLD', sig: 't:old', kind: 'text', text: 'old', at: old },
+      { id: 'NEW', sig: 't:new', kind: 'text', text: 'new', at: Date.now() },
+    ];
+    assert.strictEqual(cs.trimByAge().removed, 1);
+    assert.deepStrictEqual(cs.items.map((x) => x.id), ['NEW']);
+    const st = cs.pause(15);
+    assert.strictEqual(st.paused, true);
+    assert.strictEqual(cs.isPaused(), true);
+    cs.resume();
+    assert.strictEqual(cs.isPaused(), false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await test('更新检查：版本号比较与 v 前缀', () => {
+    const u = require('../src/main/updater');
+    assert.strictEqual(u.compareVersion('1.14.0', '1.13.4'), 1);
+    assert.strictEqual(u.compareVersion('v1.13.4', '1.13.4'), 0);
+    assert.strictEqual(u.compareVersion('1.13.4', '1.14.0'), -1);
+  });
+
   await test('抓屏体检：全黑帧判废、深色壁纸不误判', () => {
     const w = 40;
     const h = 30;

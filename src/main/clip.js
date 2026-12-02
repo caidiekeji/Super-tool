@@ -15,14 +15,17 @@ const MAX_ITEMS = 100;
 const MAX_TEXT = 8000;
 
 class ClipStore {
-  constructor({ dir }) {
+  constructor({ dir, retentionDays = 7 } = {}) {
     this.dir = dir;
     this.file = path.join(dir, 'clipboard.json');
     this.imgDir = path.join(dir, 'clipboard');
     this.items = [];
     this.lastKey = '';
     this.timer = null;
+    this.pausedUntil = 0;
+    this.retentionDays = Number(retentionDays) > 0 ? Number(retentionDays) : 7;
     this.load();
+    this.trimByAge();
   }
 
   load() {
@@ -52,6 +55,7 @@ class ClipStore {
 
   /** 读一次系统剪贴板，有变化就入库（图片走兼容层：新 Electron 没有 readImage） */
   async poll() {
+    if (this.isPaused()) return null;
     let kind = 'text';
     let text = '';
     let image = null;
@@ -106,10 +110,68 @@ class ClipStore {
     drop.forEach((x) => {
       if (x.file) {
         try {
-          fs.unlinkSync(x.file);
+          // 只删自己的图片目录，防止 clipboard.json 被改写后指向任意文件
+          const root = path.resolve(this.imgDir) + path.sep;
+          const target = path.resolve(x.file);
+          if (target.startsWith(root)) fs.unlinkSync(target);
         } catch (_) {}
       }
     });
+  }
+
+  /** 隐私保留期：超过 N 天的条目（含图片）一起清掉 */
+  trimByAge() {
+    const days = Number(this.retentionDays) || 0;
+    if (days <= 0) return { removed: 0 };
+    const cutoff = Date.now() - days * 24 * 3600 * 1000;
+    const old = this.items.filter((x) => Number(x.at || 0) < cutoff);
+    if (!old.length) return { removed: 0 };
+    const keep = this.items.filter((x) => Number(x.at || 0) >= cutoff);
+    old.forEach((x) => {
+      if (x.file) {
+        try {
+          // 只删自己的图片目录，防止 clipboard.json 被改写后指向任意文件
+          const root = path.resolve(this.imgDir) + path.sep;
+          const target = path.resolve(x.file);
+          if (target.startsWith(root)) fs.unlinkSync(target);
+        } catch (_) {}
+      }
+    });
+    this.items = keep;
+    this.save();
+    return { removed: old.length };
+  }
+
+  setRetention(days) {
+    this.retentionDays = Math.max(1, Math.min(90, Number(days) || 7));
+    this.trimByAge();
+    return this.retentionDays;
+  }
+
+  isPaused() {
+    return Date.now() < this.pausedUntil;
+  }
+
+  status() {
+    const until = this.pausedUntil || 0;
+    return {
+      watching: !!this.timer && !this.isPaused(),
+      paused: this.isPaused(),
+      pausedUntil: this.isPaused() ? until : 0,
+      retentionDays: this.retentionDays,
+      count: this.items.length,
+    };
+  }
+
+  pause(minutes = 15) {
+    const m = Math.max(1, Math.min(24 * 60, Number(minutes) || 15));
+    this.pausedUntil = Date.now() + m * 60 * 1000;
+    return this.status();
+  }
+
+  resume() {
+    this.pausedUntil = 0;
+    return this.status();
   }
 
   async copy(id) {
@@ -155,7 +217,10 @@ class ClipStore {
     this.items.forEach((x) => {
       if (x.file) {
         try {
-          fs.unlinkSync(x.file);
+          // 只删自己的图片目录，防止 clipboard.json 被改写后指向任意文件
+          const root = path.resolve(this.imgDir) + path.sep;
+          const target = path.resolve(x.file);
+          if (target.startsWith(root)) fs.unlinkSync(target);
         } catch (_) {}
       }
     });

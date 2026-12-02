@@ -92,6 +92,14 @@
       button:hover {
         background: rgba(255, 255, 255, 0.16);
       }
+      #pause {
+        min-width: 58px;
+      }
+      #pause.on {
+        background: rgba(79, 140, 255, 0.24);
+        border-color: rgba(122, 208, 255, 0.55);
+        color: #dcecff;
+      }
       #stop {
         background: #e5484d;
         border-color: #e5484d;
@@ -112,6 +120,7 @@
     <div class="pill">
       <span class="dot"></span>
       <span id="clock">00:00</span>
+      <button id="pause">暂停</button>
       <button id="stop">停止并保存</button>
       <button id="cancel" title="取消并删除">✕</button>
     </div>
@@ -161,10 +170,25 @@
       });
 
       /* ---------- 计时与操作 ---------- */
+      let paused = false;
+      const pauseBtn = document.getElementById('pause');
+      function paintPause(next) {
+        paused = !!next;
+        pauseBtn.textContent = paused ? '继续' : '暂停';
+        pauseBtn.classList.toggle('on', paused);
+        pauseBtn.title = paused ? '继续录制' : '暂停录制';
+      }
+
       window.api.on('rec:tick', (p) => {
+        if (p && p.paused) {
+          clock.textContent = '已暂停';
+          return;
+        }
         const s = Math.max(0, Math.floor((p && p.ms ? p.ms : 0) / 1000));
         clock.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
       });
+      window.api.on('rec:pauseState', (p) => paintPause(p && p.paused));
+      pauseBtn.addEventListener('click', () => window.api.recPauseToggle());
       document.getElementById('stop').addEventListener('click', () => window.api.recHudStop());
       document.getElementById('cancel').addEventListener('click', () => window.api.recHudCancel());
     </script>
