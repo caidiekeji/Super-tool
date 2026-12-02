@@ -1,0 +1,38 @@
+name: apply-window-scroll
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download patch
+        run: curl -L --fail -o /tmp/deskflow.patch https://aka.doubaocdn.com/s/37uQHjqchE
+      - name: Apply and push
+        run: |
+          git config user.name "DeskFlow"
+          git config user.email "dev@deskflow.local"
+          git apply --check /tmp/deskflow.patch
+          git apply /tmp/deskflow.patch
+          rm -f .github/workflows/apply-window-scroll.yml
+          git add -A
+          git commit -m "feat: 微信式窗口识别 + 滚动截图长图拼接"
+          git push origin main
+      - name: Dispatch build
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/${{ github.repository }}/actions/workflows/build-windows.yml/dispatches \
+            -d '{"ref":"main"}'
