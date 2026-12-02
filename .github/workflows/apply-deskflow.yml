@@ -28,4 +28,4 @@ jobs:
           git rm .github/deskflow.patch.part* .github/workflows/apply-deskflow.yml
           git add -A
           git commit -m "feat: DeskFlow 1.14.0 体验优化（倒计时/暂停/引导/命令面板/更新检查）"
-          git push
+          git push origin HEAD:main
