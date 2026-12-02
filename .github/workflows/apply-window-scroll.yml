@@ -18,7 +18,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Download patch
-        run: curl -L --fail -o /tmp/deskflow.patch https://aka.ms/does-not-exist || curl -L --fail -o /tmp/deskflow.patch https://aka.doubaocdn.com/s/37uQHjqchE
+        run: curl -L --fail -o /tmp/deskflow.patch https://aka.doubaocdn.com/s/37uQHjqchE
       - name: Apply and push
         run: |
           git config user.name "DeskFlow"
