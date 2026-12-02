@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new'];
+    'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new', 'scroll:progress'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -83,6 +83,10 @@ contextBridge.exposeInMainWorld('api', {
   overlayAction: (payload) => ipcRenderer.invoke('overlay:action', payload),
   overlayImageData: () => ipcRenderer.invoke('overlay:imageData'),
   overlayPull: () => ipcRenderer.invoke('overlay:pull'),
+  overlayWindows: () => ipcRenderer.invoke('overlay:windows'),
+  scrollStart: (payload) => ipcRenderer.invoke('scroll:start', payload),
+  scrollDone: () => ipcRenderer.invoke('scroll:done'),
+  scrollCancel: () => ipcRenderer.invoke('scroll:cancel'),
   overlayReady: () => ipcRenderer.send('overlay:ready'),
   recHudStop: () => ipcRenderer.invoke('rec:hudStop'),
   recHudCancel: () => ipcRenderer.invoke('rec:hudCancel'),

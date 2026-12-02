@@ -8,7 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 const { Store } = require('./store');
 const rules = require('./rules');
@@ -18,6 +18,7 @@ const { ShotService } = require('./shots');
 const { Recorder } = require('./recorder');
 const { Boards } = require('./boards');
 const { ClipStore } = require('./clip');
+const { ScrollSession } = require('./scroll');
 const clipImg = require('./clipboard-image');
 const ocrEngine = require('./ocr');
 const guard = require('./capture-guard');
@@ -27,6 +28,7 @@ app.setName(APP_NAME);
 
 let mainWindow = null;
 let overlayWindow = null;
+let overlayDisplay = null;
 let store = null;
 let shotService = null;
 let boards = null;
@@ -366,6 +368,50 @@ function nativeScript(name) {
 }
 
 /**
+ * 枚举可见顶层窗口的物理像素矩形，供覆盖层做“微信式点选窗口”。
+ * desktopCapturer 的窗口源只有缩略图、没有屏幕坐标，所以这里走一次 User32。
+ * 任何失败都返回空数组：窗口识别是增强能力，不能把截图主流程拖垮。
+ */
+function listWindowRects(excludePid) {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  const script = nativeScript('windows.ps1');
+  if (!fs.existsSync(script)) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-ExcludePid', String(excludePid || 0)],
+      { windowsHide: true, timeout: 3500, maxBuffer: 2 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err) return resolve([]);
+        try {
+          const text = String(stdout || '').replace(/^\uFEFF/, '').trim();
+          const start = text.indexOf('[');
+          const end = text.lastIndexOf(']');
+          if (start < 0 || end <= start) return resolve([]);
+          const arr = JSON.parse(text.slice(start, end + 1));
+          resolve(
+            (Array.isArray(arr) ? arr : [])
+              .map((w) => ({
+                hwnd: Number(w.hwnd) || 0,
+                pid: Number(w.pid) || 0,
+                x: Number(w.x) || 0,
+                y: Number(w.y) || 0,
+                w: Number(w.w) || 0,
+                h: Number(w.h) || 0,
+                title: String(w.title || ''),
+                cls: String(w.cls || ''),
+              }))
+              .filter((w) => w.w >= 60 && w.h >= 40 && w.title)
+          );
+        } catch (_) {
+          resolve([]);
+        }
+      }
+    );
+  });
+}
+
+/**
  * 常驻抓屏宿主：把"一次截图起一个 powershell"改成"一直开着一个"。
  * 冷启动 + Add-Type + GDI+ 装载是 1~2 秒延迟的大头，去掉它之后单次只剩 BitBlt + PNG 编码。
  */
@@ -513,6 +559,48 @@ function captureDisplayHosted(display) {
     .catch(() => null);
 }
 
+/**
+ * 抓屏幕上的任意物理像素矩形到文件。滚动截图逐帧调用，必须串行。
+ * 优先常驻宿主（快、无窗口缩略图缩放），失败再回退 desktopCapturer。
+ */
+async function captureRectToFile(display, rect, out) {
+  const x = Math.max(0, Math.round(rect.x));
+  const y = Math.max(0, Math.round(rect.y));
+  const w = Math.max(2, Math.round(rect.w));
+  const h = Math.max(2, Math.round(rect.h));
+  if (process.platform === 'win32') {
+    try {
+      await capHost.capture(x, y, w, h, out);
+      const st = fs.statSync(out);
+      if (st.size > 1024) return true;
+    } catch (_) {}
+  }
+  try {
+    const scale = display.scaleFactor || 1;
+    const originX = Math.round(display.bounds.x * scale);
+    const originY = Math.round(display.bounds.y * scale);
+    const fullW = Math.max(2, Math.round(display.size.width * scale));
+    const fullH = Math.max(2, Math.round(display.size.height * scale));
+    const src = await captureScreenOfDisplay(display);
+    if (!src || src.thumbnail.isEmpty()) return false;
+    const img = src.thumbnail;
+    const sz = img.getSize();
+    const kx = sz.width / fullW;
+    const ky = sz.height / fullH;
+    const crop = img.crop({
+      x: Math.max(0, Math.round((x - originX) * kx)),
+      y: Math.max(0, Math.round((y - originY) * ky)),
+      width: Math.max(1, Math.round(w * kx)),
+      height: Math.max(1, Math.round(h * ky)),
+    });
+    if (!crop || crop.isEmpty()) return false;
+    await fsp.writeFile(out, crop.toPNG());
+    return fs.statSync(out).size > 512;
+  } catch (_) {
+    return false;
+  }
+}
+
 function captureDisplayNative(display) {
   if (process.platform !== 'win32') return Promise.resolve(null);
   const script = nativeScript('capture.ps1');
@@ -657,6 +745,7 @@ async function openOverlay(mode) {
 
   perf.prepare = 0;
   overlayMode = mode;
+  overlayDisplay = display;
   return new Promise((resolve) => {
     overlayResolve = resolve;
     overlayWindow = new BrowserWindow({
@@ -779,7 +868,7 @@ async function openOverlay(mode) {
     // 取消没反应、下一次截图判断"还挂着窗口"）。所以只清理属于自己的那份状态。
     const selfWin = overlayWindow;
     overlayWindow.on('closed', () => {
-      if (overlayWindow === selfWin) overlayWindow = null;
+      if (overlayWindow === selfWin) { overlayWindow = null; overlayDisplay = null; }
       if (overlayResolve === resolve) settleOverlay(null);
       capPromise.then((r) => {
         if (r && r.file) {
@@ -796,6 +885,231 @@ async function openOverlay(mode) {
       overlayConsumed = false;
     });
   });
+}
+
+
+/* ------------------------- 滚动截图 ------------------------- */
+let scrollSession = null;
+let scrollHud = null;
+let scrollFinishing = false;
+let scrollKeys = [];
+
+function closeScrollHud() {
+  const w = scrollHud;
+  scrollHud = null;
+  if (!w || w.isDestroyed()) return;
+  try {
+    w.removeAllListeners('closed');
+    w.destroy();
+  } catch (_) {}
+}
+
+function unregisterScrollKeys() {
+  for (const key of scrollKeys) {
+    try {
+      globalShortcut.unregister(key);
+    } catch (_) {}
+  }
+  scrollKeys = [];
+}
+
+function createScrollHud(display, selCss) {
+  const wa = display.workArea || { x: display.bounds.x, y: display.bounds.y, width: display.size.width, height: display.size.height };
+  const width = 438;
+  const height = 58;
+  const gap = 20;
+  // 尽量把 HUD 放在选区外，减少“内容保护不可用时 HUD 被拼进长图”的概率
+  const candidates = [
+    { x: wa.x + wa.width - width - gap, y: wa.y + wa.height - height - gap },
+    { x: wa.x + gap, y: wa.y + wa.height - height - gap },
+    { x: wa.x + wa.width - width - gap, y: wa.y + gap },
+    { x: wa.x + gap, y: wa.y + gap },
+  ];
+  const hit = (a, b) => a && b && a.x < b.x + b.w && a.x + width > b.x && a.y < b.y + b.h && a.y + height > b.y;
+  const pick = candidates.find((c) => !hit(c, selCss)) || candidates[0];
+  const x = Math.round(pick.x);
+  const y = Math.round(pick.y);
+  scrollHud = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: true,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  scrollHud.setAlwaysOnTop(true, 'screen-saver');
+  scrollHud.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // 关键：HUD 自己不能被 GDI 抓进滚动画面（Win10 2004+ 的 WDA_EXCLUDEFROMCAPTURE）
+  try {
+    scrollHud.setContentProtection(true);
+  } catch (_) {}
+  scrollHud.loadFile(path.join(__dirname, '..', 'renderer', 'scroll-hud.html'));
+  scrollHud.once('ready-to-show', () => {
+    if (scrollHud && !scrollHud.isDestroyed()) scrollHud.showInactive();
+  });
+  scrollHud.on('closed', () => {
+    scrollHud = null;
+    if (scrollSession && !scrollFinishing) cancelScroll(true);
+  });
+}
+
+function scrollProgress(frames, height, hint) {
+  if (!scrollHud || scrollHud.isDestroyed()) return;
+  try {
+    scrollHud.webContents.send('scroll:progress', { frames, height, hint: hint || '' });
+  } catch (_) {}
+}
+
+async function startScrollCapture(payload) {
+  if (scrollSession) return { ok: false, error: '滚动截图已在进行中' };
+  const d = overlayDisplay;
+  const win = overlayWindow;
+  if (!d || !win || win.isDestroyed()) return { ok: false, error: '截图窗口未就绪' };
+  const r = (payload && payload.rect) || {};
+  const nx = Number(r.nx);
+  const ny = Number(r.ny);
+  const nw = Number(r.nw);
+  const nh = Number(r.nh);
+  if (!(nw > 0.005 && nh > 0.005)) return { ok: false, error: '请先框选要滚动截图的区域' };
+
+  const scale = d.scaleFactor || 1;
+  const fullW = Math.max(2, Math.round(d.size.width * scale));
+  const fullH = Math.max(2, Math.round(d.size.height * scale));
+  const x = Math.max(0, Math.min(fullW - 2, Math.round(d.bounds.x * scale + nx * fullW)));
+  const y = Math.max(0, Math.min(fullH - 2, Math.round(d.bounds.y * scale + ny * fullH)));
+  const w = Math.max(2, Math.min(fullW - (x - Math.round(d.bounds.x * scale)), Math.round(nw * fullW)));
+  const h = Math.max(2, Math.min(fullH - (y - Math.round(d.bounds.y * scale)), Math.round(nh * fullH)));
+
+  overlayConsumed = true;
+  try {
+    win.hide();
+  } catch (_) {}
+  createScrollHud(d, { x: d.bounds.x + nx * d.size.width, y: d.bounds.y + ny * d.size.height, w: nw * d.size.width, h: nh * d.size.height });
+  // 给 DWM 一点时间把覆盖层真正摘掉，否则第一帧会拍到半透明遮罩
+  await wait(220);
+
+  const dir = path.join(os.tmpdir(), `deskflow-scroll-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  let session;
+  try {
+    session = new ScrollSession({
+      rect: { x, y, w, h },
+      dir,
+      capture: (out) => captureRectToFile(d, { x, y, w, h }, out),
+      onProgress: (frames, height, hint) => scrollProgress(frames, height, hint),
+      onError: (e) => failScroll(e),
+    });
+  } catch (e) {
+    failScroll(e);
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+  session.onLimit = () => {
+    finishScroll().catch(() => {});
+  };
+  scrollSession = session;
+
+  for (const [key, fn] of [
+    ['Escape', () => cancelScroll()],
+    ['CommandOrControl+Enter', () => finishScroll().catch(() => {})],
+  ]) {
+    try {
+      if (globalShortcut.register(key, fn)) scrollKeys.push(key);
+    } catch (_) {}
+  }
+
+  try {
+    await session.start();
+  } catch (e) {
+    failScroll(e);
+  }
+  return ok({});
+}
+
+async function completeScroll(result) {
+  const shot = shotService.create({ buffer: result.buffer, source: 'scroll', width: result.width, height: result.height });
+  await copyBufferToClipboard(result.buffer, path.join(shotService.dirOf(shot.id), 'original.png'));
+  notify('滚动截图完成', `${result.width} × ${result.height}`);
+  try {
+    openEditor(shot.id);
+  } catch (_) {}
+  overlayConsumed = true;
+  if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.close();
+}
+
+function failScroll(e) {
+  const msg = String((e && e.message) || e || '未知错误');
+  scrollFinishing = true;
+  const s = scrollSession;
+  scrollSession = null;
+  if (s) {
+    s.stop();
+    s.cleanup();
+  }
+  unregisterScrollKeys();
+  closeScrollHud();
+  notify('滚动截图失败', msg);
+  overlayConsumed = false;
+  if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.close();
+  else showMain();
+  scrollFinishing = false;
+}
+
+async function finishScroll() {
+  if (!scrollSession || scrollFinishing) return { ok: false };
+  scrollFinishing = true;
+  const s = scrollSession;
+  unregisterScrollKeys();
+  closeScrollHud();
+  scrollProgress(s.frames.length, s.estimatedHeight(), '正在拼接长图…');
+  let result = null;
+  try {
+    result = await s.finish();
+  } catch (e) {
+    result = null;
+  }
+  scrollSession = null;
+  if (!result) {
+    // finish() 内部已经通过 onError 反馈；这里只兜底没有回调的情况
+    scrollFinishing = false;
+    if (!s.finished) failScroll(new Error('拼接失败'));
+    return { ok: false };
+  }
+  try {
+    await completeScroll(result);
+    scrollFinishing = false;
+    return ok({ width: result.width, height: result.height });
+  } catch (e) {
+    scrollFinishing = false;
+    failScroll(e);
+    return { ok: false, error: String(e && e.message) };
+  }
+}
+
+function cancelScroll(fromHud) {
+  if (scrollFinishing) return { ok: false };
+  const s = scrollSession;
+  scrollSession = null;
+  if (s) {
+    s.stop();
+    s.cleanup();
+  }
+  unregisterScrollKeys();
+  closeScrollHud();
+  overlayConsumed = false;
+  if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.close();
+  else if (!fromHud) showMain();
+  return ok({});
 }
 
 async function startRegionCapture() {
@@ -2793,6 +3107,42 @@ function registerIpc() {
       return await (pendingOverlayShot ? pendingOverlayShot() : { ok: false });
     } catch (e) {
       return { ok: false, error: String(e && e.message) };
+    }
+  });
+
+  ipcMain.handle('scroll:start', async (_e, payload) => startScrollCapture(payload));
+  ipcMain.handle('scroll:done', async () => finishScroll());
+  ipcMain.handle('scroll:cancel', async () => cancelScroll());
+  ipcMain.handle('overlay:windows', async () => {
+    try {
+      const d = overlayDisplay;
+      if (!overlayWindow || !d) return ok({ windows: [] });
+      const scale = d.scaleFactor || 1;
+      const originX = Math.round(d.bounds.x * scale);
+      const originY = Math.round(d.bounds.y * scale);
+      const raw = await listWindowRects(process.pid);
+      const cssW = d.size.width;
+      const cssH = d.size.height;
+      const windows = [];
+      for (const w of raw) {
+        const x = (w.x - originX) / scale;
+        const y = (w.y - originY) / scale;
+        const width = w.w / scale;
+        const height = w.h / scale;
+        if (width < 40 || height < 30) continue;
+        if (x >= cssW - 2 || y >= cssH - 2 || x + width <= 2 || y + height <= 2) continue;
+        windows.push({
+          hwnd: w.hwnd,
+          title: w.title.slice(0, 80),
+          x,
+          y,
+          w: width,
+          h: height,
+        });
+      }
+      return ok({ windows });
+    } catch (e) {
+      return ok({ windows: [] });
     }
   });
   ipcMain.handle('overlay:action', async (_e, payload) => {

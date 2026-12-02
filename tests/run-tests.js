@@ -15,6 +15,7 @@ const organizer = require('../src/main/organizer');
 const { search, normalizeText } = require('../src/main/search');
 const { hashFileSync } = require('../src/main/hash');
 const guard = require('../src/main/capture-guard');
+const { findOffset, Stitcher } = require('../src/main/scroll-stitch');
 
 const results = [];
 let failed = 0;
@@ -352,6 +353,38 @@ function write(p, content) {
     const h2 = hashFileSync(p);
     assert.strictEqual(h1, h2);
     assert(/^[0-9a-f]{64}$/.test(h1));
+  });
+
+  await test('滚动截图：相邻帧重叠偏移检测与长图拼接', () => {
+    const W = 160;
+    const H = 100;
+    const frame = (off) => {
+      const b = Buffer.alloc(W * H * 4);
+      for (let y = 0; y < H; y += 1) {
+        for (let x = 0; x < W; x += 1) {
+          const dy = y + off;
+          const i = (y * W + x) * 4;
+          b[i] = (x * 7 + dy * 13) % 251;
+          b[i + 1] = (x * 3 + dy * 17) % 251;
+          b[i + 2] = (x * 11 + dy * 5) % 251;
+          b[i + 3] = 255;
+        }
+      }
+      return b;
+    };
+    assert.strictEqual(findOffset(frame(0), frame(23), W, H).d, 23);
+    const st = new Stitcher(W, H, 1000);
+    st.addFirst(frame(0));
+    st.appendBottom(frame(23), 23);
+    assert.strictEqual(st.height, H + 23);
+    assert.strictEqual(st.toBitmap().length, W * (H + 23) * 4);
+  });
+
+  await test('滚动截图：纯色页面不误判为滚动', () => {
+    const W = 160;
+    const H = 100;
+    const blank = Buffer.alloc(W * H * 4, 255);
+    assert.strictEqual(findOffset(blank, blank, W, H).d, 0);
   });
 
   /* ---------------- 汇总 ---------------- */

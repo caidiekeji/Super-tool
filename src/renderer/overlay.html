@@ -260,6 +260,7 @@
       <button data-act="done">复制 <kbd>Enter</kbd></button>
       <button data-act="save">另存为 <kbd>Ctrl+S</kbd></button>
       <button data-act="pin">钉在桌面</button>
+      <button data-act="scroll">滚动截图</button>
       <button data-act="ocr">提取文字 <kbd>Ctrl+T</kbd></button>
       <button data-act="edit">在编辑器中打开</button>
       <span class="ctx-sep"></span>
@@ -300,6 +301,7 @@
       <span class="tb-sep"></span>
       <button class="tb-btn" id="tbSave" title="另存为文件"><svg viewBox="0 0 24 24"><path d="M12 4v10" /><path d="M8 10l4 4 4-4" /><path d="M5 19h14" /></svg></button>
       <button class="tb-btn rec" id="tbRecord" title="录这段区域 (Ctrl+R)"><svg viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="14" height="13" rx="2.5" /><path d="M16.5 10.5l5-3v9l-5-3z" /></svg></button>
+      <button class="tb-btn" id="tbScroll" title="滚动截图：框选后向下滚动，自动拼长图"><svg viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M12 7v7" /><path d="M9.5 11.5L12 14l2.5-2.5" /></svg></button>
       <button class="tb-btn" id="tbPin" title="钉在桌面"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3-1-5Z" /><path d="M12 12v8" /></svg></button>
       <button class="tb-btn" id="tbOcr" title="提取文字 (Ctrl+T)"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2" /><path d="M9 10h6M12 10v5" /></svg></button>
       <button class="tb-btn" id="tbEdit" title="在编辑器里继续标注"><svg viewBox="0 0 24 24"><path d="M4 16.5V20h3.5L18 9.5 14.5 6 4 16.5Z" /><path d="M13 7.5l3.5 3.5" /></svg></button>
@@ -391,7 +393,9 @@
         redo: [],
         drag: null,
         preview: null,
+        hoverWin: null,
       };
+      let winRects = [];
 
       // 用"实际显示的宽高"换算，而不是 innerWidth：万一窗口被系统压缩，
       // 我们把图按 1:1 摆上去裁掉多余部分，这里仍然是准确的像素换算
@@ -484,6 +488,29 @@
           if (bg.style.display !== 'none') {
             ctx.fillStyle = 'rgba(4,7,12,0.45)';
             ctx.fillRect(0, 0, W, H);
+          }
+          const hw = state.hoverWin;
+          if (hw && !shotFailed) {
+            // 微信式窗口识别：把窗口内部还原成原图，只留 2px 蓝框和标题
+            ctx.clearRect(hw.x, hw.y, hw.w, hw.h);
+            ctx.save();
+            ctx.strokeStyle = '#1667ff';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(hw.x + 1, hw.y + 1, Math.max(1, hw.w - 2), Math.max(1, hw.h - 2));
+            const label = String(hw.title || '').slice(0, 30);
+            if (label) {
+              ctx.font = '12px "Microsoft YaHei", system-ui, sans-serif';
+              const tw = Math.min(W - 16, ctx.measureText(label).width + 16);
+              let lx = Math.max(4, Math.min(W - tw - 4, hw.x));
+              let ly = hw.y - 26;
+              if (ly < 4) ly = Math.max(4, Math.min(H - 26, hw.y + 6));
+              ctx.fillStyle = 'rgba(22,103,255,0.94)';
+              ctx.fillRect(lx, ly, tw, 24);
+              ctx.fillStyle = '#fff';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(label, lx + 8, ly + 12, tw - 16);
+            }
+            ctx.restore();
           }
           return;
         }
@@ -590,7 +617,7 @@
 
       function canShowLoupe() {
         return !!bg.naturalWidth && !shotFailed && !textOpen &&
-          ocrPanel.classList.contains('hide') && (!state.sel || !!state.drag);
+          ocrPanel.classList.contains('hide') && ((!state.sel && !state.hoverWin) || !!state.drag);
       }
 
       // 指针移动很密，合到一帧里画，4K 图上也不会拖慢框选
@@ -696,7 +723,7 @@
       function showCtxMenu(p) {
         if (!state.sel || shotFailed) return;
         const mw = ctxMenu.offsetWidth || 160;
-        const mh = ctxMenu.offsetHeight || 218;
+        const mh = ctxMenu.offsetHeight || 246;
         let left = p.x;
         let top = p.y;
         if (left + mw > window.innerWidth - 8) left = p.x - mw;
@@ -722,6 +749,7 @@
         hideCtxMenu();
         if (kind === 'cancel') return cancel();
         if (kind === 'ocr') return runOcrPanel();
+        if (kind === 'scroll') return startScroll();
         act(kind);
       });
 
@@ -743,8 +771,10 @@
         if (e.button !== 0 || shotFailed) return;
         const p = pointOf(e);
         if (!state.sel) {
-          state.drag = { kind: 'new', start: p };
-          state.sel = { x: p.x, y: p.y, w: 0, h: 0 };
+          // 悬停在窗口上时先不建 0×0 选区：没拖动就整窗选中，拖了再切自由框选
+          const win = state.hoverWin;
+          state.drag = { kind: 'new', start: p, win };
+          if (!win) state.sel = { x: p.x, y: p.y, w: 0, h: 0 };
           render();
           return;
         }
@@ -770,12 +800,15 @@
 
       cv.addEventListener('pointermove', (e) => {
         const p = pointOf(e);
-        queueLoupe(p);
         const d = state.drag;
+        if (!d && !state.sel) updateHover(p);
+        queueLoupe(p);
         if (!d) return;
         if (d.kind === 'new') {
           let dx = p.x - d.start.x;
           let dy = p.y - d.start.y;
+          if (d.win && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return;
+          if (d.win) d.win = null;
           if (e.shiftKey) {
             const side = Math.max(Math.abs(dx), Math.abs(dy));
             dx = dx < 0 ? -side : side;
@@ -820,7 +853,14 @@
         }
       });
 
-      cv.addEventListener('pointerleave', hideLoupe);
+      cv.addEventListener('pointerleave', () => {
+        hideLoupe();
+        if (!state.drag && state.hoverWin) {
+          state.hoverWin = null;
+          cv.style.cursor = state.tool ? 'crosshair' : 'crosshair';
+          render();
+        }
+      });
       cv.addEventListener('pointercancel', hideLoupe);
 
       cv.addEventListener('pointerup', () => {
@@ -829,6 +869,10 @@
         state.drag = null;
         if (!d) return;
         if (d.kind === 'new') {
+          if (d.win && (!state.sel || state.sel.w < 6 || state.sel.h < 6)) {
+            selectWindow(d.win);
+            return;
+          }
           if (state.sel && (state.sel.w < 6 || state.sel.h < 6)) state.sel = null;
           if (state.sel) {
             hint.style.display = 'none';
@@ -993,10 +1037,83 @@
         else if (id === 'tbPin') act('pin');
         else if (id === 'tbOcr') runOcrPanel();
         else if (id === 'tbRecord') act('record');
+        else if (id === 'tbScroll') startScroll();
         else if (id === 'tbEdit') act('edit');
         else if (id === 'tbCancel') cancel();
         else if (id === 'tbDone') act('done');
       });
+
+      function updateHover(p) {
+        if (state.sel || state.drag) return;
+        let hit = null;
+        for (const w of winRects) {
+          if (p.x >= w.x && p.x <= w.x + w.w && p.y >= w.y && p.y <= w.y + w.h) { hit = w; break; }
+        }
+        if (hit === state.hoverWin) return;
+        state.hoverWin = hit;
+        cv.style.cursor = hit ? 'pointer' : (state.tool ? 'crosshair' : 'crosshair');
+        render();
+      }
+
+      function selectWindow(w) {
+        if (!w) return;
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        const x = Math.max(0, Math.min(W - 8, w.x));
+        const y = Math.max(0, Math.min(H - 8, w.y));
+        const x2 = Math.max(x + 8, Math.min(W, w.x + w.w));
+        const y2 = Math.max(y + 8, Math.min(H, w.y + w.h));
+        state.sel = { x, y, w: x2 - x, h: y2 - y };
+        state.hoverWin = null;
+        state.annos = [];
+        state.redo = [];
+        state.preview = null;
+        state.drag = null;
+        hint.style.display = 'none';
+        placeToolbar();
+        placeSizeTip();
+        render();
+      }
+
+      async function loadWindowRects() {
+        if (mode !== 'capture' && mode !== 'select') return;
+        if (!window.api || !window.api.overlayWindows) return;
+        try {
+          const r = await window.api.overlayWindows();
+          winRects = (r && r.windows) || [];
+        } catch (_) {
+          winRects = [];
+        }
+        if (winRects.length && !state.sel) {
+          hint.textContent = mode === 'select'
+            ? '点击窗口选中 · 拖动框选录制区域 · Enter 确认 · Esc 取消'
+            : '点击窗口选中 · 拖动框选区域 · Enter 完成 · Esc 取消';
+        }
+      }
+
+      async function startScroll() {
+        if (!state.sel || mode !== 'capture' || shotFailed) return;
+        const sel = state.sel;
+        if (sel.w < 40 || sel.h < 30) return;
+        closeTextInput();
+        hideCtxMenu();
+        hideLoupe();
+        hint.style.display = 'block';
+        hint.textContent = '正在准备滚动截图…';
+        try {
+          const r = await window.api.scrollStart({
+            rect: {
+              nx: sel.x / window.innerWidth,
+              ny: sel.y / window.innerHeight,
+              nw: sel.w / window.innerWidth,
+              nh: sel.h / window.innerHeight,
+            },
+          });
+          if (r && r.ok === false) hint.textContent = '滚动截图启动失败：' + (r.error || '未知错误');
+        } catch (e) {
+          hint.textContent = '滚动截图启动失败：' + ((e && e.message) || e);
+        }
+      }
 
       function buildOutput() {
         const sel = state.sel;
@@ -1103,6 +1220,8 @@
       if (mode === 'select') {
         const rb = document.getElementById('tbRecord');
         if (rb) rb.style.display = 'none';
+        const sb = document.getElementById('tbScroll');
+        if (sb) sb.style.display = 'none';
       }
 
       function recordSel() {
@@ -1241,9 +1360,10 @@
           fitCanvas();
           placeSizeTip();
           hint.textContent = mode === 'select'
-            ? '拖动框选录制区域 · Enter 确认 · Esc 取消'
-            : '拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消';
+            ? '点击窗口选中 · 拖动框选录制区域 · Enter 确认 · Esc 取消'
+            : '点击窗口选中 · 拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消';
           hint.style.display = 'block';
+          loadWindowRects();
           const err = document.getElementById('shotErr');
           if (err) err.remove();
           if (window.api && window.api.overlayReady) window.api.overlayReady();
