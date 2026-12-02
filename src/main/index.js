@@ -1113,6 +1113,7 @@ function cancelScroll(fromHud) {
 }
 
 async function startRegionCapture() {
+  if (scrollSession) return { ok: false, error: '滚动截图进行中，请先完成或取消' };
   // 截图产物与动作（复制/保存/钉图/OCR/编辑）都在 overlay:action 里统一处理
   const res = await openOverlay('capture');
   if (!res) return { ok: false, error: 'CANCELLED' };
