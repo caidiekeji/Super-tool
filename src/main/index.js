@@ -42,6 +42,8 @@ let deskHotId = '';
 let deskHits = [];
 let deskIgnoring = true;
 let desktopIconsHidden = false;
+// 只有“本应用主动收起”的图标才在退出时恢复；用户本来隐藏的不要动
+let desktopIconsOwned = false;
 let appDataDir = null;
 const pinWindows = new Set();
 let pinClickThrough = false;
@@ -2216,6 +2218,9 @@ async function migrateLegacyStorage() {
   const legacy = legacyStorageRoot();
   if (!fs.existsSync(legacy)) return { migrated: 0 };
   const root = storageRoot();
+  // 极端配置下桌面就是用户主目录：此时 legacy 与 root 是同一个目录，
+  // 不能再“迁移”，否则会把收纳目录里的文件不断复制成 (1)、(2)…
+  if (path.resolve(legacy) === path.resolve(root)) return { migrated: 0, sameDir: true };
   let moved = 0;
   const entries = fs.readdirSync(legacy, { withFileTypes: true });
   for (const e of entries) {
@@ -2280,6 +2285,9 @@ async function scanDesktopState() {
       return false;
     }
     if (f.path && f.path.startsWith(rootDir)) return false;
+    // 1.9.x 的旧收纳目录可能还在桌面；迁移前预览时不要把里面的文件当成桌面文件
+    const legacy = legacyStorageRoot();
+    if (f.path && legacy && f.path.toLowerCase().startsWith(legacy.toLowerCase())) return false;
     return true;
   });
   return { desktop, rootDir, scan, files, folderNames, skippedFiles };
@@ -2388,7 +2396,9 @@ async function runDesktopOrganize({ selected = null, confirmed = false } = {}) {
       if (answer.response !== 0) return { ok: false, cancelled: true };
     }
 
-    const iconsHiddenBefore = Boolean(desktopIconsHidden);
+    // 以系统实际状态为准，而不是进程内缓存：用户可能在其他地方手动隐藏/显示了图标
+    const iconState = await queryDesktopIcons();
+    const iconsHiddenBefore = iconState.ok ? Boolean(iconState.hidden) : Boolean(desktopIconsHidden);
     const createdDirs = targetFolders.filter((name) => !fs.existsSync(path.join(rootDir, name)));
     const snapshot = {
       desktop: true,
@@ -2541,11 +2551,12 @@ async function undoDesktopOrganize(explicitBatchId) {
     const cleanup = cleanupDesktopBatch(batchId);
     const rolledBack = res.status === 'rolled_back';
     const wasLast = !config.lastOrganizeBatch || batchId === config.lastOrganizeBatch;
-    const iconsAction = Boolean(desktopIconsHidden) === Boolean(snapshot.iconsHiddenBefore)
-      ? snapshot.iconsHiddenBefore
-        ? 'hide'
-        : 'show'
-      : 'keep';
+    // 只有当前图标状态与整理前不同，才需要恢复；相同时保持不动，
+    // 避免撤销旧批次把后来批次/用户手动设置的图标状态改掉。
+    const sameIconState = Boolean(desktopIconsHidden) === Boolean(snapshot.iconsHiddenBefore);
+    // 撤销旧批次时不要碰图标层：后来的整理批次可能正依赖当前状态。
+    // 只有撤销“最后一批”且状态确实被这一批改过，才恢复到整理前的显隐。
+    const iconsAction = !wasLast || sameIconState ? 'keep' : snapshot.iconsHiddenBefore ? 'hide' : 'show';
     if (rolledBack && wasLast) {
       store.setConfig(Object.assign({}, store.getConfig(), { lastOrganizeBatch: '' }));
     }
@@ -2751,6 +2762,7 @@ async function handleActionArgv(argv) {
  */
 function setDesktopIcons(visible) {
   if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: '仅 Windows 支持' });
+  const wasHidden = desktopIconsHidden;
   const script = nativeScript('desktop-icons.ps1');
   if (!fs.existsSync(script)) return Promise.resolve({ ok: false, error: '缺少脚本' });
   return new Promise((resolve) => {
@@ -2779,6 +2791,8 @@ function setDesktopIcons(visible) {
       const t = out.trim();
       if (t === 'visible' || t === 'hidden') {
         desktopIconsHidden = t === 'hidden';
+        if (visible) desktopIconsOwned = false;
+        else if (!wasHidden) desktopIconsOwned = true;
         resolve({ ok: true, visible: t === 'visible', hidden: desktopIconsHidden });
       } else {
         resolve({ ok: false, error: t || 'unknown' });
@@ -2788,8 +2802,47 @@ function setDesktopIcons(visible) {
 }
 
 function restoreDesktopIcons() {
-  if (!desktopIconsHidden) return;
+  if (!desktopIconsOwned || !desktopIconsHidden) return;
   setDesktopIcons(true).catch(() => {});
+}
+
+/** 查询桌面原生图标当前是否可见；用于整理前快照，避免把用户原本隐藏的状态记错 */
+function queryDesktopIcons() {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: true, hidden: false, visible: true });
+  const script = nativeScript('desktop-icons.ps1');
+  if (!fs.existsSync(script)) return Promise.resolve({ ok: false, error: '缺少脚本' });
+  return new Promise((resolve) => {
+    let out = '';
+    let child;
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Mode', 'query'], { windowsHide: true });
+    } catch (e) {
+      return resolve({ ok: false, error: String(e.message || e) });
+    }
+    const to = setTimeout(() => {
+      try {
+        child.kill();
+      } catch (_) {}
+      resolve({ ok: false, error: 'timeout' });
+    }, 5000);
+    child.stdout.on('data', (b) => {
+      out += b.toString();
+    });
+    child.on('error', (e) => {
+      clearTimeout(to);
+      resolve({ ok: false, error: String(e.message || e) });
+    });
+    child.on('close', () => {
+      clearTimeout(to);
+      const t = out.trim();
+      if (t === 'visible' || t === 'hidden') {
+        desktopIconsHidden = t === 'hidden';
+        resolve({ ok: true, hidden: desktopIconsHidden, visible: !desktopIconsHidden });
+      } else {
+        resolve({ ok: false, error: t || 'unknown' });
+      }
+    });
+  });
 }
 
 /* ------------------------- 桌面整理层（透明铺在桌面上） ------------------------- */
@@ -3994,7 +4047,10 @@ function registerIpc() {
     const r = await setDesktopIcons(!!visible);
     return r.ok ? ok(r) : fail(r.error || '切换失败');
   });
-  ipcMain.handle('desk:iconsState', () => ok({ hidden: desktopIconsHidden }));
+  ipcMain.handle('desk:iconsState', async () => {
+    const r = await queryDesktopIcons();
+    return ok({ hidden: r.ok ? Boolean(r.hidden) : Boolean(desktopIconsHidden) });
+  });
   ipcMain.handle('desk:rects', (_e, rects) => {
     deskHits = Array.isArray(rects) ? rects.filter((r) => r && r.id) : [];
     return ok({});

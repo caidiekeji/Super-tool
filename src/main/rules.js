@@ -64,6 +64,9 @@ function validateRule(rule) {
   if (!rule || typeof rule !== 'object') return { ok: false, errors: [{ field: 'rule', message: '规则为空' }] };
   if (!rule.name || !String(rule.name).trim()) errors.push({ field: 'name', message: '规则名不能为空' });
   if (!rule.target || !String(rule.target).trim()) errors.push({ field: 'target', message: '目标文件夹不能为空' });
+  if (['.', '..'].includes(String(rule.target || '').trim())) {
+    errors.push({ field: 'target', message: '目标文件夹不能是 . 或 ..' });
+  }
   if (/[\\/:*?"<>|]/.test(String(rule.target || ''))) errors.push({ field: 'target', message: '目标文件夹名不能包含 \\ / : * ? " < > |' });
   if (!Array.isArray(rule.conditions) || rule.conditions.length === 0) {
     errors.push({ field: 'conditions', message: '至少需要一个条件' });

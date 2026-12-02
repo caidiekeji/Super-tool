@@ -819,14 +819,19 @@ function updateDeskActions(hidden) {
 
 async function restoreDesktop() {
   busy(true, '正在显示桌面图标…');
-  await API.deskIcons(true);
+  const icons = await API.deskIcons(true);
   const r = await API.deskToggle(false);
   busy(false);
   deskLayerOn = false;
   const btn = $('#btnDeskLayer');
   if (btn) btn.classList.remove('primary');
   updateDeskActions(false);
-  toast(r && r.ok ? '桌面图标已显示（文件仍在收纳目录，点「撤销整理」才会搬回）' : '显示失败', r && r.ok ? 'ok' : 'bad', 6000);
+  const okAll = Boolean(icons && icons.ok && r && r.ok);
+  toast(
+    okAll ? '桌面图标已显示（文件仍在收纳目录，点「撤销整理」才会搬回）' : '显示桌面图标失败，请重试',
+    okAll ? 'ok' : 'bad',
+    6000
+  );
 }
 
 let deskLayerOn = false;

@@ -66,7 +66,7 @@
 ```bash
 npm install          # Node 22+
 npm start            # 开发运行
-npm test             # 30 项验收测试（不需要电子环境，node 直跑）
+npm test             # 31 项验收测试（不需要电子环境，node 直跑）
 npx electron-builder --win nsis --x64   # 打包（在 Windows 上直接可用）
 
 # 端到端自测（区域截图→编辑器→整屏→钉图→整屏/区域录制→自检），需要 xvfb

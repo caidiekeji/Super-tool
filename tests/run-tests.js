@@ -78,6 +78,13 @@ function write(p, content) {
     assert.strictEqual(rules.ruleMatches(bad, { name: 'a', ext: 'txt', size: 1, mtime: 1 }), false);
   });
 
+  await test('A-2 规则：目标文件夹拒绝 . / .. 路径穿越', () => {
+    const base = { name: 'bad', enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['txt'] }] };
+    assert.strictEqual(rules.validateRule(Object.assign({}, base, { target: '..' })).ok, false);
+    assert.strictEqual(rules.validateRule(Object.assign({}, base, { target: '.' })).ok, false);
+    assert.strictEqual(rules.validateRule(Object.assign({}, base, { target: '文档' })).ok, true);
+  });
+
   await test('A-2 冲突裁决：条件数量更多者优先，同数量按列表顺序', () => {
     const f = { name: 'a.png', ext: 'png', size: 10, mtime: Date.now() };
     const single = { id: 'A', name: '图片', target: '图片', enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['png'] }] };
