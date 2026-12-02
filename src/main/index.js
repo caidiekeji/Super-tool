@@ -646,6 +646,9 @@ async function openOverlay(mode) {
     }
     perf.attempts = attempts;
     perf.capture = Date.now() - tCap;
+    if (!shot.file) {
+      shot.error = '没能抓到屏幕画面：锁屏、远程桌面、显示器未就绪或被安全软件拦截都可能导致';
+    }
     return shot;
   })();
 
@@ -737,14 +740,20 @@ async function openOverlay(mode) {
     // 渲染层可以主动来要图：Windows 上抓屏比建窗快，纯推送偶发丢消息 → 黑屏
     pendingOverlayShot = async () => {
       const r = await capPromise;
-      if (!r || !r.file) return { ok: false };
+      if (!r || !r.file) return { ok: false, error: (r && r.error) || '抓屏失败' };
       currentShotFile = r.file;
       return { ok: true, path: r.file, sw: r.w, sh: r.h, src: r.source, url: 'deskflow://shot/current.png' };
     };
     const sendImage = async () => {
       if (imgSent) return;
       const r = await capPromise;
-      if (!r || !r.file) return;
+      if (!r || !r.file) {
+        imgSent = true;
+        if (overlayWindow && !overlayWindow.isDestroyed()) {
+          overlayWindow.webContents.send('overlay:image', { error: (r && r.error) || '抓屏失败' });
+        }
+        return;
+      }
       if (!overlayWindow || overlayWindow.isDestroyed()) return;
       imgSent = true;
       currentShotFile = r.file;
@@ -2782,8 +2791,10 @@ function registerIpc() {
     if (process.env.DESKFLOW_E2E) console.log('[main] overlay:action', p.action, p.width, p.height, !!p.rect);
     const mode = overlayMode;
     const rect = p.rect || null;
-    overlayConsumed = true;
+    // overlayConsumed 只表示“这次确实产出了结果，不要还原主窗口”。
+    // 之前一进来就置 true，导致 OCR 后取消、dataUrl 缺失等失败路径也会把主窗口留在隐藏态。
     if (mode === 'select') {
+      if (rect && rect.nw && rect.nh) overlayConsumed = true;
       settleOverlay(rect);
       if (overlayWindow) overlayWindow.close();
       return ok({});
@@ -2796,6 +2807,7 @@ function registerIpc() {
     // 从截图覆盖层直接"录这块区域"：关掉覆盖层，把选区交给录制页
     if (p.action === 'record') {
       const r = rect || null;
+      if (r && r.nw && r.nh) overlayConsumed = true;
       settleOverlay(null);
       if (overlayWindow) overlayWindow.close();
       if (!r || !r.nw || !r.nh) return fail('选区无效');
@@ -2828,7 +2840,9 @@ function registerIpc() {
       }
     }
 
+    // 走到这里说明截图数据完整、动作会真正执行；等截图真的落盘成功再允许关闭主窗口不还原
     const shot = shotService.create({ buffer: buf, source: 'region', width: p.width, height: p.height });
+    overlayConsumed = true;
     settleOverlay({ ok: true, shotId: shot.id });
     if (overlayWindow) overlayWindow.close();
 

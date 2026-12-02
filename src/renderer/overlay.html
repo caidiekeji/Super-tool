@@ -505,7 +505,7 @@
       }
 
       cv.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || shotFailed) return;
         const p = pointOf(e);
         if (!state.sel) {
           state.drag = { kind: 'new', start: p };
@@ -775,7 +775,7 @@
       }
 
       function act(kind) {
-        if (!state.sel) return;
+        if (!state.sel || shotFailed) return;
         closeTextInput();
         const payload = buildOutput();
         payload.rect = {
@@ -942,7 +942,18 @@
       });
 
       function showShotError(msg) {
+        shotFailed = true;
         document.body.classList.remove('loading');
+        // 底图都没有，框选出来的只会是透明图：把选区、标注和工具栏一起收掉
+        state.sel = null;
+        state.annos = [];
+        state.preview = null;
+        toolbar.classList.add('hide');
+        sizeTip.style.display = 'none';
+        hint.style.display = 'block';
+        hint.textContent = '底图没有取到，按 Esc 退出后重新截图';
+        cv.style.cursor = 'default';
+        render();
         let box = document.getElementById('shotErr');
         if (!box) {
           box = document.createElement('div');
@@ -954,13 +965,19 @@
       }
 
       let shotTried = 0;
+      let shotFailed = false;
+      let shotApplied = false;
       function applyShot(payload) {
         const p = (payload && payload.path) || '';
         const url = (payload && payload.url) || '';
+        const errMsg = (payload && payload.error) || '';
         if (!p && !url) {
+          // 抓屏失败：明确告诉用户，而不是留一块可以继续框选的黑屏
+          if (errMsg && !shotApplied) showShotError(errMsg);
           if (window.api && window.api.overlayReady) window.api.overlayReady();
           return;
         }
+        shotApplied = true;
         // 图到了：撤掉载入态、恢复显示、把 canvas 背景清成透明（它是叠在 img 上面的那一层）
         document.body.classList.remove('loading');
         cv.style.background = 'transparent';
@@ -1005,6 +1022,7 @@
       if (window.api && window.api.overlayPull) {
         window.api.overlayPull().then((r) => {
           if (r && r.ok) applyShot({ path: r.path, sh: r.sh, sw: r.sw, src: r.src, url: r.url, dataUrl: r.dataUrl });
+          else if (r && r.error) applyShot({ error: r.error });
         }).catch(() => {});
       }
 

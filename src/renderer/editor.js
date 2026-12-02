@@ -238,6 +238,24 @@ function draw() {
   if (state.draft) drawLayer(state.draft, false);
 }
 
+/**
+ * 导出用快照：先临时清掉选中框和未提交的草稿，出图后再还原。
+ * 直接 canvas.toDataURL() 会把选中图层的虚线框和 8 个白色手柄一起烘进
+ * 保存的 flat、导出的 PNG 和钉图，所以所有对外产物都必须走这里。
+ */
+function exportDataUrl(type, quality) {
+  const prevSelected = state.selected;
+  const prevDraft = state.draft;
+  state.selected = -1;
+  state.draft = null;
+  draw();
+  const url = canvas.toDataURL(type, quality);
+  state.selected = prevSelected;
+  state.draft = prevDraft;
+  draw();
+  return url;
+}
+
 /* ------------------------------ 历史 ------------------------------ */
 function snapshot() {
   return JSON.stringify(state.layers);
@@ -709,7 +727,7 @@ function updateTitle() {
 
 async function save(silent = false) {
   try {
-    const flat = canvas.toDataURL('image/webp', 0.92);
+    const flat = exportDataUrl('image/webp', 0.92);
     const res = await API.shotSave({ id: shotId, layers: state.layers, flatDataUrl: flat });
     if (!res.ok) throw new Error(res.error);
     state.dirty = false;
@@ -725,7 +743,7 @@ async function save(silent = false) {
 $('#btnSave').addEventListener('click', () => save());
 
 $('#btnExport').addEventListener('click', async () => {
-  const dataUrl = canvas.toDataURL('image/png');
+  const dataUrl = exportDataUrl('image/png');
   const res = await API.saveFileDialog({
     defaultName: `${shotId}.png`,
     filters: [{ name: 'PNG 图片', extensions: ['png'] }],
