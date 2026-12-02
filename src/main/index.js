@@ -178,11 +178,11 @@ function createMainWindow() {
     minWidth: 1040,
     minHeight: 680,
     show: false,
-    backgroundColor: '#0b0e14',
+    backgroundColor: '#faf9f5',
     title: APP_NAME,
     icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#070a0f', symbolColor: '#93a0b4', height: 40 },
+    titleBarOverlay: { color: '#f5f3ed', symbolColor: '#5c5c53', height: 40 },
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -1249,10 +1249,10 @@ function openEditor(shotId) {
     height: 820,
     minWidth: 900,
     minHeight: 600,
-    backgroundColor: '#0b0e14',
+    backgroundColor: '#faf9f5',
     title: '截图编辑 · DeskFlow',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#0b0e14', symbolColor: '#c9d2e3', height: 40 },
+    titleBarOverlay: { color: '#f5f3ed', symbolColor: '#5c5c53', height: 40 },
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -2185,8 +2185,8 @@ function applyTitleTheme(theme) {
   const light = theme !== 'dark'; // 1.13.2 起界面固定浅色
   try {
     mainWindow.setTitleBarOverlay({
-      color: light ? '#eef2f8' : '#070a0f',
-      symbolColor: light ? '#4b5769' : '#93a0b4',
+      color: light ? '#f5f3ed' : '#070a0f',
+      symbolColor: light ? '#5c5c53' : '#93a0b4',
       height: 40,
     });
   } catch (_) {}
