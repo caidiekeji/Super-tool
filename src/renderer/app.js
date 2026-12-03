@@ -107,7 +107,7 @@ function openModal({ title, body, footer = [], width }) {
     <div class="modal-head">
       <h3>${esc(title)}</h3>
       <button class="icon-btn" data-close="1" title="关闭">
-        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        <svg viewBox="0 0 24 24"><use href="#i-close" /></svg>
       </button>
     </div>
     <div class="modal-body">${body}</div>
@@ -154,6 +154,7 @@ function switchView(view) {
   if (view === 'record') loadRecordings();
   if (view === 'settings') { loadSettings(); refreshCtxState(); }
   if (view === 'clipboard') loadClipboard();
+  if (view === 'memo') loadReminders();
 }
 
 /* ---------------------------- 命令面板（Ctrl+K） ---------------------------- */
@@ -173,6 +174,7 @@ function commandItems() {
     { id: 'nav-search', icon: '⌕', name: '内容搜索', sub: '按文件名和 OCR 文本检索', key: '', run: () => switchView('search') },
     { id: 'nav-shots', icon: '▧', name: '截图历史', sub: '浏览、编辑、钉图、重新识别', key: '', run: () => switchView('shots') },
     { id: 'nav-clipboard', icon: '▤', name: '历史剪贴板', sub: '找回复制过的文字和图片', key: '', run: () => switchView('clipboard') },
+    { id: 'nav-memo', icon: '🔔', name: '备忘提醒', sub: '定个时间，到点在右下角弹出', key: '', run: () => { switchView('memo'); setTimeout(() => { const el = $('#remText'); if (el) el.focus(); }, 60); } },
     { id: 'nav-settings', icon: '⚙', name: '设置', sub: '快捷键、隐私、更新与自检', key: '', run: () => switchView('settings') },
     { id: 'clip-pause', icon: '⏸', name: '暂停记录剪贴板 15 分钟', sub: '临时复制密码或隐私内容时用', key: '', run: () => pauseClipboard(15) },
     { id: 'clip-resume', icon: '▶', name: '恢复记录剪贴板', sub: '结束临时暂停', key: '', run: () => resumeClipboard() },
@@ -3324,5 +3326,171 @@ async function init() {
     else toast('钉图已恢复可交互', 'info');
   });
 }
+
+
+/* ---------------------------- 备忘提醒 ---------------------------- */
+let remItems = [];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/** Date → <input type="datetime-local"> 需要的本地时间串 */
+function toLocalInput(ts) {
+  const d = new Date(ts);
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+
+function remDayLabel(ts) {
+  const now = new Date();
+  const d = new Date(ts);
+  const day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const day1 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diff = Math.round((day1 - day0) / 86400000);
+  if (diff === 0) return '今天';
+  if (diff === 1) return '明天';
+  if (diff === 2) return '后天';
+  if (diff === -1) return '昨天';
+  return d.getMonth() + 1 + '月' + d.getDate() + '日';
+}
+
+function remClock(ts) {
+  const d = new Date(ts);
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+
+function setRemWhen(ts) {
+  const el = $('#remWhen');
+  if (el) el.value = toLocalInput(ts);
+}
+
+function quickRemTime(kind) {
+  const now = Date.now();
+  if (kind === 'tonight') {
+    const d = new Date();
+    d.setHours(20, 0, 0, 0);
+    if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  if (kind === 'tomorrow') {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+  return now + (Number(kind) || 10) * 60000;
+}
+
+async function loadReminders() {
+  const box = $('#remList');
+  if (!box) return;
+  let res = null;
+  try {
+    res = await API.remList();
+  } catch (_) {}
+  remItems = (res && res.items) || [];
+  const pending = remItems.filter((r) => !r.done).length;
+  if ($('#remPending')) $('#remPending').textContent = pending ? pending + ' 条待提醒' : '暂无待提醒';
+  renderReminders();
+}
+
+function renderReminders() {
+  const box = $('#remList');
+  if (!box) return;
+  const live = remItems.filter((r) => !r.done);
+  const done = remItems.filter((r) => r.done);
+  if (!live.length && !done.length) {
+    box.innerHTML = '<div class="empty"><p>还没有提醒</p><span>上面写一句话、选个时间，到点会在右下角弹出来。</span></div>';
+    return;
+  }
+  const now = Date.now();
+  const row = (r) => {
+    const overdue = !r.done && r.dueAt <= now;
+    const soon = !r.done && !overdue && r.dueAt - now <= 2 * 3600 * 1000;
+    const cls = r.done ? 'done' : overdue ? 'overdue' : soon ? 'soon' : '';
+    return `<div class="memo-row ${cls}" data-rem-id="${esc(r.id)}">
+      <div class="when"><b>${remClock(r.dueAt)}</b>${remDayLabel(r.dueAt)}${overdue ? ' · 已逾期' : ''}</div>
+      <div class="what" title="${esc(r.text)}">${esc(r.text)}</div>
+      <div class="acts">
+        ${r.done ? '' : '<button class="btn tiny ghost" data-rem-act="done">完成</button><button class="btn tiny ghost" data-rem-act="snooze">推迟 10 分</button>'}
+        <button class="btn tiny ghost danger" data-rem-act="del">删除</button>
+      </div>
+    </div>`;
+  };
+  box.innerHTML =
+    (live.length ? `<div class="memo-group-label">待提醒</div>` + live.map(row).join('') : '') +
+    (done.length ? `<div class="memo-group-label">已完成</div>` + done.slice(0, 30).map(row).join('') : '');
+}
+
+async function addReminder() {
+  const textEl = $('#remText');
+  const whenEl = $('#remWhen');
+  const text = (textEl.value || '').trim();
+  const when = whenEl.value ? new Date(whenEl.value).getTime() : 0;
+  if (!text) {
+    toast('先写点什么，再定时间', 'warn');
+    textEl.focus();
+    return;
+  }
+  if (!when || Number.isNaN(when)) {
+    toast('时间没选对', 'warn');
+    whenEl.focus();
+    return;
+  }
+  const res = await API.remAdd({ text, dueAt: when });
+  if (!res || !res.ok) {
+    toast((res && res.error) || '没加上，再试一次', 'danger');
+    return;
+  }
+  textEl.value = '';
+  setRemWhen(Date.now() + 30 * 60000);
+  toast('已加上：' + remDayLabel(when) + ' ' + remClock(when), 'ok');
+  loadReminders();
+}
+
+function bindReminders() {
+  const textEl = $('#remText');
+  const box = $('#remList');
+  if (!textEl || !box) return;
+  setRemWhen(Date.now() + 30 * 60000);
+
+  $('#btnRemAdd').addEventListener('click', addReminder);
+  textEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      addReminder();
+    }
+  });
+  $$('#view-memo .mchip').forEach((b) =>
+    b.addEventListener('click', () => {
+      setRemWhen(quickRemTime(b.dataset.remQuick));
+      if (!(textEl.value || '').trim()) textEl.focus();
+    })
+  );
+  $('#btnRemClearDone').addEventListener('click', async () => {
+    await API.remClearDone();
+    loadReminders();
+    toast('已清除完成的提醒', 'ok');
+  });
+  box.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-rem-act]');
+    if (!btn) return;
+    const row = btn.closest('[data-rem-id]');
+    if (!row) return;
+    const id = row.dataset.remId;
+    const act = btn.dataset.remAct;
+    if (act === 'done') await API.remDone(id);
+    else if (act === 'snooze') await API.remSnooze(id, 10);
+    else if (act === 'del') await API.remRemove(id);
+    loadReminders();
+  });
+
+  API.on('rem:changed', () => {
+    if (state.view === 'memo') loadReminders();
+  });
+}
+
+
+bindReminders();
 
 init();

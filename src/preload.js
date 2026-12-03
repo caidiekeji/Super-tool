@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:pauseRequest', 'rec:pauseState', 'rec:selectRegion', 'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new', 'clip:state', 'update:state', 'scroll:progress'];
+    'rec:pauseRequest', 'rec:pauseState', 'rec:selectRegion', 'rec:cursor', 'rec:click', 'rec:hudCollapse', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new', 'clip:state', 'update:state', 'scroll:progress', 'rem:changed', 'rem:show'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -82,6 +82,16 @@ contextBridge.exposeInMainWorld('api', {
   recChunk: (buf) => ipcRenderer.send('rec:chunk', buf),
   recEnd: (meta) => ipcRenderer.invoke('rec:end', meta),
   recCancel: () => ipcRenderer.invoke('rec:cancel'),
+  remList: () => ipcRenderer.invoke('rem:list'),
+  remAdd: (payload) => ipcRenderer.invoke('rem:add', payload),
+  remUpdate: (payload) => ipcRenderer.invoke('rem:update', payload),
+  remRemove: (id) => ipcRenderer.invoke('rem:remove', id),
+  remDone: (id) => ipcRenderer.invoke('rem:done', id),
+  remSnooze: (id, minutes) => ipcRenderer.invoke('rem:snooze', { id, minutes }),
+  remClearDone: () => ipcRenderer.invoke('rem:clearDone'),
+  remCurrent: () => ipcRenderer.invoke('rem:current'),
+  remDismiss: () => ipcRenderer.invoke('rem:dismiss'),
+
   recList: () => ipcRenderer.invoke('rec:list'),
   recRemove: (opts) => ipcRenderer.invoke('rec:remove', opts),
   recReveal: (opts) => ipcRenderer.invoke('rec:reveal', opts),

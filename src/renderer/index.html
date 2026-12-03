@@ -60,6 +60,14 @@
             </button>
           </div>
 
+          <p class="rail-label">提醒</p>
+          <div class="rail-group">
+            <button class="nav-item" data-view="memo" title="备忘提醒">
+              <svg viewBox="0 0 24 24"><use href="#i-bell-ring" /></svg>
+              <span>备忘</span>
+            </button>
+          </div>
+
           <div class="rail-spacer"></div>
           <div class="rail-sep"></div>
           <button class="nav-item" data-view="settings" title="设置">
@@ -386,6 +394,37 @@
               </div>
             </header>
             <div class="clip-list" id="clipList"></div>
+          </section>
+
+          <!-- ===================== 备忘提醒 ===================== -->
+          <section class="view" id="view-memo">
+            <header class="view-head">
+              <div class="vh-text">
+                <h1>备忘提醒</h1>
+                <p class="sub">写一句话、定个时间，到点后右下角弹出提醒。关掉这个窗口也不影响计时，数据只存在本机。</p>
+              </div>
+              <div class="head-actions">
+                <span class="state-text" id="remPending">0 条待提醒</span>
+                <button class="btn ghost" id="btnRemClearDone">清除已完成</button>
+              </div>
+            </header>
+
+            <div class="memo-compose">
+              <input class="input memo-text" id="remText" maxlength="500" placeholder="要提醒什么？比如：给客户回邮件、交周报" />
+              <div class="memo-when">
+                <input class="input memo-date" type="datetime-local" id="remWhen" />
+                <button class="btn primary" id="btnRemAdd">加提醒</button>
+              </div>
+              <div class="memo-quick">
+                <button class="mchip" data-rem-quick="10">10 分钟后</button>
+                <button class="mchip" data-rem-quick="30">半小时后</button>
+                <button class="mchip" data-rem-quick="60">1 小时后</button>
+                <button class="mchip" data-rem-quick="tonight">今晚 20:00</button>
+                <button class="mchip" data-rem-quick="tomorrow">明早 9:00</button>
+              </div>
+            </div>
+
+            <div class="memo-list" id="remList"></div>
           </section>
 
           <!-- ===================== 设置 ===================== -->

@@ -1630,3 +1630,110 @@ kbd.hk-inline {
 .span-2 { grid-column: 1 / -1; }
 .btn.ghost.danger { color: var(--danger); }
 .btn.ghost.danger:hover { background: var(--danger-soft); color: var(--danger); }
+
+/* ============================================================
+   备忘提醒（1.14.7）
+   版式：一句话输入占整行，时间与按钮并排，快捷时间做成浅底药丸；
+   列表只用留白分行，不画行线、不套卡片。
+   ============================================================ */
+.memo-compose {
+  display: grid;
+  gap: var(--sp-3);
+  padding-bottom: var(--sp-5);
+  border-bottom: 1px solid var(--line-soft);
+}
+.memo-text {
+  height: var(--field-h);
+  font-size: var(--fs-base);
+}
+.memo-when {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.memo-date {
+  width: 208px;
+  height: var(--field-h);
+  font-variant-numeric: tabular-nums;
+}
+.memo-quick {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.mchip {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-full);
+  border: 1px solid transparent;
+  background: var(--surface-hover);
+  color: var(--text-3);
+  font-size: var(--fs-meta);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.mchip:hover {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.mchip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3px var(--accent);
+}
+
+.memo-list { padding-top: var(--sp-3); }
+.memo-group-label {
+  margin: var(--sp-4) 0 var(--sp-1);
+  font-size: var(--fs-micro);
+  color: var(--text-4);
+  letter-spacing: 0.04em;
+}
+.memo-group-label:first-child { margin-top: 0; }
+
+.memo-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-height: 46px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-s);
+  transition: background var(--dur-1) var(--ease);
+}
+.memo-row:hover { background: var(--surface-hover); }
+.memo-row .when {
+  width: 116px;
+  flex: none;
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.memo-row .when b {
+  display: block;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.memo-row.soon .when b { color: var(--accent); }
+.memo-row.overdue .when b { color: var(--danger); }
+.memo-row .what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-base);
+  color: var(--text);
+}
+.memo-row.done .what { color: var(--text-4); text-decoration: line-through; }
+.memo-row .acts {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease);
+}
+.memo-row:hover .acts,
+.memo-row:focus-within .acts { opacity: 1; }

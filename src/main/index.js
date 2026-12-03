@@ -18,6 +18,7 @@ const { ShotService } = require('./shots');
 const { Recorder } = require('./recorder');
 const { Boards } = require('./boards');
 const { ClipStore } = require('./clip');
+const { Reminders } = require('./reminders');
 const { ScrollSession } = require('./scroll');
 const clipImg = require('./clipboard-image');
 const ocrEngine = require('./ocr');
@@ -28,6 +29,11 @@ const APP_NAME = 'DeskFlow 桌面效率工作台';
 app.setName(APP_NAME);
 
 let mainWindow = null;
+let reminders = null;
+let reminderWin = null;
+let reminderCurrent = null;
+let reminderQueue = [];
+let reminderTimer = null;
 let overlayWindow = null;
 let overlayDisplay = null;
 let store = null;
@@ -2115,6 +2121,118 @@ function destroyRecHud() {
   recHud = null;
 }
 
+
+/* ------------------------- 备忘提醒 -------------------------
+   到点后在屏幕右下角弹一个小窗：10 分钟后再提醒 / 完成。
+   窗口长期复用（hide 而不是 close），避免每次新建窗口的闪白。 */
+const REMINDER_W = 360;
+const REMINDER_H = 152;
+
+function reminderBounds() {
+  let display;
+  try {
+    display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  } catch (_) {
+    display = screen.getPrimaryDisplay();
+  }
+  const area = display.workArea || display.bounds;
+  const margin = 18;
+  return {
+    x: Math.round(area.x + area.width - REMINDER_W - margin),
+    y: Math.round(area.y + area.height - REMINDER_H - margin),
+    width: REMINDER_W,
+    height: REMINDER_H,
+  };
+}
+
+function ensureReminderWin() {
+  if (reminderWin && !reminderWin.isDestroyed()) return reminderWin;
+  const b = reminderBounds();
+  reminderWin = new BrowserWindow({
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: b.height,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  reminderWin.setAlwaysOnTop(true, 'screen-saver');
+  reminderWin.loadFile(path.join(__dirname, '..', 'renderer', 'reminder.html'));
+  reminderWin.on('closed', () => {
+    reminderWin = null;
+    reminderCurrent = null;
+    // 被 Alt+F4 之类关掉时，队列里剩下的别丢，重新弹
+    if (reminderQueue.length) setTimeout(showNextReminder, 400);
+  });
+  return reminderWin;
+}
+
+function showNextReminder() {
+  if (reminderCurrent) return;
+  if (!reminderQueue.length) return;
+  reminderCurrent = reminderQueue.shift();
+  const win = ensureReminderWin();
+  if (!win || win.isDestroyed()) {
+    reminderCurrent = null;
+    return;
+  }
+  try {
+    win.setBounds(reminderBounds());
+  } catch (_) {}
+  const reveal = () => {
+    if (!win || win.isDestroyed() || !reminderCurrent) return;
+    try {
+      win.webContents.send('rem:show', reminderCurrent);
+    } catch (_) {}
+    win.showInactive();
+  };
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', reveal);
+  else reveal();
+  try {
+    shell.beep();
+  } catch (_) {}
+}
+
+/* 关掉当前这条（完成后 hide，队列里还有就接着弹下一条） */
+function closeReminderCard() {
+  reminderCurrent = null;
+  if (reminderWin && !reminderWin.isDestroyed()) reminderWin.hide();
+  if (reminderQueue.length) setTimeout(showNextReminder, 200);
+}
+
+function checkReminders() {
+  if (!reminders) return;
+  let due = [];
+  try {
+    due = reminders.takeDue(Date.now());
+  } catch (_) {
+    return;
+  }
+  if (!due.length) return;
+  reminderQueue.push.apply(reminderQueue, due);
+  showNextReminder();
+  send('rem:changed');
+}
+
+function startReminderTicker() {
+  if (reminderTimer) clearInterval(reminderTimer);
+  checkReminders();
+  // 15 秒粒度：对"分钟级"提醒足够，又不会一直占 CPU
+  reminderTimer = setInterval(checkReminders, 15000);
+}
+
 /* ------------------------- IPC ------------------------- */
 
 function ok(data) {
@@ -3810,6 +3928,50 @@ function registerIpc() {
     return ok();
   });
 
+  /* ---- 备忘提醒 ---- */
+  const remOk = (data) => Object.assign({ ok: true }, data || {});
+  ipcMain.handle('rem:list', () => remOk(reminders ? reminders.list() : { items: [], pending: 0 }));
+  ipcMain.handle('rem:add', (_e, payload) => {
+    const r = reminders ? reminders.add(payload) : { ok: false, error: '服务未就绪' };
+    if (r.ok) send('rem:changed');
+    return r;
+  });
+  ipcMain.handle('rem:update', (_e, payload) => {
+    const r = reminders ? reminders.update(payload && payload.id, payload || {}) : { ok: false };
+    if (r.ok) send('rem:changed');
+    return r;
+  });
+  ipcMain.handle('rem:remove', (_e, id) => {
+    const r = reminders ? reminders.remove(id) : { ok: false };
+    if (r.ok) send('rem:changed');
+    return r;
+  });
+  ipcMain.handle('rem:done', (_e, id) => {
+    const r = reminders ? reminders.done(id) : { ok: false };
+    closeReminderCard();
+    send('rem:changed');
+    return r;
+  });
+  ipcMain.handle('rem:snooze', (_e, payload) => {
+    const id = payload && payload.id ? payload.id : payload;
+    const minutes = (payload && payload.minutes) || 10;
+    const r = reminders ? reminders.snooze(id, minutes) : { ok: false };
+    closeReminderCard();
+    send('rem:changed');
+    return r;
+  });
+  ipcMain.handle('rem:clearDone', () => {
+    const r = reminders ? reminders.clearDone() : { ok: false };
+    send('rem:changed');
+    return r;
+  });
+  ipcMain.handle('rem:current', () => remOk({ item: reminderCurrent }));
+  ipcMain.handle('rem:dismiss', () => {
+    // 只收起卡片，不改数据：这条会留在列表里，逾期未处理的标红，随时可补办或删掉
+    closeReminderCard();
+    return remOk({});
+  });
+
   ipcMain.handle('rec:hudCancel', () => {
     cancelRecording();
     return ok({});
@@ -4386,6 +4548,8 @@ if (!gotLock) {
     bootMark('shots');
     recorder = new Recorder({ store, getDir: recordingsDir });
     boards = new Boards({ store });
+    reminders = new Reminders({ file: path.join(appDataDir, 'reminders.json') });
+    startReminderTicker();
     {
       const c0 = store.getConfig();
       clipStore = new ClipStore({ dir: appDataDir, retentionDays: c0.clipRetentionDays });
