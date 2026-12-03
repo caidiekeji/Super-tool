@@ -160,12 +160,19 @@
     .tb-mi .mi-key { margin-left: auto; color: #8b95a6; font: 10px Consolas, monospace; }
 
     /* 标注的"颜色 + 粗细"条：选中任一绘图工具时出现在工具栏上方 */
+    /* 颜色/粗细是工具栏的第二行：同一块面板往下接一截，而不是另起一张卡片 */
     #annoBar {
-      position: fixed; z-index: 46; display: flex; align-items: center; gap: 10px;
-      height: 40px; padding: 0 12px;
-      background: rgba(255, 255, 255, 0.96); border: 1px solid #e4e7ec; border-radius: 10px;
+      position: fixed; z-index: 46; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      height: 38px; padding: 0 12px; box-sizing: border-box;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid #e4e7ec; border-top: 0;
+      border-radius: 0 0 10px 10px;
       box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18);
       backdrop-filter: blur(12px);
+    }
+    #annoBar.above {
+      border-top: 1px solid #e4e7ec; border-bottom: 0;
+      border-radius: 10px 10px 0 0;
     }
     #annoBar.hide { display: none; }
     .sw-row { display: flex; align-items: center; gap: 6px; }
@@ -420,6 +427,7 @@
 
       const COLOR = '#f5222d';
       let textOpen = false;
+      let editing = -1;
       const annoStyle = { color: COLOR, width: 3 };
       const state = {
         sel: null,
@@ -429,6 +437,7 @@
         drag: null,
         preview: null,
         hoverWin: null,
+        active: -1,
       };
       let winRects = [];
 
@@ -477,8 +486,17 @@
           c.beginPath();
           a.points.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)));
           c.stroke();
-        } else if (a.type === 'mosaic' && a.canvas) {
-          c.drawImage(a.canvas, a.x, a.y, a.w, a.h);
+        } else if (a.type === 'mosaic') {
+          if (a.canvas) {
+            c.drawImage(a.canvas, a.x, a.y, a.w, a.h);
+          } else {
+            // 还没提交的预览：先铺一层淡淡的马赛克感，让范围看得见
+            c.save();
+            c.globalAlpha = 0.16;
+            c.fillStyle = '#5b6b7f';
+            c.fillRect(a.x, a.y, a.w, a.h);
+            c.restore();
+          }
         } else if (a.type === 'num') {
           const r = 11;
           c.beginPath();
@@ -563,6 +581,40 @@
         ctx.translate(sel.x, sel.y);
         state.annos.forEach((a) => drawAnno(ctx, a));
         if (state.preview) drawAnno(ctx, state.preview);
+
+        // 马赛克：永远给一条虚线范围，不然不知道盖到哪了
+        state.annos.forEach((a, i) => {
+          if (a.type !== 'mosaic') return;
+          const on = state.tool === 'mosaic' || state.active === i;
+          if (!on) return;
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = state.active === i ? '#1667ff' : 'rgba(22,103,255,0.55)';
+          ctx.strokeRect(a.x + 0.5, a.y + 0.5, Math.max(1, a.w - 1), Math.max(1, a.h - 1));
+          ctx.restore();
+        });
+
+        // 选中的标注：一圈虚线 + 四角点，表示"可以拖、可以删"
+        const act = state.annos[state.active];
+        if (act) {
+          const b = annoBounds(act);
+          ctx.save();
+          ctx.strokeStyle = '#1667ff';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#fff';
+          ctx.strokeStyle = '#1667ff';
+          [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]].forEach(([hx, hy]) => {
+            ctx.beginPath();
+            ctx.rect(hx - 3.5, hy - 3.5, 7, 7);
+            ctx.fill();
+            ctx.stroke();
+          });
+          ctx.restore();
+        }
         ctx.restore();
 
         ctx.save();
@@ -603,15 +655,28 @@
         const show = !!state.tool && DRAW_TOOLS.includes(state.tool);
         annoBar.classList.toggle('hide', !show || mode !== 'capture');
         if (!show) return;
+        const bw = annoBar.offsetWidth || 320;
+        const bh = annoBar.offsetHeight || 40;
         const tw = toolbar.offsetWidth || 330;
+        const th = toolbar.offsetHeight || 40;
         const tl = parseFloat(toolbar.style.left) || 0;
         const tt = parseFloat(toolbar.style.top) || 0;
-        const bw = annoBar.offsetWidth || 320;
-        let left = tl + tw / 2 - bw / 2;
-        left = Math.max(8, Math.min(window.innerWidth - bw - 8, left));
-        let top = tt - annoBar.offsetHeight - 8;
-        if (top < 8) top = tt + (toolbar.offsetHeight || 40) + 8;
-        annoBar.style.left = Math.round(left) + 'px';
+        const sel = state.sel;
+
+        // 色板/粗细放在工具栏"背离选区"的那一侧：
+        // 工具栏在选区下方，色板就再往下；在选区上方，色板就再往上。
+        // 这样两块都不会压到正在截的画面里。
+        const toolbarBelow = !sel || tt >= sel.y + sel.h - 1;
+        let top = toolbarBelow ? tt + th : tt - bh;
+        annoBar.classList.toggle('above', !toolbarBelow);
+        if (top + bh > window.innerHeight - 4) top = tt - bh;
+        if (top < 4) top = tt + th;
+        top = Math.max(4, Math.min(window.innerHeight - bh - 4, top));
+
+        // 用工具栏的实际外框对齐，避免和上一行差几像素
+        const tr = toolbar.getBoundingClientRect();
+        annoBar.style.width = Math.round(tr.width) + 'px';
+        annoBar.style.left = Math.round(tr.left) + 'px';
         annoBar.style.top = Math.round(top) + 'px';
       }
 
@@ -802,6 +867,63 @@
         return s && p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h;
       }
 
+      // ---- 已画标注的包围盒 / 命中 / 平移 ----
+      // 坐标全部是"选区内的相对坐标"，和 anno 自身坐标系一致
+      function textWidth(a) {
+        ctx.save();
+        ctx.font = '500 ' + (a.size || 20) + 'px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+        const w = ctx.measureText(a.text || '').width;
+        ctx.restore();
+        return w;
+      }
+
+      function annoBounds(a) {
+        let x1; let y1; let x2; let y2;
+        if (a.type === 'arrow') {
+          x1 = Math.min(a.x1, a.x2); x2 = Math.max(a.x1, a.x2);
+          y1 = Math.min(a.y1, a.y2); y2 = Math.max(a.y1, a.y2);
+        } else if (a.type === 'pen') {
+          const xs = a.points.map((q) => q.x);
+          const ys = a.points.map((q) => q.y);
+          x1 = Math.min(...xs); x2 = Math.max(...xs);
+          y1 = Math.min(...ys); y2 = Math.max(...ys);
+        } else if (a.type === 'num') {
+          x1 = a.x - 12; x2 = a.x + 12; y1 = a.y - 12; y2 = a.y + 12;
+        } else if (a.type === 'text') {
+          x1 = a.x; y1 = a.y;
+          x2 = a.x + textWidth(a);
+          y2 = a.y + (a.size || 20) * 1.25;
+        } else {
+          x1 = Math.min(a.x, a.x + a.w); x2 = Math.max(a.x, a.x + a.w);
+          y1 = Math.min(a.y, a.y + a.h); y2 = Math.max(a.y, a.y + a.h);
+        }
+        // 细线条不好点，四周留 6px 手感
+        const pad = 6;
+        return { x: x1 - pad, y: y1 - pad, w: x2 - x1 + pad * 2, h: y2 - y1 + pad * 2 };
+      }
+
+      function hitAnno(p) {
+        if (!state.sel) return -1;
+        const r = { x: p.x - state.sel.x, y: p.y - state.sel.y };
+        for (let i = state.annos.length - 1; i >= 0; i--) {
+          const b = annoBounds(state.annos[i]);
+          if (r.x >= b.x && r.x <= b.x + b.w && r.y >= b.y && r.y <= b.y + b.h) return i;
+        }
+        return -1;
+      }
+
+      function shiftAnno(a, dx, dy) {
+        if (a.type === 'arrow') {
+          a.x1 += dx; a.y1 += dy; a.x2 += dx; a.y2 += dy;
+        } else if (a.type === 'pen') {
+          a.points.forEach((q) => { q.x += dx; q.y += dy; });
+        } else if (a.type === 'num' || a.type === 'text') {
+          a.x += dx; a.y += dy;
+        } else {
+          a.x += dx; a.y += dy;
+        }
+      }
+
       cv.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || shotFailed) return;
         const p = pointOf(e);
@@ -814,6 +936,16 @@
           return;
         }
         if (state.tool && inside(p)) {
+          // 点到已画的标注：选中并准备拖动，而不是盖一个新的上去
+          const idx = hitAnno(p);
+          if (idx >= 0) {
+            const a = state.annos[idx];
+            state.active = idx;
+            state.drag = { kind: 'annoMove', idx, start: selRel(p), snapshot: JSON.stringify(a) };
+            render();
+            return;
+          }
+          state.active = -1;
           startAnno(p);
           return;
         }
@@ -885,7 +1017,37 @@
           render();
         } else if (d.kind === 'anno') {
           updateAnno(p);
+        } else if (d.kind === 'annoMove') {
+          const a = state.annos[d.idx];
+          if (!a) return;
+          const r = selRel(p);
+          const base = JSON.parse(d.snapshot);
+          const b = annoBounds(base);
+          const dx = clampNum(r.x - d.start.x, -b.x, state.sel.w - (b.x + b.w));
+          const dy = clampNum(r.y - d.start.y, -b.y, state.sel.h - (b.y + b.h));
+          state.annos[d.idx] = JSON.parse(d.snapshot);
+          shiftAnno(state.annos[d.idx], dx, dy);
+          render();
         }
+      });
+
+      // 双击文字：原地改字（pointerdown 的 detail 在 Chromium 里恒为 0，得单独听 dblclick）
+      cv.addEventListener('dblclick', (e) => {
+        if (mode !== 'capture' || !state.sel) return;
+        const idx = hitAnno(pointOf(e));
+        if (idx < 0) return;
+        const a = state.annos[idx];
+        if (a.type !== 'text') return;
+        state.active = idx;
+        openTextInput(pointOf(e), idx);
+        e.preventDefault();
+      });
+
+      cv.addEventListener('pointermove', (e) => {
+        if (state.drag || !state.sel || mode !== 'capture') return;
+        if (!state.tool) return;
+        const idx = hitAnno(pointOf(e));
+        cv.style.cursor = idx >= 0 ? 'move' : 'crosshair';
       });
 
       cv.addEventListener('pointerleave', () => {
@@ -917,6 +1079,10 @@
           render();
         } else if (d.kind === 'anno') {
           commitAnno();
+        } else if (d.kind === 'annoMove') {
+          state.redo = [];
+          updateUndoState();
+          render();
         }
       });
 
@@ -999,16 +1165,25 @@
         updateUndoState();
       }
 
-      function openTextInput(p) {
+      function openTextInput(p, editIdx) {
         textOpen = true;
+        editing = (editIdx === undefined || editIdx === null) ? -1 : editIdx;
         textInput.style.display = 'block';
         textInput.style.left = Math.round(p.x - 2) + 'px';
         textInput.style.top = Math.round(p.y - 4) + 'px';
         textInput.style.width = Math.min(360, Math.max(120, window.innerWidth - p.x - 24)) + 'px';
-        textInput.value = '';
-        textInput.dataset.px = String(p.x - state.sel.x);
-        textInput.dataset.py = String(p.y - state.sel.y);
-        setTimeout(() => textInput.focus(), 20);
+        textInput.value = editing >= 0 ? (state.annos[editing].text || '') : '';
+        if (editing >= 0) {
+          textInput.dataset.px = String(state.annos[editing].x);
+          textInput.dataset.py = String(state.annos[editing].y);
+        } else {
+          textInput.dataset.px = String(p.x - state.sel.x);
+          textInput.dataset.py = String(p.y - state.sel.y);
+        }
+        setTimeout(() => {
+          textInput.focus();
+          if (editing >= 0) textInput.select();
+        }, 20);
       }
 
       function commitText() {
@@ -1019,10 +1194,25 @@
         textInput.value = '';
         textOpen = false;
         if (!v) {
+          // 编辑时清空 = 删掉这条文字
+          if (editing >= 0) {
+            state.annos.splice(editing, 1);
+            state.active = -1;
+            state.redo = [];
+            updateUndoState();
+          }
+          editing = -1;
           render();
           return;
         }
-        state.annos.push({ type: 'text', text: v, x: px, y: py, color: annoStyle.color, size: 16 + annoStyle.width * 2 });
+        if (editing >= 0 && state.annos[editing]) {
+          state.annos[editing].text = v;
+          state.annos[editing].x = px;
+          state.annos[editing].y = py;
+        } else {
+          state.annos.push({ type: 'text', text: v, x: px, y: py, color: annoStyle.color, size: 16 + annoStyle.width * 2 });
+        }
+        editing = -1;
         state.redo = [];
         render();
         updateUndoState();
@@ -1035,6 +1225,7 @@
           textInput.style.display = 'none';
           textInput.value = '';
           textOpen = false;
+          editing = -1;
         }
       });
       textInput.addEventListener('blur', () => {
@@ -1079,6 +1270,7 @@
         if (btn.dataset.tool) {
           const t = btn.dataset.tool;
           state.tool = state.tool === t ? null : t;
+          state.active = -1;
           toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
           cv.style.cursor = state.tool ? 'crosshair' : 'default';
           if (state.tool) closeTextInput();
@@ -1088,6 +1280,7 @@
         const id = btn.id;
         if (id === 'tbUndo') {
           if (!state.annos.length) return;
+          state.active = -1;
           state.redo.push(state.annos.pop());
           render();
           updateUndoState();
@@ -1314,6 +1507,15 @@
           }
           return;
         }
+        if ((e.key === 'Delete' || e.key === 'Backspace') && state.active >= 0 && mode === 'capture') {
+          state.annos.splice(state.active, 1);
+          state.active = -1;
+          state.redo = [];
+          render();
+          updateUndoState();
+          e.preventDefault();
+          return;
+        }
         if (e.key === 'Enter') {
           if (mode === 'select') {
             if (state.sel) act('select');
@@ -1358,8 +1560,11 @@
         const key = e.key.toLowerCase();
         if (map[key] && !e.ctrlKey && !e.metaKey) {
           state.tool = toggleTool(map[key]);
+          state.active = -1;
           toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
           cv.style.cursor = state.tool ? 'crosshair' : 'default';
+          if (state.tool) closeTextInput();
+          syncAnnoBar();
         }
       });
 
@@ -1478,8 +1683,9 @@
         updateUndoState();
       }
 
+      // 捕获模式下双击留给"改文字"；选区域模式（录屏）双击仍然是确认
       cv.addEventListener('dblclick', () => {
-        if (mode === 'capture' && state.sel) act('done');
+        if (mode === 'select' && state.sel) act('select');
       });
 
       window.addEventListener('resize', () => {
