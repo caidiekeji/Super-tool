@@ -19,6 +19,25 @@ jobs:
           node-version: '22'
           cache: npm
 
+      - name: Bump patch version
+        shell: bash
+        run: |
+          BASE=$(node -p "require('./package.json').version")
+          MAJOR=$(echo "$BASE" | cut -d. -f1)
+          MINOR=$(echo "$BASE" | cut -d. -f2)
+          PATCH=$(echo "$BASE" | cut -d. -f3)
+          # 取远端已有的同 major.minor 最大补丁号，下一个构建就 +1：
+          # 每次 push 都是一个新版本号，不再反复覆盖同一个 tag
+          MAXP=$(git ls-remote --tags origin "refs/tags/v${MAJOR}.${MINOR}.*" \
+            | sed -E "s#.*refs/tags/v${MAJOR}\.${MINOR}\.##" \
+            | grep -E '^[0-9]+$' | sort -n | tail -1)
+          if [ -z "$MAXP" ]; then MAXP=$((PATCH - 1)); fi
+          if [ "$MAXP" -lt "$PATCH" ]; then MAXP=$((PATCH - 1)); fi
+          NEXT=$((MAXP + 1))
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='${MAJOR}.${MINOR}.${NEXT}';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')"
+          echo "VERSION=${MAJOR}.${MINOR}.${NEXT}" >> "$GITHUB_ENV"
+          echo "本次构建版本：${MAJOR}.${MINOR}.${NEXT}"
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
@@ -47,5 +66,8 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           TAG="v$VERSION"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target main --title "DeskFlow $VERSION" --notes "DeskFlow $VERSION"
+          SHORT=$(git rev-parse --short HEAD)
+          NOTES=$(printf 'DeskFlow %s\n\n构建来源：commit %s\n更新方式：软件内「设置 → 检查更新」会自动下载并拉起安装器。' "$VERSION" "$SHORT")
+          gh release create "$TAG" --target main --title "DeskFlow $VERSION" --notes "$NOTES" \
+            || gh release edit "$TAG" --title "DeskFlow $VERSION" --notes "$NOTES"
           gh release upload "$TAG" dist/*.exe dist/*.blockmap --clobber
