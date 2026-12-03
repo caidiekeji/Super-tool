@@ -1998,8 +1998,8 @@ let hudHoldUntil = 0;
 
 function createRecHud() {
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const w = 320;
-  const h = 60;
+  const w = 236;
+  const h = 52;
   const margin = 24;
   const area = display.workArea || display.bounds;
   recHud = new BrowserWindow({
@@ -2047,7 +2047,7 @@ function createRecHud() {
   });
 }
 
-const HUD_FULL = { w: 320, h: 60 };
+const HUD_FULL = { w: 236, h: 52 };
 const HUD_MINI = { w: 48, h: 48 };
 
 function setHudMode(mode) {

@@ -78,52 +78,77 @@
         color: #eef2f9;
         letter-spacing: 0.04em;
       }
-      button {
-        white-space: nowrap;
+      /* 控制条只用图标：28px 圆形按钮，图标 16px，语义靠 title 提示 */
+      .ibtn {
         -webkit-app-region: no-drag;
+        display: grid;
+        place-items: center;
+        width: 28px;
         height: 28px;
-        padding: 0 10px;
+        padding: 0;
         border-radius: 999px;
         cursor: pointer;
-        font-size: 12px;
         border: 1px solid rgba(255, 255, 255, 0.16);
         background: rgba(255, 255, 255, 0.08);
         color: #e8eefb;
+        transition: background 120ms ease, border-color 120ms ease;
       }
-      button:hover {
+      .ibtn svg {
+        width: 16px;
+        height: 16px;
+      }
+      .ibtn:hover {
         background: rgba(255, 255, 255, 0.16);
       }
-      #pause {
-        min-width: 58px;
+      .ibtn:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 2px #4c6bf5;
       }
       #pause.on {
-        background: rgba(79, 140, 255, 0.24);
-        border-color: rgba(122, 208, 255, 0.55);
-        color: #dcecff;
+        background: rgba(76, 107, 245, 0.26);
+        border-color: rgba(122, 148, 255, 0.6);
+        color: #dbe3ff;
       }
       #stop {
+        width: 34px;
+        height: 34px;
         background: #e5484d;
         border-color: #e5484d;
         color: #fff;
-        font-weight: 600;
+      }
+      #stop svg {
+        width: 15px;
+        height: 15px;
       }
       #stop:hover {
         background: #d93d43;
+        border-color: #d93d43;
       }
       #cancel {
-        width: 28px;
-        padding: 0;
-        color: #b8c2d4;
+        border-color: transparent;
+        background: transparent;
+        color: #aeb8ca;
+      }
+      #cancel:hover {
+        background: rgba(255, 255, 255, 0.14);
+        color: #eef2f9;
       }
     </style>
   </head>
   <body>
+    <script src="sprite.js"></script>
     <div class="pill">
       <span class="dot"></span>
       <span id="clock">00:00</span>
-      <button id="pause">暂停</button>
-      <button id="stop">停止并保存</button>
-      <button id="cancel" title="取消并删除">✕</button>
+      <button class="ibtn" id="pause" title="暂停录制">
+        <svg><use href="#i-pause" /></svg>
+      </button>
+      <button class="ibtn" id="stop" title="停止并保存">
+        <svg><use href="#i-stop" /></svg>
+      </button>
+      <button class="ibtn" id="cancel" title="取消并删除">
+        <svg><use href="#i-close" /></svg>
+      </button>
     </div>
     <div class="mini" title="录制中 · 鼠标移入展开">
       <span class="dot"></span>
@@ -175,7 +200,8 @@
       const pauseBtn = document.getElementById('pause');
       function paintPause(next) {
         paused = !!next;
-        pauseBtn.textContent = paused ? '继续' : '暂停';
+        const icon = pauseBtn.querySelector('use');
+        if (icon) icon.setAttribute('href', paused ? '#i-play' : '#i-pause');
         pauseBtn.classList.toggle('on', paused);
         pauseBtn.title = paused ? '继续录制' : '暂停录制';
       }
