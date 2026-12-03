@@ -8,10 +8,11 @@
     <link rel="stylesheet" href="editor.css" />
   </head>
   <body class="editor-body">
+    <script src="sprite.js"></script>
     <header class="ed-top">
       <div class="ed-left">
         <button class="icon-btn" id="btnBack" title="关闭（自动保存）">
-          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>
+          <svg viewBox="0 0 24 24"><use href="#i-chevron-left" /></svg>
         </button>
         <div class="ed-title">
           <b id="shotTitle">截图</b>
@@ -31,18 +32,18 @@
 
     <div class="ed-body">
       <aside class="ed-tools" id="toolBar">
-        <button class="tool active" data-tool="select" title="选择 / 移动 (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-6 1.6L10 21z" /></svg><span>选择</span></button>
-        <button class="tool" data-tool="rect" title="矩形 (R)"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2" /></svg><span>矩形</span></button>
-        <button class="tool" data-tool="arrow" title="箭头 (A)"><svg viewBox="0 0 24 24"><path d="M4 20L20 4M20 4h-6M20 4v6" /></svg><span>箭头</span></button>
-        <button class="tool" data-tool="text" title="文字 (T)"><svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13" /></svg><span>文字</span></button>
-        <button class="tool" data-tool="sequence" title="序号 (N)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M10 9.5l2-1.5v8" /></svg><span>序号</span></button>
-        <button class="tool" data-tool="pen" title="画笔 (P)"><svg viewBox="0 0 24 24"><path d="M4 20c3-1 4-5 7-8s6-3 9-7" /></svg><span>画笔</span></button>
-        <button class="tool" data-tool="highlight" title="高亮 (H)"><svg viewBox="0 0 24 24"><path d="M4 18h16" /><path d="M7 14l7-9 4 3-7 9z" /></svg><span>高亮</span></button>
-        <button class="tool" data-tool="mosaic" title="马赛克 (M)"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" /><rect x="13" y="4" width="7" height="7" /><rect x="4" y="13" width="7" height="7" /><rect x="13" y="13" width="7" height="7" /></svg><span>马赛克</span></button>
-        <button class="tool" data-tool="blur" title="模糊 (B)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke-dasharray="3 3" /></svg><span>模糊</span></button>
+        <button class="tool active" data-tool="select" title="选择 / 移动 (V)"><svg viewBox="0 0 24 24"><use href="#i-cursor" /></svg><span>选择</span></button>
+        <button class="tool" data-tool="rect" title="矩形 (R)"><svg viewBox="0 0 24 24"><use href="#i-rect" /></svg><span>矩形</span></button>
+        <button class="tool" data-tool="arrow" title="箭头 (A)"><svg viewBox="0 0 24 24"><use href="#i-arrow-tool" /></svg><span>箭头</span></button>
+        <button class="tool" data-tool="text" title="文字 (T)"><svg viewBox="0 0 24 24"><use href="#i-type" /></svg><span>文字</span></button>
+        <button class="tool" data-tool="sequence" title="序号 (N)"><svg viewBox="0 0 24 24"><use href="#i-seq" /></svg><span>序号</span></button>
+        <button class="tool" data-tool="pen" title="画笔 (P)"><svg viewBox="0 0 24 24"><use href="#i-pen" /></svg><span>画笔</span></button>
+        <button class="tool" data-tool="highlight" title="高亮 (H)"><svg viewBox="0 0 24 24"><use href="#i-highlighter" /></svg><span>高亮</span></button>
+        <button class="tool" data-tool="mosaic" title="马赛克 (M)"><svg viewBox="0 0 24 24"><use href="#i-mosaic" /></svg><span>马赛克</span></button>
+        <button class="tool" data-tool="blur" title="模糊 (B)"><svg viewBox="0 0 24 24"><use href="#i-blur" /></svg><span>模糊</span></button>
         <div class="tool-sep"></div>
-        <button class="tool" id="btnUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5" /><path d="M4 12h9a5 5 0 0 1 0 10h-3" /></svg><span>撤销</span></button>
-        <button class="tool" id="btnRedo" title="重做 (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="M15 7l5 5-5 5" /><path d="M20 12h-9a5 5 0 0 0 0 10h3" /></svg><span>重做</span></button>
+        <button class="tool" id="btnUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><use href="#i-undo" /></svg><span>撤销</span></button>
+        <button class="tool" id="btnRedo" title="重做 (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><use href="#i-redo" /></svg><span>重做</span></button>
       </aside>
 
       <main class="canvas-wrap" id="canvasWrap">

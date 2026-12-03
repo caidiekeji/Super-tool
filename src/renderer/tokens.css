@@ -25,14 +25,14 @@
   --ink-400: #94948a;
   --ink-300: #b2b2a8;
 
-  /* ---------- Primitive · 唯一强调色（松墨绿） ---------- */
-  --pine-800: #1b3b30;
-  --pine-700: #244a3c;
-  --pine-600: #2d5a49;
-  --pine-500: #3d7360;
-  --pine-200: #cfdfd6;
-  --pine-100: #e7efe9;
-  --pine-50: #f2f7f4;
+  /* ---------- Primitive · 唯一强调色（藏青，替代 1.14.3 及之前的松绿） ---------- */
+  --indigo-800: #1d2a44;
+  --indigo-700: #27385a;
+  --indigo-600: #33496f;
+  --indigo-500: #4a6088;
+  --indigo-200: #c5cfe0;
+  --indigo-100: #e4e9f2;
+  --indigo-50: #f1f4f9;
 
   /* ---------- Primitive · 语义色（仅用于状态，不参与装饰） ---------- */
   --forest-700: #2b6b4a;
@@ -87,10 +87,10 @@
   --text-4: var(--ink-500);
 
   /* ---------- Semantic · 强调与状态 ---------- */
-  --accent: var(--pine-600);
-  --accent-strong: var(--pine-700);
-  --accent-soft: var(--pine-100);
-  --accent-line: var(--pine-200);
+  --accent: var(--indigo-600);
+  --accent-strong: var(--indigo-700);
+  --accent-soft: var(--indigo-100);
+  --accent-line: var(--indigo-200);
   --ok: var(--forest-700);
   --ok-soft: var(--forest-100);
   --warn: var(--amber-700);

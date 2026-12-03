@@ -311,7 +311,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
   font-weight: 550;
 }
 .btn.primary:hover { border-color: var(--accent-strong); background: var(--accent-strong); }
-.btn.primary:active { background: var(--pine-800); }
+.btn.primary:active { background: var(--indigo-800); }
 
 .btn.ghost { border-color: transparent; background: transparent; color: var(--text-3); }
 .btn.ghost:hover { border-color: transparent; background: var(--surface-hover); color: var(--text); }
@@ -818,7 +818,7 @@ input[type='checkbox'] { width: 14px; height: 14px; margin: 0; accent-color: var
   font-weight: 600;
   letter-spacing: -0.02em;
 }
-.file-ico.img { color: var(--pine-500); }
+.file-ico.img { color: var(--indigo-500); }
 .file-ico.doc { color: var(--ink-600); }
 .file-ico.vid { color: var(--amber-700); }
 .file-ico.aud { color: var(--forest-700); }
