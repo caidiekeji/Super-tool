@@ -1998,7 +1998,7 @@ let hudHoldUntil = 0;
 
 function createRecHud() {
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const w = 272;
+  const w = 320;
   const h = 60;
   const margin = 24;
   const area = display.workArea || display.bounds;
@@ -2028,6 +2028,15 @@ function createRecHud() {
     if (process.platform === 'win32') recHud.setContentProtection(true);
   } catch (_) {}
   recHud.loadFile(path.join(__dirname, '..', 'renderer', 'rec-hud.html'));
+  // 建窗时是 show:false（透明窗先显示会闪一块黑），所以必须显式把它亮出来，
+  // 且用 showInactive 不抢当前窗口焦点。ready-to-show 在部分透明窗上不触发，再用 did-finish-load 兜一层。
+  const revealHud = () => {
+    if (recHud && !recHud.isDestroyed() && !recHud.isVisible()) {
+      try { recHud.showInactive(); } catch (_) {}
+    }
+  };
+  recHud.once('ready-to-show', revealHud);
+  recHud.webContents.once('did-finish-load', revealHud);
   hudMode = 'full';
   // 开录后先完整展示 3 秒，和渲染层里的 2.5 秒自动收起对齐，别让轮询抢跑
   hudHoldUntil = Date.now() + 3000;
@@ -2038,7 +2047,7 @@ function createRecHud() {
   });
 }
 
-const HUD_FULL = { w: 272, h: 60 };
+const HUD_FULL = { w: 320, h: 60 };
 const HUD_MINI = { w: 48, h: 48 };
 
 function setHudMode(mode) {
