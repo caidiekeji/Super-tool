@@ -178,11 +178,11 @@ function createMainWindow() {
     minWidth: 1040,
     minHeight: 680,
     show: false,
-    backgroundColor: '#faf9f5',
+    backgroundColor: '#0b0e14',
     title: APP_NAME,
-    icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
+    icon: appIconPath(),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#f5f3ed', symbolColor: '#5c5c53', height: 40 },
+    titleBarOverlay: { color: '#070a0f', symbolColor: '#93a0b4', height: 40 },
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -1249,10 +1249,10 @@ function openEditor(shotId) {
     height: 820,
     minWidth: 900,
     minHeight: 600,
-    backgroundColor: '#faf9f5',
+    backgroundColor: '#0b0e14',
     title: '截图编辑 · DeskFlow',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#f5f3ed', symbolColor: '#5c5c53', height: 40 },
+    titleBarOverlay: { color: '#0b0e14', symbolColor: '#c9d2e3', height: 40 },
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -1485,6 +1485,19 @@ function recordingsDir() {
     base = appDataDir || os.homedir();
   }
   return path.join(base, 'DeskFlow');
+}
+
+// 打包后 build/ 不进 asar，窗口图标必须用 assets 里那份，
+// 否则 BrowserWindow.icon 指向不存在的文件，Windows 任务栏就是个空白图标
+function appIconPath() {
+  const candidates = [
+    path.join(__dirname, '..', '..', 'assets', 'icon-256.png'),
+    path.join(__dirname, '..', '..', 'build', 'icon.png'),
+  ];
+  for (const p of candidates) {
+    try { if (fs.existsSync(p)) return p; } catch (_) {}
+  }
+  return candidates[1];
 }
 
 function trayImage() {
@@ -2185,8 +2198,8 @@ function applyTitleTheme(theme) {
   const light = theme !== 'dark'; // 1.13.2 起界面固定浅色
   try {
     mainWindow.setTitleBarOverlay({
-      color: light ? '#f5f3ed' : '#070a0f',
-      symbolColor: light ? '#5c5c53' : '#93a0b4',
+      color: light ? '#eef2f8' : '#070a0f',
+      symbolColor: light ? '#4b5769' : '#93a0b4',
       height: 40,
     });
   } catch (_) {}

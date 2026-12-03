@@ -21,6 +21,10 @@ const EXT_GROUPS = {
   代码: ['js', 'mjs', 'cjs', 'ts', 'tsx', 'json', 'py', 'rs', 'go', 'java', 'c', 'h', 'cpp', 'html', 'css', 'sh', 'yml', 'yaml', 'toml', 'sql'],
 };
 
+// 桌面快捷方式（.lnk/.url/.website）默认不参与整理：
+// 它们指向的是程序，挪走就等于把桌面图标收了，用户找不到东西。
+const KEEP_EXTS = new Set(['lnk', 'url', 'website']);
+
 let rid = 0;
 function newRuleId() {
   rid += 1;
@@ -28,7 +32,8 @@ function newRuleId() {
 }
 
 function defaultRules() {
-  const list = Object.keys(EXT_GROUPS).map((name, i) => ({
+  // 不再默认生成「快捷方式归档」；老配置里已有的 D 系列规则会在 pickRule 里被跳过
+  const list = Object.keys(EXT_GROUPS).filter((name) => name !== '快捷方式').map((name, i) => ({
     id: 'D' + i,
     name: name + '归档',
     enabled: true,
@@ -161,7 +166,12 @@ function pickRule(file, rules) {
     if (cb !== ca) return cb - ca; // 条件更多者优先
     return a.index - b.index; // 同数量按列表顺序
   });
-  const winner = matched[0].rule;
+  let winner = matched[0].rule;
+  // 快捷方式：兜底规则和内置的「快捷方式归档」都不接，留在桌面上
+  if (winner && KEEP_EXTS.has(normalizeExt(file.ext))) {
+    const builtin = String(winner.id || '').startsWith('D') || winner.target === '快捷方式';
+    if (winner.fallback || builtin) winner = null;
+  }
   // 兜底规则只负责接住没命中任何具体规则的文件，不应在 UI 上显示成“冲突”
   const conflicts = matched.slice(1).filter((m) => !m.rule.fallback).map((m) => m.rule.name);
   return { rule: winner, conflicts };
@@ -169,6 +179,7 @@ function pickRule(file, rules) {
 
 module.exports = {
   EXT_GROUPS,
+  KEEP_EXTS,
   CONDITION_TYPES,
   UNMATCHED_FOLDER,
   defaultRules,

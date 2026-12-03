@@ -1423,6 +1423,8 @@ kbd.hk.warn, kbd.hk.bad { font-size: var(--fs-micro); }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .bar { height: 2px; background: var(--accent); transform-origin: left; }
+/* toast 里那个 .bar 只是个占位 div，别让它变成一条横线盖在文字上方 */
+.toast .bar { display: none; }
 
 .win-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--sp-2); }
 .win-item {
