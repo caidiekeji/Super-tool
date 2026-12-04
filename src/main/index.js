@@ -178,7 +178,8 @@ async function setAutoLaunch(enabled, hiddenArg = '--hidden') {
 }
 
 function createMainWindow() {
-  mainWindow = new BrowserWindow({
+  const iconImg = appIconImage();
+  mainWindow = new BrowserWindow(Object.assign({
     width: 1280,
     height: 840,
     minWidth: 1040,
@@ -186,7 +187,6 @@ function createMainWindow() {
     show: false,
     backgroundColor: '#f5f3ed',
     title: APP_NAME,
-    icon: appIconPath(),
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#f5f3ed', symbolColor: '#5c5c53', height: 40 },
     webPreferences: {
@@ -196,7 +196,12 @@ function createMainWindow() {
       spellcheck: false,
       backgroundThrottling: false,
     },
-  });
+  }, iconImg && !iconImg.isEmpty() ? { icon: iconImg } : {}));
+  // 再显式设一次：某些 Windows 版本对 BrowserWindow 构造参数里的 icon 不认，
+  // 但 WM_SETICON 走 setIcon 一定生效
+  try {
+    if (iconImg && !iconImg.isEmpty() && typeof mainWindow.setIcon === 'function') mainWindow.setIcon(iconImg);
+  } catch (_) {}
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   const bootT0 = bootPhases ? bootPhases.t0 : Date.now();
   mainWindow.webContents.once('did-finish-load', () => {
@@ -1504,6 +1509,33 @@ function appIconPath() {
     try { if (fs.existsSync(p)) return p; } catch (_) {}
   }
   return candidates[1];
+}
+
+let appIconCache = null;
+/**
+ * 任务栏图标：优先用 ICO（带 16/24/32 多尺寸，Windows 取哪个都有货），
+ * 退到 PNG。返回 nativeImage 而不是路径，避免 asar 内路径在某些机器上读不到。
+ */
+function appIconImage() {
+  if (appIconCache) return appIconCache;
+  const candidates = [
+    path.join(__dirname, '..', 'assets', 'icon.ico'),
+    path.join(__dirname, '..', '..', 'build', 'icon.ico'),
+    path.join(__dirname, '..', '..', 'assets', 'icon-256.png'),
+    path.join(__dirname, '..', '..', 'build', 'icon.png'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const img = nativeImage.createFromPath(p);
+      if (img && !img.isEmpty()) {
+        appIconCache = img;
+        return img;
+      }
+    } catch (_) {}
+  }
+  appIconCache = nativeImage.createEmpty();
+  return appIconCache;
 }
 
 function trayImage() {
