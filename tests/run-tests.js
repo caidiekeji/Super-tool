@@ -15,7 +15,7 @@ const organizer = require('../src/main/organizer');
 const { search, normalizeText } = require('../src/main/search');
 const { hashFileSync } = require('../src/main/hash');
 const guard = require('../src/main/capture-guard');
-const { findOffset, Stitcher } = require('../src/main/scroll-stitch');
+const { findOffset, findOverlap, Stitcher } = require('../src/main/scroll-stitch');
 
 const results = [];
 let failed = 0;
@@ -559,6 +559,86 @@ function write(p, content) {
     const H = 100;
     const blank = Buffer.alloc(W * H * 4, 255);
     assert.strictEqual(findOffset(blank, blank, W, H).d, 0);
+  });
+
+  await test('滚动截图：长图尾部对齐，错位累积与吸顶栏都不再重复贴内容', () => {
+    const W = 160;
+    const H = 100;
+    const P = 900;
+    // 非周期内容：每行都不一样（真实页面的文字行同理）
+    const page = Buffer.alloc(W * P * 4);
+    for (let y = 0; y < P; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        const v = (x * 37 + y * 91 + ((x * y) % 17) * 23) % 251;
+        page[i] = v;
+        page[i + 1] = (v * 3 + y) % 251;
+        page[i + 2] = (v * 7 + x) % 251;
+        page[i + 3] = 255;
+      }
+    }
+    const HEAD = 10;
+    const frame = (off) => {
+      const b = Buffer.alloc(W * H * 4);
+      for (let y = 0; y < H; y += 1) {
+        const dst = y * W * 4;
+        if (y < HEAD) {
+          b.fill(240, dst, dst + W * 4);
+          for (let x = 0; x < W; x += 1) b[dst + x * 4 + 3] = 255;
+          continue;
+        }
+        page.copy(b, dst, ((off + y) * W) * 4, ((off + y) * W + W) * 4);
+      }
+      return b;
+    };
+    const st = new Stitcher(W, H, 20000);
+    st.addFirst(frame(0));
+    let last = 0;
+    for (const off of [7, 19, 44, 45, 96, 160]) {
+      const f = frame(off);
+      const tailH = Math.min(st.height, H);
+      const r = findOverlap(st.tailRows(tailH), tailH, f, W, H);
+      assert.ok(r.overlap > 0, `off=${off} 应能对齐`);
+      const added = st.appendBottom(f, H - r.overlap);
+      assert.strictEqual(added, off - last, `off=${off} 追加行数应等于滚动量`);
+      last = off;
+    }
+    assert.strictEqual(st.height, H + last);
+
+    // 页面没动时不追加任何行（否则就是重复贴一段）
+    const still = st.height;
+    const f = frame(last);
+    const tailH = Math.min(st.height, H);
+    const r = findOverlap(st.tailRows(tailH), tailH, f, W, H);
+    assert.strictEqual(H - r.overlap, 0);
+    assert.strictEqual(st.height, still);
+  });
+
+  await test('滚动截图：滚过一整屏对不上时宁可留空缺口，也不重复拼', () => {
+    const W = 160;
+    const H = 100;
+    const page = Buffer.alloc(W * 400 * 4);
+    for (let y = 0; y < 400; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        page[i] = (x * 13 + y * 29) % 251;
+        page[i + 1] = (x * 5 + y * 61) % 251;
+        page[i + 2] = (x * 17 + y * 7) % 251;
+        page[i + 3] = 255;
+      }
+    }
+    const frame = (off) => {
+      const b = Buffer.alloc(W * H * 4);
+      for (let y = 0; y < H; y += 1) {
+        page.copy(b, y * W * 4, ((off + y) * W) * 4, ((off + y) * W + W) * 4);
+      }
+      return b;
+    };
+    const st = new Stitcher(W, H, 20000);
+    st.addFirst(frame(0));
+    // 两帧之间几乎整屏：没有可用重叠，必须判定为对不上
+    const r = findOverlap(st.tailRows(H), H, frame(198), W, H);
+    assert.strictEqual(r.overlap, 0);
   });
 
   /* ---------------- 汇总 ---------------- */
