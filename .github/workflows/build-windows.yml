@@ -22,16 +22,19 @@ jobs:
       - name: Bump patch version
         shell: bash
         run: |
+          set -euo pipefail
           BASE=$(node -p "require('./package.json').version")
-          MAJOR=$(echo "$BASE" | cut -d. -f1)
-          MINOR=$(echo "$BASE" | cut -d. -f2)
-          PATCH=$(echo "$BASE" | cut -d. -f3)
+          MAJOR=${BASE%%.*}
+          REST=${BASE#*.}
+          MINOR=${REST%%.*}
+          PATCH=${BASE##*.}
           # 取远端已有的同 major.minor 最大补丁号，下一个构建就 +1：
-          # 每次 push 都是一个新版本号，不再反复覆盖同一个 tag
-          MAXP=$(git ls-remote --tags origin "refs/tags/v${MAJOR}.${MINOR}.*" \
+          # 每次 push 都是一个新版本号，不再反复覆盖同一个 tag。
+          # 没有匹配的 tag 时 grep 会返回 1，这里吞掉，交给下面的兜底。
+          MAXP=$(git ls-remote --tags origin "refs/tags/v${MAJOR}.${MINOR}.*" 2>/dev/null \
             | sed -E "s#.*refs/tags/v${MAJOR}\.${MINOR}\.##" \
-            | grep -E '^[0-9]+$' | sort -n | tail -1)
-          if [ -z "$MAXP" ]; then MAXP=$((PATCH - 1)); fi
+            | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          MAXP=${MAXP:-0}
           if [ "$MAXP" -lt "$PATCH" ]; then MAXP=$((PATCH - 1)); fi
           NEXT=$((MAXP + 1))
           node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='${MAJOR}.${MINOR}.${NEXT}';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')"
