@@ -65,7 +65,7 @@ function scriptPath() {
   return path.join(base, '..', 'native', 'ocr.ps1');
 }
 
-function recognize(imagePath, { timeoutMs = 45000 } = {}) {
+function recognizeOnce(imagePath, { timeoutMs = 45000 } = {}) {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') {
       resolve({ ok: false, error: 'UNSUPPORTED_PLATFORM', detail: '当前构建的本地 OCR 使用 Windows 系统引擎' });
@@ -171,6 +171,24 @@ function probe({ timeoutMs = 20000 } = {}) {
       }
     });
   });
+}
+
+/* OCR 每次都要起一个 powershell.exe 并加载 WinRT 引擎（冷启动数百毫秒、占内存）。
+   并发数不设上限时，连拍/批量导入会让机器瞬间雪崩，因此这里固定 2 并发，其余排队。 */
+const OCR_MAX_PARALLEL = 2;
+let ocrRunning = 0;
+const ocrWaiting = [];
+
+async function recognize(imagePath, opts) {
+  if (ocrRunning >= OCR_MAX_PARALLEL) await new Promise((resolve) => ocrWaiting.push(resolve));
+  ocrRunning += 1;
+  try {
+    return await recognizeOnce(imagePath, opts);
+  } finally {
+    ocrRunning -= 1;
+    const next = ocrWaiting.shift();
+    if (next) next();
+  }
 }
 
 module.exports = { recognize, probe, scriptPath, layoutText };

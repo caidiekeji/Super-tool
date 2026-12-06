@@ -14,6 +14,7 @@ const state = {
   categories: [],
   activeCategory: null,
   shots: [],
+  recItems: [],
   view: 'desktop',
   scanInfo: null,
   busy: 0,
@@ -152,6 +153,7 @@ function switchView(view) {
   if (view === 'categories') loadCategories();
   if (view === 'shots') loadHistory();
   if (view === 'record') loadRecordings();
+  if (view === 'compress') loadVideoCompress();
   if (view === 'settings') { loadSettings(); refreshCtxState(); }
   if (view === 'clipboard') loadClipboard();
   if (view === 'memo') loadReminders();
@@ -172,6 +174,7 @@ function commandItems() {
     { id: 'rec-region', icon: '◉', name: '开始区域录制', sub: '先框选范围，再倒计时', key: '', run: () => startRecording('region') },
     { id: 'nav-desktop', icon: '▦', name: '桌面整理', sub: '把桌面文件收进真实分类文件夹', key: '', run: () => switchView('desktop') },
     { id: 'nav-search', icon: '⌕', name: '内容搜索', sub: '按文件名和 OCR 文本检索', key: '', run: () => switchView('search') },
+    { id: 'nav-compress', icon: '▽', name: '视频压缩', sub: '压成 H.264 的 MP4，微信、PPT 直接播', key: '', run: () => switchView('compress') },
     { id: 'nav-shots', icon: '▧', name: '截图历史', sub: '浏览、编辑、钉图、重新识别', key: '', run: () => switchView('shots') },
     { id: 'nav-clipboard', icon: '▤', name: '历史剪贴板', sub: '找回复制过的文字和图片', key: '', run: () => switchView('clipboard') },
     { id: 'nav-memo', icon: '🔔', name: '备忘提醒', sub: '定个时间，到点在右下角弹出', key: '', run: () => { switchView('memo'); setTimeout(() => { const el = $('#remText'); if (el) el.focus(); }, 60); } },
@@ -1703,6 +1706,7 @@ $('#btnSolidify').addEventListener('click', async () => {
 
 /* ------------------------------ 搜索 ------------------------------ */
 let searchTimer = null;
+let searchSeq = 0;
 $('#searchInput').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   const q = e.target.value.trim();
@@ -1710,12 +1714,16 @@ $('#searchInput').addEventListener('input', (e) => {
 });
 
 async function runSearch(q) {
+  const seq = ++searchSeq;
   if (!q) {
     $('#searchTook').textContent = '';
     $('#searchResults').innerHTML = `<div class="empty"><p>输入关键词开始搜索</p><span>支持中文双字与英文单词组合，OCR 文本与文件名同权重检索。</span></div>`;
     return;
   }
+  $('#searchTook').textContent = '搜索中…';
   const res = await API.search(q, 120);
+  // 连续输入时只认最后一次：慢的旧请求回来不许覆盖新结果
+  if (seq !== searchSeq) return;
   if (!res.ok) return toast(res.error, 'err');
   $('#searchTook').textContent = `${res.results.length} 条 · ${res.tookMs} ms`;
   if (!res.results.length) {
@@ -1896,7 +1904,7 @@ async function loadHistory() {
         ${shotSelectMode ? `<label class="tl-pick"><input type="checkbox" data-pick="${esc(s.id)}" ${shotPicked.has(s.id) ? 'checked' : ''} /></label>` : ''}
         <div class="tl-time">${fmtClock(s.created_at)}<br /><span style="font-size:10px">${new Date(s.created_at).toLocaleDateString()}</span></div>
         <div class="tl-body">
-          <img class="tl-thumb" src="${toFileUrl(s.original)}" alt="" loading="lazy" />
+          <img class="tl-thumb" src="${toFileUrl(s.thumb || s.original)}" alt="" loading="lazy" />
           <div class="tl-main">
             <div class="tl-title">
               <span class="mono">${esc(s.id)}</span>
@@ -2826,26 +2834,356 @@ async function loadRecordings() {
   const res = await API.recList();
   if (!res.ok) return;
   const list = res.recordings || [];
+  state.recItems = list;
   if (!list.length) {
     box.innerHTML = `<div class="empty"><p>还没有录制</p><span>点上面的整屏或区域录制开始，停止后自动保存到「视频 / DeskFlow」。</span></div>`;
     return;
   }
   box.innerHTML = list
-    .map(
-      (r) => `<div class="rec-card">
+    .map((r) => {
+      const running = cmpRun.jobId && cmpRun.recId === r.id;
+      const badge = r.derivedFrom
+        ? `<span class="badge ok">压缩版${r.compress && r.compress.ratio > 0 ? ` · 省 ${Math.round(r.compress.ratio * 100)}%` : ''}</span>`
+        : r.compressedTo
+        ? '<span class="badge">已压缩</span>'
+        : '';
+      return `<div class="rec-card">
         ${r.exists ? `<video src="${toFileUrl(r.file)}" controls preload="metadata"></video>` : '<div class="rec-missing">文件已不在原位置</div>'}
         <div class="rec-meta">
           <b class="mono">${esc(r.id)}</b>
-          <span>${fmtDur(r.ms)} · ${bytes(r.bytes)} · ${r.width || '?'}×${r.height || '?'}${r.mode === 'region' ? ' · 区域' : ''}</span>
+          <span>${fmtDur(r.ms)} · ${bytes(r.bytes)} · ${r.width || '?'}×${r.height || '?'}${r.mode === 'region' ? ' · 区域' : ''} · ${
+        r.mime === 'video/mp4' ? 'MP4' : 'WebM'
+      } ${badge}</span>
           <span class="hint">${fmtTime(r.created_at)}</span>
         </div>
         <div class="rec-actions">
+          <button class="btn small ghost" data-act="compress" data-id="${esc(r.id)}" ${running ? 'disabled' : ''}>${
+        running ? '压缩中…' : '压缩成 MP4'
+      }</button>
           <button class="btn small ghost" data-act="reveal" data-id="${esc(r.id)}">打开位置</button>
           <button class="btn small ghost" data-act="remove" data-id="${esc(r.id)}">删除</button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join('');
+}
+
+/* ------------------------------ 视频压缩 ------------------------------
+   1.15.0：录制产物（WebM）在条目上直接压成 MP4。压缩在主进程跑，弹窗只是遥控器，
+   关掉弹窗任务也会继续，结束时用 toast 提示并刷新列表。 */
+const CMP_LABEL = { high: '高画质', std: '标准', small: '小体积', custom: '自定义' };
+const cmpRun = { jobId: '', recId: '', item: null, sel: null, modal: null, body: null, foot: null, plan: null, timer: null };
+
+function cmpTitle(sel) {
+  const s = sel || {};
+  if (s.preset !== 'custom') return CMP_LABEL[s.preset] || '标准';
+  const h = Number(s.custom && s.custom.maxHeight) || 0;
+  return `自定义 · ${h ? h + 'p' : '原尺寸'}`;
+}
+
+function cmpEta(ms) {
+  const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  if (s < 60) return s + ' 秒';
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function closeCmpModal() {
+  if (!cmpRun.modal) return;
+  const x = cmpRun.modal.querySelector('[data-close]');
+  if (x) x.click();
+  cmpRun.modal = null;
+  cmpRun.body = null;
+  cmpRun.foot = null;
+}
+
+function cmpFoot(btns) {
+  if (!cmpRun.foot) return;
+  cmpRun.foot.innerHTML = '';
+  btns.forEach((b) => {
+    const el = document.createElement('button');
+    el.className = 'btn ' + (b.cls || 'ghost');
+    el.textContent = b.label;
+    if (b.disabled) el.disabled = true;
+    el.addEventListener('click', () => b.onClick && b.onClick());
+    cmpRun.foot.appendChild(el);
+  });
+}
+
+function showNoFfmpeg(caps) {
+  openModal({
+    title: '压缩组件不可用',
+    width: '480px',
+    body: `<p style="margin:0;line-height:1.7">视频压缩需要用内置的 ffmpeg 重新编码，这台机器上没有找到它。</p>
+      <p class="hint" style="line-height:1.7">请安装完整版 DeskFlow（安装包里自带该组件）。开发环境可以把 <code>ffmpeg.exe</code> 放到 <code>assets/ffmpeg/</code>，或设置环境变量 <code>DESKFLOW_FFMPEG</code> 指向它。</p>
+      <p class="hint">已查找：${esc((caps && caps.searched && caps.searched.join('  ·  ')) || '—')}</p>`,
+    footer: [{ label: '知道了', cls: 'primary', onClick: (close) => close() }],
+  });
+}
+
+async function openCompressModal(item) {
+  if (!item) return;
+  const caps = await API.recCompressCaps();
+  if (!caps.ok) {
+    toast('读取压缩组件失败', 'err');
+    return;
+  }
+  if (!caps.available) {
+    showNoFfmpeg(caps);
+    return;
+  }
+  cmpRun.item = item;
+  const active = cmpRun.jobId && cmpRun.recId === item.id;
+  if (!active) cmpRun.sel = { preset: 'std', custom: { maxHeight: 720, crf: 26, fpsCap: 0 } };
+  cmpRun.plan = null;
+  const m = openModal({
+    title: '压缩视频',
+    width: '520px',
+    body: '<div id="cmpBody"></div>',
+    footer: [{ label: '关闭', cls: 'ghost', onClick: (close) => close() }],
+  });
+  cmpRun.modal = m.modal;
+  cmpRun.body = m.modal.querySelector('.modal-body');
+  cmpRun.foot = m.modal.querySelector('.modal-foot');
+  if (cmpRun.jobId && cmpRun.recId === item.id) renderCmpRunning();
+  else renderCmpSetup();
+}
+
+async function refreshCmpEstimate() {
+  if (!cmpRun.item || !$('#cmpEstimate')) return;
+  const res = await API.recCompressPlan({ id: cmpRun.item.id, preset: cmpRun.sel.preset, custom: cmpRun.sel.custom });
+  if (!res.ok || !$('#cmpEstimate')) return;
+  cmpRun.plan = res;
+  $('#cmpEstimate').textContent = bytes(res.estimateBytes);
+  $('#cmpSave').textContent = `省 ${Math.round(res.estimateRatio * 100)}%`;
+  $('#cmpTarget').textContent = res.target.width
+    ? `MP4 · ${res.target.width}×${res.target.height}`
+    : `MP4 · ${res.source.width || '?'}×${res.source.height || '?'}`;
+}
+
+function renderCmpSetup() {
+  const item = cmpRun.item;
+  if (!item || !cmpRun.body) return;
+  const sel = cmpRun.sel;
+  const busy = !!cmpRun.jobId;
+  const presets = [
+    { key: 'high', label: '高画质' },
+    { key: 'std', label: '标准' },
+    { key: 'small', label: '小体积' },
+    { key: 'custom', label: '自定义' },
+  ];
+  cmpRun.body.innerHTML = `
+    <div class="cmp-src">
+      <b class="mono">${esc(item.id)}</b>
+      <span>${fmtDur(item.ms)} · ${bytes(item.bytes)} · ${item.width || '?'}×${item.height || '?'} · ${
+    item.mime === 'video/mp4' ? 'MP4' : 'WebM'
+  }</span>
+    </div>
+    <div class="cmp-block">
+      <div class="cmp-title">压缩档位</div>
+      <div class="seg cmp-seg" id="cmpPreset">
+        ${presets
+          .map((p) => `<button class="seg-item ${sel.preset === p.key ? 'active' : ''}" data-preset="${p.key}">${p.label}</button>`)
+          .join('')}
+      </div>
+      <p class="hint" id="cmpHint"></p>
+    </div>
+    <div class="cmp-custom ${sel.preset === 'custom' ? '' : 'hide'}" id="cmpCustom">
+      <div class="cmp-row"><span>分辨率上限</span>
+        <select id="cmpHeight" class="input small">
+          ${[
+            [0, '保持原尺寸'],
+            [1080, '1080p'],
+            [720, '720p'],
+            [540, '540p'],
+            [480, '480p'],
+            [360, '360p'],
+          ]
+            .map(([v, t]) => `<option value="${v}" ${Number(sel.custom.maxHeight) === v ? 'selected' : ''}>${t}</option>`)
+            .join('')}
+        </select>
+        <em></em>
+      </div>
+      <div class="cmp-row"><span>帧率上限</span>
+        <select id="cmpFps" class="input small">
+          <option value="0" ${Number(sel.custom.fpsCap) === 0 ? 'selected' : ''}>保持原帧率</option>
+          <option value="30" ${Number(sel.custom.fpsCap) === 30 ? 'selected' : ''}>30 fps</option>
+          <option value="15" ${Number(sel.custom.fpsCap) === 15 ? 'selected' : ''}>15 fps</option>
+        </select>
+        <em></em>
+      </div>
+      <div class="cmp-row"><span>画质</span>
+        <input type="range" id="cmpCrf" min="18" max="32" step="1" value="${Number(sel.custom.crf)}" />
+        <em id="cmpCrfVal">${Number(sel.custom.crf)}</em>
+      </div>
+    </div>
+    <div class="cmp-est">
+      <div><span>输出</span><b id="cmpTarget">—</b></div>
+      <div><span>预计体积</span><b id="cmpEstimate">—</b></div>
+      <div><span>体积变化</span><b id="cmpSave" class="cmp-save">—</b></div>
+    </div>
+    <label class="check"><input type="checkbox" id="cmpDelete" /> 压缩完成后删除原视频</label>
+    ${busy ? '<p class="hint">已有一个压缩任务在跑，等它结束再开始新的。</p>' : ''}
+  `;
+
+  const hint = $('#cmpHint');
+  const paintHint = () => {
+    const map = {
+      high: '保持原尺寸（超过 1080p 会降到 1080p），几乎看不出画质损失。',
+      std: '最高 720p，体积通常降到三分之一，演示、分享都够清晰。',
+      small: '最高 480p，优先省空间，适合发微信、塞进邮件。',
+      custom: '自己定分辨率上限和画质，数值越小体积越小、细节越少。',
+    };
+    if (hint) hint.textContent = map[sel.preset] || '';
+  };
+  paintHint();
+
+  $$('#cmpPreset .seg-item').forEach((b) =>
+    b.addEventListener('click', () => {
+      sel.preset = b.dataset.preset;
+      $$('#cmpPreset .seg-item').forEach((x) => x.classList.toggle('active', x === b));
+      $('#cmpCustom').classList.toggle('hide', sel.preset !== 'custom');
+      paintHint();
+      refreshCmpEstimate();
+    })
+  );
+  const height = $('#cmpHeight');
+  if (height) height.addEventListener('change', () => { sel.custom.maxHeight = Number(height.value); refreshCmpEstimate(); });
+  const fps = $('#cmpFps');
+  if (fps) fps.addEventListener('change', () => { sel.custom.fpsCap = Number(fps.value); refreshCmpEstimate(); });
+  const crf = $('#cmpCrf');
+  if (crf) {
+    crf.addEventListener('input', () => {
+      sel.custom.crf = Number(crf.value);
+      $('#cmpCrfVal').textContent = crf.value;
+      clearTimeout(cmpRun.timer);
+      cmpRun.timer = setTimeout(refreshCmpEstimate, 220);
+    });
+  }
+
+  cmpFoot([
+    { label: '取消', cls: 'ghost', onClick: () => closeCmpModal() },
+    { label: '开始压缩', cls: 'primary', disabled: busy, onClick: () => startCompress() },
+  ]);
+  refreshCmpEstimate();
+}
+
+async function startCompress() {
+  if (!cmpRun.item) return;
+  const del = $('#cmpDelete');
+  const res = await API.recCompressStart({
+    id: cmpRun.item.id,
+    preset: cmpRun.sel.preset,
+    custom: cmpRun.sel.custom,
+    deleteOriginal: !!(del && del.checked),
+  });
+  if (!res.ok) {
+    if (res.code === 'no-ffmpeg') showNoFfmpeg(res);
+    else toast(res.error || '压缩启动失败', 'err');
+    return;
+  }
+  cmpRun.jobId = res.jobId;
+  cmpRun.recId = cmpRun.item.id;
+  if (cmpRun.body) renderCmpRunning();
+  if (state.view === 'record') loadRecordings();
+}
+
+function renderCmpRunning() {
+  if (!cmpRun.body) return;
+  cmpRun.body.innerHTML = `
+    <div class="cmp-run-head">
+      <b>正在压缩</b>
+      <span class="hint">${esc(cmpTitle(cmpRun.sel))} · MP4 / H.264</span>
+    </div>
+    <div class="cmp-bar"><i id="cmpBar" style="width:0%"></i></div>
+    <div class="cmp-nums"><b id="cmpPct">0%</b><span id="cmpMeta">正在分析画面…</span></div>
+    <p class="hint">压缩在主进程后台进行，可以先关掉这个窗口去做别的；完成后会提示并加入「最近录制」。</p>
+  `;
+  cmpFoot([
+    { label: '后台运行', cls: 'ghost', onClick: () => closeCmpModal() },
+    { label: '取消压缩', cls: 'danger', onClick: () => API.recCompressCancel({ jobId: cmpRun.jobId }) },
+  ]);
+}
+
+function renderCmpDone(ev) {
+  if (!cmpRun.body) return;
+  const rec = ev.recording || {};
+  const before = Number(ev.source && ev.source.bytes) || 0;
+  const after = Number(rec.bytes) || 0;
+  const bigger = after >= before;
+  const delta = Math.abs(before - after);
+  const pct = bigger
+    ? `+${Math.round((after / Math.max(1, before) - 1) * 100)}%`
+    : `省 ${Math.round((ev.ratio || 0) * 100)}%`;
+  cmpRun.body.innerHTML = `
+    <div class="cmp-run-head">
+      <b>${bigger ? '压缩完成，但体积变大了' : '压缩完成'}</b>
+      <span class="hint">${esc(cmpTitle(cmpRun.sel))} · MP4</span>
+    </div>
+    <div class="cmp-diff">
+      <div><span>原始</span><b>${bytes(before)}</b></div>
+      <div><span>压缩后</span><b>${bytes(after)}</b></div>
+      <div><span>${bigger ? '增加' : '省下'}</span><b class="${bigger ? '' : 'cmp-save'}">${bytes(delta)} · ${pct}</b></div>
+    </div>
+    <p class="hint">${
+      bigger
+        ? '这段画面本身已经很省，换「小体积」档或再降一档分辨率会更小。'
+        : '已加入「最近录制」，MP4（H.264）在 Windows 播放器、微信、PPT 里都能直接播。'
+    }${ev.removedOriginal ? ' 原视频已按选择删除。' : ''}</p>
+  `;
+  cmpFoot([
+    { label: '打开位置', cls: 'ghost', onClick: () => API.recReveal({ id: rec.id }) },
+    { label: '完成', cls: 'primary', onClick: () => closeCmpModal() },
+  ]);
+}
+
+function renderCmpError(ev) {
+  if (!cmpRun.body) return;
+  cmpRun.body.innerHTML = `
+    <div class="cmp-run-head"><b>压缩失败</b><span class="hint">${esc(ev.message || '未知错误')}</span></div>
+    <p class="hint">${esc(ev.detail || '可以先重试一次；如果一直失败，换「小体积」档试试，或检查磁盘剩余空间。')}</p>
+  `;
+  cmpFoot([
+    { label: '关闭', cls: 'ghost', onClick: () => closeCmpModal() },
+    { label: '重试', cls: 'primary', onClick: () => renderCmpSetup() },
+  ]);
+}
+
+function onCmpEvent(ev) {
+  if (!ev || !ev.jobId) return;
+  if (ev.type === 'progress') {
+    const bar = $('#cmpBar');
+    const pct = $('#cmpPct');
+    const meta = $('#cmpMeta');
+    if (bar) bar.style.width = Math.max(1, Math.min(100, ev.percent)) + '%';
+    if (pct) pct.textContent = Math.round(ev.percent) + '%';
+    if (meta) {
+      const parts = [];
+      if (ev.speed > 0) parts.push(ev.speed.toFixed(1).replace(/\.0$/, '') + '× 速度');
+      if (ev.projectedBytes) parts.push('预计 ' + bytes(ev.projectedBytes));
+      if (ev.etaMs > 1000) parts.push('剩余 ' + cmpEta(ev.etaMs));
+      parts.push('已用 ' + fmtDur(ev.elapsedMs));
+      meta.textContent = parts.join(' · ');
+    }
+    return;
+  }
+  if (ev.jobId !== cmpRun.jobId) return;
+  if (ev.type === 'done') {
+    cmpRun.jobId = '';
+    renderCmpDone(ev);
+    if (state.view === 'record') loadRecordings();
+    const rec = ev.recording || {};
+    toast(`压缩完成：${bytes(ev.source && ev.source.bytes)} → ${bytes(rec.bytes)}`, 'ok', '视频压缩');
+  } else if (ev.type === 'error') {
+    cmpRun.jobId = '';
+    renderCmpError(ev);
+    if (state.view === 'record') loadRecordings();
+    toast(ev.message || '压缩失败', 'err', '视频压缩');
+  } else if (ev.type === 'cancel') {
+    cmpRun.jobId = '';
+    toast('已取消压缩', 'info');
+    if (cmpRun.body) renderCmpSetup();
+    if (state.view === 'record') loadRecordings();
+  }
 }
 
 if ($('#recFull')) {
@@ -2892,6 +3230,11 @@ if ($('#recFull')) {
   $('#recList').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
+    if (btn.dataset.act === 'compress') {
+      const item = (state.recItems || []).find((r) => r.id === btn.dataset.id);
+      if (item) openCompressModal(item);
+      return;
+    }
     if (btn.dataset.act === 'reveal') API.recReveal({ id: btn.dataset.id });
     if (btn.dataset.act === 'remove') {
       const ok = await askConfirm('删除录制文件？', '文件会从磁盘删除，不能恢复。', '删除');
@@ -2933,6 +3276,15 @@ async function runDiag() {
     diagRow('窗口捕获源', typeof d.windowSources === 'number' ? d.windowSources > 0 : null, `${d.windowSources == null ? '未知' : d.windowSources} 个可捕获窗口`),
     diagRow('热键注册', (d.hotkeys || []).every((h) => h.registered), (d.hotkeys || []).map((h) => `${h.accel}${h.registered ? '✓' : '✗'}`).join('  ')),
     diagRow('本地 OCR', ocrOk, ocrOk ? `引擎 ${d.ocr.activeTag || '默认'} · 可用语言 ${(d.ocr.engines || []).length} 个 · ${d.ocr.ms}ms` : (d.ocr && (d.ocr.detail || d.ocr.error)) || '不可用'),
+    diagRow(
+      '视频压缩组件',
+      d.compress ? !!d.compress.available : null,
+      d.compress
+        ? d.compress.available
+          ? `ffmpeg ${d.compress.version} · ${d.compress.bin}`
+          : '未找到 ffmpeg，压缩功能不可用'
+        : '未知'
+    ),
     diagRow(
       '启动耗时',
       d.boot && d.boot.firstPaint ? (d.boot.firstPaint < 4000 ? true : null) : null,
@@ -3320,6 +3672,7 @@ async function init() {
       if (state.view === 'record') loadRecordings();
     }
   });
+  API.on('rec:compress', onCmpEvent);
   setTimeout(maybeShowOnboarding, 500);
   API.on('pin:through', (on) => {
     if (on) toast(`钉图已开启鼠标穿透（${PIN_KEY} 取消）`, 'info');
@@ -3494,3 +3847,352 @@ function bindReminders() {
 bindReminders();
 
 init();
+
+/* ===================== 视频压缩（1.16.0 · 独立页，可压任意视频） ===================== */
+const VF_PRESETS = {
+  high: { label: '高画质', desc: '保持原尺寸或 1080p，接近原片，适合交付、发客户。', maxHeight: 1080, crf: 22, audioKbps: 128 },
+  std: { label: '标准', desc: '最高 720p，体积通常降到三分之一，日常分享够用。', maxHeight: 720, crf: 26, audioKbps: 96 },
+  small: { label: '小体积', desc: '最高 480p，优先省空间，微信、邮件不超限。', maxHeight: 480, crf: 31, audioKbps: 64 },
+  custom: { label: '自定义', desc: '自己定分辨率上限和画质。', maxHeight: 1080, crf: 26, audioKbps: 96 },
+};
+
+const vf = {
+  files: [],
+  preset: 'std',
+  custom: { maxHeight: 1080, crf: 26 },
+  running: false,
+  jobId: '',
+  cancel: false,
+  seq: 0,
+  caps: null,
+  current: null,
+};
+
+function vfOpts() {
+  return { preset: vf.preset, custom: { maxHeight: Number(vf.custom.maxHeight) || 0, crf: Number(vf.custom.crf) || 26 } };
+}
+
+function vfDur(ms) {
+  const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function vfBase(path) {
+  return String(path || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+}
+
+function vfFind(id) {
+  return vf.files.find((f) => f.id === id) || null;
+}
+
+function vfStateText(f) {
+  if (f.state === 'running') return `${Math.round(f.progress || 0)}%`;
+  if (f.state === 'done') {
+    const flat = f.size > 0 && f.out.bytes > f.size * 0.95 ? ' · 体积持平' : '';
+    return `${bytes(f.size)} → ${bytes(f.out.bytes)}${flat}`;
+  }
+  if (f.state === 'error') return f.err || '失败';
+  if (f.state === 'canceled') return '已取消';
+  return '等待';
+}
+
+function vfRender() {
+  const box = $('#vfList');
+  if (!box) return;
+  if (!vf.files.length) {
+    box.innerHTML = '<p class="vf-empty">把视频拖进上面的框里，会在这里排好队；一个也能压。</p>';
+  } else {
+    box.innerHTML = vf.files
+      .map((f, i) => {
+        const meta = [
+          f.state === 'done' ? '' : `<span>${bytes(f.size)}</span>`,
+          f.info && f.info.durationMs ? `<span>${vfDur(f.info.durationMs)}</span>` : '',
+          f.info && f.info.width ? `<span>${f.info.width}×${f.info.height}</span>` : '',
+          f.state === 'idle' && f.plan ? `<span>预计 ${bytes(f.plan.estimateBytes)}</span>` : '',
+        ].filter(Boolean).join('');
+        let side = `<span class="vf-state ${f.state === 'done' ? 'ok' : f.state === 'error' ? 'err' : ''}">${esc(vfStateText(f))}</span>`;
+        if (f.state === 'done') {
+          side = `<button class="btn small" data-vf-act="open" data-id="${f.id}">打开</button>
+                  <button class="btn ghost small" data-vf-act="reveal" data-id="${f.id}">文件夹</button>
+                  <span class="vf-state ok">${esc(vfStateText(f))}</span>`;
+        } else if (f.state === 'running') {
+          side = `<span class="vf-state">${Math.round(f.progress || 0)}%${f.speed ? ` · ${f.speed.toFixed(1)}×` : ''}</span>`;
+        } else if (f.state !== 'done') {
+          side = `<span class="vf-state ${f.state === 'error' ? 'err' : ''}">${esc(vfStateText(f))}</span>
+                  <button class="btn ghost small" data-vf-act="remove" data-id="${f.id}">移除</button>`;
+        }
+        return `<div class="vf-item" data-id="${f.id}">
+          <div class="vf-name"><i>${String(i + 1).padStart(2, '0')}</i><span title="${esc(f.path)}">${esc(f.name)}</span></div>
+          <div class="vf-side">${side}</div>
+          <div class="vf-meta">${meta}</div>
+          ${f.state === 'running' ? `<div class="vf-bar"><i style="width:${Math.max(2, Math.min(100, f.progress || 0))}%"></i></div>` : ''}
+        </div>`;
+      })
+      .join('');
+  }
+
+  const totalIn = vf.files.reduce((n, f) => n + (f.size || 0), 0);
+  const totalOut = vf.files.reduce((n, f) => n + (f.state === 'done' ? f.out.bytes : f.plan ? f.plan.estimateBytes : f.size || 0), 0);
+  $('#vfSumHint').textContent = vf.files.length
+    ? `${vf.files.length} 个文件 · 合计 ${bytes(totalIn)} → 约 ${bytes(totalOut)}`
+    : '还没选文件';
+  const actionable = vf.files.some((f) => f.state === 'idle' || f.state === 'error' || f.state === 'canceled');
+  const run = $('#vfRunBtn');
+  run.disabled = vf.running || !actionable || !(vf.caps && vf.caps.available);
+  run.textContent = vf.running ? '压缩中…' : '开始压缩';
+  run.classList.toggle('primary', !vf.running);
+  $('#vfClearBtn').classList.toggle('hide', vf.running || !vf.files.length);
+  const cancelBtn = $('#vfCancelBtn');
+  if (cancelBtn) {
+    cancelBtn.classList.toggle('hide', !vf.running);
+    cancelBtn.textContent = vf.cancel ? '正在停止…' : '取消';
+    cancelBtn.disabled = vf.cancel;
+  }
+  $('#vfCustom').classList.toggle('hide', vf.preset !== 'custom');
+  $('#vfPresetHint').textContent = VF_PRESETS[vf.preset].desc;
+  $$('#vfPresetSeg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.preset === vf.preset));
+  $$('#vfHeightSeg .seg-item').forEach((b) => b.classList.toggle('active', Number(b.dataset.height) === Number(vf.custom.maxHeight)));
+  $('#vfCrfVal').textContent = String(vf.custom.crf);
+  $('#vfCrf').value = String(vf.custom.crf);
+  if (vf.caps) {
+    $('#vfEngineHint').textContent = vf.caps.available
+      ? `压缩组件已就绪 · ffmpeg ${vf.caps.version || ''} · 输出到原视频旁边`
+      : '未找到 ffmpeg 压缩组件，重装 DeskFlow 可修复';
+  }
+}
+
+async function vfPlanAll() {
+  const pending = vf.files.filter((f) => f.state === 'idle' && !f.plan);
+  for (const f of pending) {
+    try {
+      const r = await API.vfPlan(Object.assign({ file: f.path }, vfOpts()));
+      if (r && r.ok) {
+        f.plan = r;
+        f.size = (r.source && r.source.bytes) || f.size;
+        f.info = r.source || f.info;
+      } else {
+        f.state = 'error';
+        f.err = (r && (r.error || r.message)) || '读不到这个视频';
+      }
+    } catch (e) {
+      f.state = 'error';
+      f.err = String((e && e.message) || e);
+    }
+  }
+  vfRender();
+}
+
+function vfAdd(paths) {
+  const list = (paths || []).filter(Boolean);
+  if (!list.length) return;
+  const existed = new Set(vf.files.map((f) => f.path.toLowerCase()));
+  let added = 0;
+  list.forEach((p) => {
+    if (existed.has(String(p).toLowerCase())) return;
+    added += 1;
+    vf.files.push({
+      id: 'V' + ++vf.seq,
+      path: p,
+      name: String(p).replace(/^.*[\\/]/, ''),
+      size: 0,
+      info: null,
+      plan: null,
+      state: 'idle',
+      progress: 0,
+      speed: 0,
+      out: null,
+      err: '',
+    });
+  });
+  vfRender();
+  if (added) vfPlanAll();
+  else toast('这些视频已经在列表里了', 'info');
+}
+
+async function loadVideoCompress() {
+  vfRender();
+  if (!vf.caps) {
+    try {
+      const r = await API.vfCaps();
+      if (r && r.ok) vf.caps = r.data || r;
+    } catch (_) {}
+    vfRender();
+  }
+}
+
+function vfRepaintRow(id) {
+  const f = vfFind(id);
+  const row = document.querySelector(`.vf-item[data-id="${id}"]`);
+  if (!f || !row) return;
+  const state = row.querySelector('.vf-state');
+  if (state && f.state === 'running') state.textContent = `${Math.round(f.progress || 0)}%${f.speed ? ` · ${f.speed.toFixed(1)}×` : ''}`;
+  const bar = row.querySelector('.vf-bar i');
+  if (bar) bar.style.width = `${Math.max(2, Math.min(100, f.progress || 0))}%`;
+}
+
+function vfNext() {
+  return vf.files.find((f) => f.state === 'idle' || f.state === 'error' || f.state === 'canceled') || null;
+}
+
+function vfStartOne(f) {
+  return new Promise(async (resolve) => {
+    vf.current = { id: f.id, resolve };
+    f.state = 'running';
+    f.progress = 0;
+    vfRender();
+    let r = null;
+    try {
+      r = await API.vfStart(Object.assign({ file: f.path }, vfOpts()));
+    } catch (e) {
+      r = { ok: false, error: String((e && e.message) || e) };
+    }
+    if (!r || !r.ok) {
+      const msg = (r && (r.error || (r.message || ''))) || '无法开始压缩';
+      f.state = 'error';
+      f.err = /no-ffmpeg/.test(JSON.stringify(r || {})) ? '缺少 ffmpeg 组件' : msg;
+      vf.current = null;
+      vfRender();
+      resolve(false);
+      return;
+    }
+    vf.jobId = (r.data && r.data.jobId) || r.jobId || '';
+  });
+}
+
+async function vfRunAll() {
+  if (vf.running) return;
+  vf.running = true;
+  vf.cancel = false;
+  vfRender();
+  const attempted = new Set();
+  const next = () => vf.files.find((f) => (f.state === 'idle' || f.state === 'error' || f.state === 'canceled') && !attempted.has(f.id)) || null;
+  let first = next();
+  let done = 0;
+  let failed = 0;
+  while (first && !vf.cancel) {
+    attempted.add(first.id);
+    const ok = await vfStartOne(first);
+    if (ok && first.state === 'done') done += 1;
+    else if (!vf.cancel) failed += 1;
+    if (vf.cancel) break;
+    first = next();
+  }
+  vf.running = false;
+  vf.jobId = '';
+  vf.current = null;
+  vfRender();
+  if (done) toast(`压缩完成 ${done} 个，输出在各自原视频旁边`, 'ok');
+  if (failed) toast(`${failed} 个没成功，换「标准」档或换一段视频再试`, 'warn');
+}
+
+function bindVideoCompress() {
+  const drop = $('#vfDrop');
+  const pick = () => API.vfPick().then((r) => {
+    if (r && r.ok && r.data && r.data.files) vfAdd(r.data.files);
+  });
+
+  if (drop) {
+    drop.addEventListener('click', pick);
+    drop.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); }
+    });
+    ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => {
+      e.preventDefault();
+      drop.classList.add('dragging');
+    }));
+    ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => {
+      e.preventDefault();
+      drop.classList.remove('dragging');
+    }));
+    drop.addEventListener('drop', (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+      const paths = files.map((f) => API.pathForFile(f)).filter(Boolean);
+      if (!paths.length) {
+        toast('没读到文件路径，用「选择视频」按钮试试', 'warn');
+        return;
+      }
+      vfAdd(paths);
+    });
+  }
+  if ($('#vfPickBtn')) $('#vfPickBtn').addEventListener('click', pick);
+
+  $$('#vfPresetSeg .seg-item').forEach((b) => b.addEventListener('click', () => {
+    vf.preset = b.dataset.preset;
+    vf.files.forEach((f) => { if (f.state === 'idle') f.plan = null; });
+    vfRender();
+    vfPlanAll();
+  }));
+  $$('#vfHeightSeg .seg-item').forEach((b) => b.addEventListener('click', () => {
+    vf.custom.maxHeight = Number(b.dataset.height);
+    vf.files.forEach((f) => { if (f.state === 'idle') f.plan = null; });
+    vfRender();
+    vfPlanAll();
+  }));
+  if ($('#vfCrf')) $('#vfCrf').addEventListener('input', (e) => {
+    vf.custom.crf = Number(e.target.value);
+    $('#vfCrfVal').textContent = e.target.value;
+    vf.files.forEach((f) => { if (f.state === 'idle') f.plan = null; });
+    clearTimeout(bindVideoCompress._t);
+    bindVideoCompress._t = setTimeout(() => { vfRender(); vfPlanAll(); }, 260);
+  });
+
+  if ($('#vfRunBtn')) $('#vfRunBtn').addEventListener('click', () => {
+    if (vf.running) return;
+    vfRunAll();
+  });
+  if ($('#vfCancelBtn')) $('#vfCancelBtn').addEventListener('click', () => {
+    if (!vf.running || vf.cancel) return;
+    vf.cancel = true;
+    vf.files.forEach((f) => { if (f.state === 'error' || f.state === 'canceled') f.state = 'idle'; });
+    vfRender();
+    API.vfCancel({ jobId: vf.jobId });
+  });
+  if ($('#vfClearBtn')) $('#vfClearBtn').addEventListener('click', () => {
+    vf.files = [];
+    vfRender();
+  });
+
+  if ($('#vfList')) $('#vfList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-vf-act]');
+    if (!btn) return;
+    const f = vfFind(btn.dataset.id);
+    if (!f) return;
+    if (btn.dataset.vfAct === 'remove') {
+      vf.files = vf.files.filter((x) => x.id !== f.id);
+      vfRender();
+    } else if (btn.dataset.vfAct === 'open' && f.out) {
+      API.vfOpen({ file: f.out.file });
+    } else if (btn.dataset.vfAct === 'reveal' && f.out) {
+      API.vfReveal({ file: f.out.file });
+    }
+  });
+
+  API.on('vf:compress', (ev) => {
+    if (!ev || !vf.current) return;
+    const f = vfFind(vf.current.id);
+    if (!f) return;
+    if (ev.type === 'progress') {
+      f.progress = Math.max(0, Math.min(100, Number(ev.percent) || 0));
+      f.speed = Number(ev.speed) || 0;
+      vfRepaintRow(f.id);
+      return;
+    }
+    if (ev.type === 'done') {
+      f.state = 'done';
+      f.progress = 100;
+      f.out = { file: ev.file, bytes: ev.bytes };
+      f.size = (ev.source && ev.source.bytes) || f.size;
+    } else if (ev.type === 'error') {
+      f.state = 'error';
+      f.err = ev.message || '压缩失败';
+    } else if (ev.type === 'cancel') {
+      f.state = 'canceled';
+    }
+    const resolve = vf.current.resolve;
+    vf.current = null;
+    vfRender();
+    if (resolve) resolve(true);
+  });
+}
+
+bindVideoCompress();

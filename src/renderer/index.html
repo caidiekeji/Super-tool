@@ -60,6 +60,14 @@
             </button>
           </div>
 
+          <p class="rail-label">工具</p>
+          <div class="rail-group">
+            <button class="nav-item" data-view="compress" title="视频压缩">
+              <svg viewBox="0 0 24 24"><use href="#i-minimize" /></svg>
+              <span>压缩</span>
+            </button>
+          </div>
+
           <p class="rail-label">提醒</p>
           <div class="rail-group">
             <button class="nav-item" data-view="memo" title="备忘提醒">
@@ -368,9 +376,74 @@
 
             <div class="section-head">
               <h2>最近录制</h2>
-              <span class="hint" id="recDirHint">保存在「视频 / DeskFlow」</span>
+              <span class="hint" id="recDirHint">保存在「视频 / DeskFlow」· 每条都能一键压成 MP4</span>
             </div>
             <div class="rec-list" id="recList"></div>
+          </section>
+
+          <!-- ===================== 视频压缩 ===================== -->
+          <section class="view" id="view-compress">
+            <header class="view-head">
+              <div class="vh-text">
+                <h1>视频压缩</h1>
+                <p class="sub">拖进任意视频，压成 <b>H.264 的 MP4</b>：微信、PPT、老播放器都能直接播。全程本机转码，文件不出电脑。</p>
+              </div>
+              <div class="vh-side">
+                <button class="btn" id="vfPickBtn">
+                  <svg viewBox="0 0 24 24"><use href="#i-upload" /></svg>
+                  <span>选择视频</span>
+                </button>
+              </div>
+            </header>
+
+            <div class="vf-drop" id="vfDrop" role="button" tabindex="0">
+              <svg viewBox="0 0 24 24"><use href="#i-upload" /></svg>
+              <b>把视频拖到这里</b>
+              <span class="hint">或点这里选择 · MP4 / MOV / MKV / WebM / AVI / M4V · 可多选</span>
+            </div>
+
+            <div class="vf-opt">
+              <div class="rec-row">
+                <span>压缩档位</span>
+                <div class="seg" id="vfPresetSeg">
+                  <button class="seg-item" data-preset="high">高画质</button>
+                  <button class="seg-item active" data-preset="std">标准</button>
+                  <button class="seg-item" data-preset="small">小体积</button>
+                  <button class="seg-item" data-preset="custom">自定义</button>
+                </div>
+              </div>
+              <div class="vf-custom hide" id="vfCustom">
+                <div class="rec-row">
+                  <span>分辨率上限</span>
+                  <div class="seg" id="vfHeightSeg">
+                    <button class="seg-item" data-height="0">原尺寸</button>
+                    <button class="seg-item active" data-height="1080">1080p</button>
+                    <button class="seg-item" data-height="720">720p</button>
+                    <button class="seg-item" data-height="480">480p</button>
+                  </div>
+                </div>
+                <div class="rec-row">
+                  <span>画质 CRF</span>
+                  <input type="range" id="vfCrf" min="18" max="32" step="1" value="26" />
+                  <b class="vf-num" id="vfCrfVal">26</b>
+                </div>
+              </div>
+              <p class="hint" id="vfPresetHint">最高 720p，体积通常降到三分之一，日常分享够用。</p>
+            </div>
+
+            <div class="section-head">
+              <h2>待压缩</h2>
+              <span class="hint" id="vfSumHint">还没选文件</span>
+            </div>
+            <div class="vf-list" id="vfList"></div>
+
+            <div class="vf-actions">
+              <span class="hint" id="vfEngineHint">压缩组件待命</span>
+              <div class="vf-grow"></div>
+              <button class="btn ghost hide" id="vfCancelBtn">取消</button>
+              <button class="btn ghost hide" id="vfClearBtn">清空</button>
+              <button class="btn primary" id="vfRunBtn" disabled>开始压缩</button>
+            </div>
           </section>
 
           <!-- ===================== 剪贴板 ===================== -->

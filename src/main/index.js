@@ -6,16 +6,18 @@
 const { app, BrowserWindow, ipcMain, dialog, screen, desktopCapturer, globalShortcut, shell, clipboard, nativeImage, Menu, Tray, session, Notification, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const fsp = fs.promises;
 const os = require('os');
-const { spawn, execFile } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
 
 const { Store } = require('./store');
 const rules = require('./rules');
 const organizer = require('./organizer');
-const { search } = require('./search');
+const { searchAsync } = require('./search');
 const { ShotService } = require('./shots');
 const { Recorder } = require('./recorder');
+const { Compressor } = require('./compressor');
 const { Boards } = require('./boards');
 const { ClipStore } = require('./clip');
 const { Reminders } = require('./reminders');
@@ -194,7 +196,8 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
-      backgroundThrottling: false,
+      // 常驻托盘的窗口不该在隐藏时仍全速跑定时器：保持默认节流。
+      // 录制/浮层有独立窗口，不依赖主窗口的 rAF。
     },
   }, iconImg && !iconImg.isEmpty() ? { icon: iconImg } : {}));
   // 再显式设一次：某些 Windows 版本对 BrowserWindow 构造参数里的 icon 不认，
@@ -608,8 +611,9 @@ async function captureRectToFile(display, rect, out) {
       height: Math.max(1, Math.round(h * ky)),
     });
     if (!crop || crop.isEmpty()) return false;
-    await fsp.writeFile(out, crop.toPNG());
-    return fs.statSync(out).size > 512;
+    // 直接把位图交给拼接器：省掉一轮 PNG 编码 + 落盘 + 读盘 + 解码，
+    // 4K 一帧能省几十毫秒，滚动截图不再一帧一卡
+    return crop;
   } catch (_) {
     return false;
   }
@@ -1410,6 +1414,7 @@ function togglePinClickThrough(force) {
 /* ------------------------- 录屏编排 ------------------------- */
 
 let recorder = null;
+let compressor = null;
 let recSession = null;
 let recTray = null;
 let recTimer = null;
@@ -1486,6 +1491,43 @@ function toggleRecordingPause() {
   refreshRecTrayMenu();
   if (recTray && !recTray.isDestroyed()) recTray.setToolTip('DeskFlow · ' + (recSession.paused ? '已暂停 ' : '录制中 ') + fmtRecMs(payload.ms));
   return Object.assign({ ok: true }, payload);
+}
+
+/* ---------------- ffmpeg 定位（视频压缩用） ----------------
+   优先用户指定 → 安装包内置 → 开发目录 → 系统 PATH，逐一用 -version 验证。 */
+let ffmpegCache = null;
+
+function resolveFfmpeg(force) {
+  if (ffmpegCache && !force) return ffmpegCache;
+  const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const searched = [];
+  const candidates = [];
+  const push = (p) => {
+    if (p && !candidates.includes(p)) candidates.push(p);
+  };
+  if (process.env.DESKFLOW_FFMPEG) push(process.env.DESKFLOW_FFMPEG);
+  try {
+    const cfgPath = store && store.getConfig().ffmpegPath;
+    if (cfgPath) push(cfgPath);
+  } catch (_) {}
+  if (app.isPackaged) push(path.join(process.resourcesPath, 'ffmpeg', exe));
+  push(path.join(__dirname, '..', '..', 'assets', 'ffmpeg', exe));
+  push(exe);
+
+  for (const bin of candidates) {
+    searched.push(bin);
+    try {
+      const r = spawnSync(bin, ['-version'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+      const text = `${r.stdout || ''}${r.stderr || ''}`;
+      const m = /ffmpeg version (\S+)/i.exec(text);
+      if (r.status === 0 && m) {
+        ffmpegCache = { bin, version: m[1], searched };
+        return ffmpegCache;
+      }
+    } catch (_) {}
+  }
+  ffmpegCache = { bin: '', version: '', searched };
+  return ffmpegCache;
 }
 
 function recordingsDir() {
@@ -2135,7 +2177,7 @@ function startHudWatch() {
         if (recHud && !recHud.isDestroyed()) recHud.webContents.send('rec:hudCollapse', true);
       }
     }
-  }, 60);
+  }, 120); // HUD 展开/收起只跟鼠标位置有关，120ms 足够，省一半 IPC
 }
 
 function stopHudWatch() {
@@ -3338,10 +3380,14 @@ function registerIpc() {
     try {
       const res = await organizer.scanDirectory(root, { depth });
       // 扫描即建立文件名索引（只写应用内索引，不改动磁盘）
-      res.files.forEach((f) =>
-        store.upsertFile({ path: f.path, name: f.name, ext: f.ext, size: f.size, mtime: f.mtime })
+      // 批量写：单条 upsert 走 O(1) 路径索引，避免 1 万文件 9 秒的主进程阻塞
+      const seen = new Set(res.files.map((f) => String(f.path).toLowerCase()));
+      store.upsertFiles(
+        res.files.map((f) => ({ path: f.path, name: f.name, ext: f.ext, size: f.size, mtime: f.mtime }))
       );
-      store.flush();
+      // 已从磁盘消失的旧路径要清掉，否则索引只增不减，搜索会越用越慢
+      store.pruneMissingUnder(root, seen);
+      await store.flush();
       res.files = res.files.map((f) => Object.assign({}, f, { previewPath: f.path }));
       return ok(res);
     } catch (e) {
@@ -3496,9 +3542,10 @@ function registerIpc() {
   });
 
   /* ---- 搜索 ---- */
-  ipcMain.handle('search:query', (_e, { query, limit }) => {
+  ipcMain.handle('search:query', async (_e, { query, limit }) => {
     const t0 = Date.now();
-    const results = search(store, query, { limit: limit || 120 });
+    // 分片执行：索引很大时也不会把主进程按在那里不动
+    const results = await searchAsync(store, query, { limit: limit || 120 });
     return ok({ results, tookMs: Date.now() - t0 });
   });
 
@@ -3679,7 +3726,17 @@ function registerIpc() {
       return fail(e);
     }
   });
-  ipcMain.handle('clip:list', (_e, opts) => ok({ items: clipStore ? clipStore.list(opts || {}) : [] }));
+  ipcMain.handle('clip:list', (_e, opts) => {
+    const items = clipStore ? clipStore.list(opts || {}) : [];
+    // 缩略图落盘、按需加载：不再把 base64 塞进 IPC（100 条能到几 MB）
+    return ok({
+      items: items.map((it) => {
+        if (!it.thumbFile) return it;
+        const { thumbFile, ...rest } = it;
+        return Object.assign(rest, { thumb: pathToFileURL(thumbFile).href });
+      }),
+    });
+  });
   ipcMain.handle('clip:copy', async (_e, id) => {
     const r = clipStore ? await clipStore.copy(id) : { ok: false, error: '剪贴板服务没起来' };
     return r.ok ? ok(r) : fail(r.error || '复制失败');
@@ -4056,6 +4113,79 @@ function registerIpc() {
   });
 
   ipcMain.handle('rec:list', () => ok({ recordings: recorder.list({ limit: 100 }) }));
+
+  /* ---- 视频压缩 ---- */
+  ipcMain.handle('rec:compressCaps', () => ok(compressor ? compressor.capabilities() : { available: false }));
+  ipcMain.handle('rec:compressPlan', (_e, opts) => {
+    try {
+      return ok(compressor.plan(opts || {}));
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('rec:compressStart', (_e, opts) => {
+    try {
+      const req = opts || {};
+      const jobId = compressor.start(req, (ev) => send('rec:compress', ev));
+      return ok({ jobId });
+    } catch (e) {
+      return Object.assign(fail(e), { code: e.code || '', searched: e.searched || [] });
+    }
+  });
+  ipcMain.handle('rec:compressCancel', (_e, opts) => {
+    try {
+      const jobId = opts && opts.jobId;
+      return ok({ cancelled: compressor ? compressor.cancel(jobId) : false });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  /* ---- 独立视频压缩（1.16.0：不依赖录屏，可压任意视频） ---- */
+  ipcMain.handle('vf:caps', () => ok(compressor ? compressor.capabilities() : { available: false }));
+  ipcMain.handle('vf:pick', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '选择要压缩的视频',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: '视频文件', extensions: ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'wmv', 'flv', 'ts', 'mpg', 'mpeg', '3gp'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths.length) return ok({ files: [] });
+    return ok({ files: res.filePaths });
+  });
+  ipcMain.handle('vf:plan', (_e, opts) => {
+    try {
+      return ok(compressor.planPath(opts || {}));
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('vf:start', (_e, opts) => {
+    try {
+      const jobId = compressor.start(opts || {}, (ev) => send('vf:compress', ev));
+      return ok({ jobId });
+    } catch (e) {
+      return Object.assign(fail(e), { code: e.code || '', searched: e.searched || [] });
+    }
+  });
+  ipcMain.handle('vf:cancel', (_e, opts) => {
+    try {
+      return ok({ cancelled: compressor ? compressor.cancel(opts && opts.jobId) : false });
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('vf:reveal', (_e, { file }) => {
+    if (file) shell.showItemInFolder(file);
+    return ok({});
+  });
+  ipcMain.handle('vf:open', async (_e, { file }) => {
+    if (!file) return fail('没有文件');
+    const err = await shell.openPath(file);
+    return err ? fail(err) : ok({});
+  });
+
   ipcMain.handle('rec:remove', (_e, { id }) => ok({ removed: recorder.remove(id, { deleteFile: true }) }));
   ipcMain.handle('rec:reveal', (_e, { id }) => {
     const r = store.getRecording(id);
@@ -4089,8 +4219,20 @@ function registerIpc() {
       screens: [],
       windowSources: null,
       ocr: null,
+      compress: null,
       writable: {},
     };
+    try {
+      const cap = resolveFfmpeg(true);
+      out.compress = {
+        available: !!cap.bin,
+        bin: cap.bin || '',
+        version: cap.version || '',
+        searched: cap.searched || [],
+      };
+    } catch (e) {
+      out.compress = { available: false, error: e.message };
+    }
     try {
       out.screens = screen.getAllDisplays().map((d) => ({
         id: d.id,
@@ -4579,6 +4721,18 @@ if (!gotLock) {
     shotService = new ShotService({ store, appDataDir });
     bootMark('shots');
     recorder = new Recorder({ store, getDir: recordingsDir });
+    compressor = new Compressor({
+      store,
+      getDir: recordingsDir,
+      resolveFfmpeg,
+      removeRecording: (id) => (recorder ? recorder.remove(id, { deleteFile: true }) : false),
+    });
+    setTimeout(() => {
+      try {
+        const n = compressor.sweep();
+        if (n) console.log('[compress] 清理残留临时文件', n);
+      } catch (_) {}
+    }, 5000);
     boards = new Boards({ store });
     reminders = new Reminders({ file: path.join(appDataDir, 'reminders.json') });
     startReminderTicker();
@@ -4743,12 +4897,18 @@ if (!gotLock) {
   });
 
   app.on('will-quit', () => {
+    if (compressor) {
+      try {
+        compressor.dispose();
+      } catch (_) {}
+    }
     if (recSession && recorder) {
       try {
         recorder.cancel(recSession.id);
       } catch (_) {}
     }
     globalShortcut.unregisterAll();
-    if (store) store.flush();
+    // 退出前必须同步写完：异步 flush 可能还没轮到进程就结束了
+    if (store) store.flushSync();
   });
 }

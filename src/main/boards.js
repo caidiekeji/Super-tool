@@ -32,6 +32,7 @@ class Boards {
   constructor({ store }) {
     this.store = store;
     this._iconCache = new Map();
+    this._iconPending = new Map();
   }
 
   all() {
@@ -270,40 +271,56 @@ class Boards {
     return { ok: true };
   }
 
-  /** 图标按「目录 / 扩展名」缓存，避免几百个文件反复调系统图标 */
-  async icon(p, isDir) {
+  /** 图标按「目录 / 扩展名」缓存；同一 key 的并发请求复用同一个 Promise，避免重复抽图标 */
+  icon(p, isDir) {
     const key = isDir ? 'dir:' : 'ext:' + (path.extname(p || '').toLowerCase() || 'none');
-    if (this._iconCache.has(key)) return this._iconCache.get(key);
-    let url = '';
-    try {
-      const img = await app.getFileIcon(p, { size: 'normal' });
-      if (img && !img.isEmpty()) url = img.toDataURL();
-    } catch (_) {
-      url = '';
-    }
-    if (!url) {
+    if (this._iconCache.has(key)) return Promise.resolve(this._iconCache.get(key));
+    if (this._iconPending.has(key)) return this._iconPending.get(key);
+    const job = (async () => {
+      let url = '';
       try {
-        const fallback = isDir ? path.join(__dirname, '..', '..', 'build', 'icon.png') : '';
-        if (fallback && fs.existsSync(fallback)) {
-          const img = nativeImage.createFromPath(fallback);
-          if (!img.isEmpty()) url = img.toDataURL();
-        }
-      } catch (_) {}
-    }
-    this._iconCache.set(key, url);
-    return url;
+        const img = await app.getFileIcon(p, { size: 'normal' });
+        if (img && !img.isEmpty()) url = img.toDataURL();
+      } catch (_) {
+        url = '';
+      }
+      if (!url) {
+        try {
+          const fallback = isDir ? path.join(__dirname, '..', '..', 'build', 'icon.png') : '';
+          if (fallback && fs.existsSync(fallback)) {
+            const img = nativeImage.createFromPath(fallback);
+            if (!img.isEmpty()) url = img.toDataURL();
+          }
+        } catch (_) {}
+      }
+      if (this._iconCache.size > 400) this._iconCache.clear();
+      this._iconCache.set(key, url);
+      this._iconPending.delete(key);
+      return url;
+    })();
+    this._iconPending.set(key, job);
+    return job;
   }
 
-  iconsFor(entries) {
-    const seen = new Map();
+  /** 图标抽取走系统 Shell，并发太高会拖慢资源管理器：限 4 路 */
+  async iconsFor(entries) {
     const list = (entries || []).slice(0, 80);
-    return Promise.all(
-      list.map(async (e) => {
-        const key = e.isDir ? 'dir:' : 'ext:' + (path.extname(e.path || '').toLowerCase() || 'none');
-        if (!seen.has(key)) seen.set(key, await this.icon(e.path, e.isDir));
-        return { path: e.path, icon: seen.get(key) };
-      })
-    );
+    const keyOf = (e) => (e.isDir ? 'dir:' : 'ext:' + (path.extname(e.path || '').toLowerCase() || 'none'));
+    const uniq = new Map();
+    for (const e of list) if (!uniq.has(keyOf(e))) uniq.set(keyOf(e), e);
+    const keys = [...uniq.keys()];
+    const out = new Map();
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < keys.length) {
+        const key = keys[cursor];
+        cursor += 1;
+        const e = uniq.get(key);
+        out.set(key, await this.icon(e.path, e.isDir));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, keys.length) }, worker));
+    return list.map((e) => ({ path: e.path, icon: out.get(keyOf(e)) || '' }));
   }
 }
 

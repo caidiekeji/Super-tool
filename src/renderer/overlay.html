@@ -412,6 +412,10 @@
       const LOUPE_ZOOM = 6;
       let probeCv = null;
       let probeCtx = null;
+      let probeX = -1;
+      let probeY = -1;
+      let probeHex = '#000000';
+      let probeAt = 0;
       let loupeRaf = 0;
       let loupePending = null;
 
@@ -784,13 +788,23 @@
           probeCtx = probeCv.getContext('2d', { willReadFrequently: true });
           probeCtx.imageSmoothingEnabled = false;
         }
-        let hex = '#000000';
-        try {
-          probeCtx.clearRect(0, 0, 1, 1);
-          probeCtx.drawImage(bg, Math.floor(px), Math.floor(py), 1, 1, 0, 0, 1, 1);
-          const d = probeCtx.getImageData(0, 0, 1, 1).data;
-          hex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
-        } catch (_) { /* 取色失败不影响放大镜 */ }
+        // 取色要 GPU→CPU 回读，逐帧做会让集显机器框选发涩：
+        // 同一像素不重复读、最多 8 帧/秒更新一次色值（肉眼看不出来，开销降一个数量级）
+        const ix = Math.floor(px);
+        const iy = Math.floor(py);
+        const nowTs = performance.now();
+        if (ix !== probeX || iy !== probeY || nowTs - probeAt > 120) {
+          try {
+            probeCtx.clearRect(0, 0, 1, 1);
+            probeCtx.drawImage(bg, ix, iy, 1, 1, 0, 0, 1, 1);
+            const d = probeCtx.getImageData(0, 0, 1, 1).data;
+            probeHex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+          } catch (_) { /* 取色失败不影响放大镜 */ }
+          probeX = ix;
+          probeY = iy;
+          probeAt = nowTs;
+        }
+        const hex = probeHex;
 
         const barH = 18;
         loupeCtx.fillStyle = 'rgba(8,11,16,0.74)';

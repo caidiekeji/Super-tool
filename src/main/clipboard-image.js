@@ -87,6 +87,53 @@ async function readImageBuffer() {
   return null;
 }
 
+/**
+ * 一轮轮询用的"轻量快照"：只取类型与字节，不做解码/编码。
+ * 返回 { kind:'text'|'image', text?, buffer? } 或 null。
+ * 关键点：图片直接给原始 PNG 字节，调用方用哈希做签名，避免每次轮询都 toPNG 一遍。
+ */
+async function readSnapshot() {
+  if (typeof clipboard.read === 'function') {
+    try {
+      const items = await clipboard.read();
+      let imgItem = null;
+      let imgType = '';
+      let text = null;
+      for (const it of items || []) {
+        if (!it || !Array.isArray(it.types)) continue;
+        const t = it.types.find((x) => /^image\//.test(x));
+        if (t && !imgItem) {
+          imgItem = it;
+          imgType = t;
+        }
+        if (text == null && it.types.includes('text/plain')) {
+          try {
+            const blob = await it.getType('text/plain');
+            if (blob) text = await blob.text();
+          } catch (_) {}
+        }
+      }
+      if (imgItem) {
+        const blob = await imgItem.getType(imgType);
+        if (blob && blob.size) return { kind: 'image', buffer: Buffer.from(await blob.arrayBuffer()) };
+      }
+      if (text != null) return { kind: 'text', text };
+      return null;
+    } catch (_) {}
+  }
+  if (hasLegacyImageApi() && typeof clipboard.readImage === 'function') {
+    try {
+      const img = clipboard.readImage();
+      if (img && !img.isEmpty()) return { kind: 'image', buffer: img.toPNG() };
+    } catch (_) {}
+  }
+  try {
+    return { kind: 'text', text: clipboard.readText() || '' };
+  } catch (_) {
+    return null;
+  }
+}
+
 /** 剪贴板里有没有图片（用于剪贴板历史判断"这次复制的是不是图"） */
 async function hasImage() {
   if (hasLegacyImageApi() && typeof clipboard.readImage === 'function') {
@@ -104,4 +151,4 @@ async function hasImage() {
   return false;
 }
 
-module.exports = { writeImageBuffer, readImageBuffer, hasImage, hasLegacyImageApi };
+module.exports = { writeImageBuffer, readImageBuffer, readSnapshot, hasImage, hasLegacyImageApi };

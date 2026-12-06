@@ -4,3 +4,5 @@ dist/
 .DS_Store
 test-report.json
 build/installer.nsi
+# 构建机按需拉取并校验（见 tools/fetch-ffmpeg.js），不入库
+assets/ffmpeg/ffmpeg.exe

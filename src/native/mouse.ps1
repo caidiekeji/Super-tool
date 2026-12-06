@@ -16,5 +16,5 @@ while ($true) {
   if ($r -and -not $right) { [Console]::Out.WriteLine('R'); [Console]::Out.Flush() }
   $left = $l
   $right = $r
-  Start-Sleep -Milliseconds 16
+  Start-Sleep -Milliseconds 25
 }

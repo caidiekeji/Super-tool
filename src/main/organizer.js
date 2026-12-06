@@ -456,7 +456,8 @@ async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, o
       report({ src: item.src, dst: item.dst, status: 'failed', error: msg });
     }
   }
-  store.flush();
+  // 动文件之前必须等操作意图真正落盘：崩在这里，撤销时才能凭 operations 核对源/目标
+  await store.flush();
 
   for (const { item, op, hash } of work) {
     try {
@@ -475,10 +476,12 @@ async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, o
         });
         // 先把分类 id 落到 operation，再写成员关系：崩溃后能判断 membership 是否已完成
         store.updateOperation(op.id, { dst_path: 'category:' + cat.id });
-        store.flush();
+        // 顺序仍保证：先在内存里定好分类，再写成员关系；每 20 条合并落盘一次，
+        // 不再为每个文件重写整库（原先 N 个文件 = N 次全量 JSON 写）。
         store.addMember(cat.id, fileRow.id);
         store.updateOperation(op.id, { status: 'done', error: null });
         done += 1;
+        if (done % 20 === 0) await store.flush();
         report({ src: item.src, status: 'done', opType: 'virtual_assign', category: categoryName });
       } else {
         if (fs.existsSync(item.dst)) throw new Error('目标已存在，未覆盖');
@@ -526,7 +529,7 @@ async function executePlan({ store, appDataDir, batchId, items, rootDir, mode, o
   const summary = { total: selected.length, done, skipped, failed, durationMs: Date.now() - t0 };
   const status = failed === 0 ? 'completed' : done === 0 ? 'failed' : 'partial';
   store.updateBatch(batchId, { status, summary: JSON.stringify(summary) });
-  store.flush();
+  await store.flush();
 
   // JSON 批次日志（PRD A-3：每次执行生成 JSON 批次）
   try {
@@ -599,11 +602,11 @@ async function rollbackBatch({ store, batchId, onProgress }) {
       }
 
       store.updateOperation(op.id, { status: 'rolling_back' });
-      store.flush();
+      await store.flush();
       await fsp.mkdir(path.dirname(src), { recursive: true });
       await moveFile(dst, src, { expectedHash: op.file_hash || currentHash });
       store.updateOperation(op.id, { status: 'rolled_back' });
-      store.flush();
+      await store.flush();
       const row = store.findFileByPath(dst);
       if (row) store.updateFilePath(row.id, src);
       restored += 1;
@@ -631,7 +634,7 @@ async function rollbackBatch({ store, batchId, onProgress }) {
     status,
     summary: JSON.stringify({ restored, skipped: skipped.length, failed: failed.length }),
   });
-  store.flush();
+  await store.flush();
   return { batchId, status, restored, skipped, failed };
 }
 

@@ -304,7 +304,12 @@
 
   (async function init() {
     load().then(() => setTimeout(reportRects, 120));
-    setInterval(load, 8000);
+    // 8s 全量刷新会把"读目录 + 抽取图标"压在主进程上，且窗口隐藏时毫无意义：
+    // 改成 30s，并在不可见时跳过（主窗口切走/桌面层被遮挡）。
+    setInterval(() => {
+      if (document.hidden) return;
+      load();
+    }, 30000);
   })();
 </script>
 </body>

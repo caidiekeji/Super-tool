@@ -641,6 +641,395 @@ function write(p, content) {
     assert.strictEqual(r.overlap, 0);
   });
 
+  await test('滚动截图：固定底栏不参与匹配，也不被贴进长图', () => {
+    const W = 160;
+    const H = 100;
+    const FOOT = 18;
+    const P = 600;
+    const page = Buffer.alloc(W * P * 4);
+    for (let y = 0; y < P; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        page[i] = (x * 29 + y * 53) % 251;
+        page[i + 1] = (x * 7 + y * 97) % 251;
+        page[i + 2] = (x * 19 + y * 11) % 251;
+        page[i + 3] = 255;
+      }
+    }
+    // 固定底栏：每一帧都是同一块，正是旧实现「尾部永远对不上」的元凶
+    const frame = (off) => {
+      const b = Buffer.alloc(W * H * 4);
+      for (let y = 0; y < H - FOOT; y += 1) {
+        page.copy(b, y * W * 4, ((off + y) * W) * 4, ((off + y) * W + W) * 4);
+      }
+      for (let y = H - FOOT; y < H; y += 1) {
+        for (let x = 0; x < W; x += 1) {
+          const i = (y * W + x) * 4;
+          b[i] = 24;
+          b[i + 1] = 32;
+          b[i + 2] = 40;
+          b[i + 3] = 255;
+        }
+      }
+      return b;
+    };
+    const st = new Stitcher(W, H, 20000);
+    st.addFirst(frame(0), 0, H - FOOT);
+    let last = 0;
+    for (const off of [11, 27, 63, 120]) {
+      const f = frame(off);
+      const tailH = Math.min(st.height, H);
+      const r = findOverlap(st.tailRows(tailH), tailH, f, W, H, { bottomFixed: FOOT });
+      assert.ok(r.overlap > 0, `off=${off} 应能对齐`);
+      const added = st.appendRange(f, r.overlap, H - FOOT);
+      assert.strictEqual(added, off - last, `off=${off} 追加行数应等于滚动量`);
+      last = off;
+    }
+    assert.strictEqual(st.height, H - FOOT + last);
+  });
+
+  await test('滚动截图：重复行页面上不靠猜，宁可不拼', () => {
+    const W = 160;
+    const H = 100;
+    const PERIOD = 12;
+    // 每 12 行完全重复（表格/代码行），任何整周期位移都能对上 → 必须判为不敢拼
+    const rows = [];
+    for (let y = 0; y < PERIOD; y += 1) {
+      const b = Buffer.alloc(W * 4);
+      for (let x = 0; x < W; x += 1) {
+        b[x * 4] = (x * 31 + y * 17) % 251;
+        b[x * 4 + 1] = (x * 11 + y * 43) % 251;
+        b[x * 4 + 2] = (x * 5 + y * 71) % 251;
+        b[x * 4 + 3] = 255;
+      }
+      rows.push(b);
+    }
+    const frame = (off) => {
+      const b = Buffer.alloc(W * H * 4);
+      for (let y = 0; y < H; y += 1) rows[(off + y) % PERIOD].copy(b, y * W * 4);
+      return b;
+    };
+    const st = new Stitcher(W, H, 20000);
+    st.addFirst(frame(0));
+    const r = findOverlap(st.tailRows(H), H, frame(36), W, H);
+    assert.strictEqual(r.overlap, 0, '纯周期内容必须拒拼');
+    assert.strictEqual(r.ambiguous, true, '要标记为重复纹理，方便提示用户');
+  });
+
+  /* ---------------- 视频压缩（1.15.0） ---------------- */
+  const cmp = require('../src/main/compressor');
+  const ffmpegOk = (() => {
+    try {
+      const r = require('child_process').spawnSync(process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg', ['-version'], { encoding: 'utf8' });
+      return r.status === 0;
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  await test('压缩：档位收敛与非法输入回落', () => {
+    const std = cmp.normalizeOptions({ preset: 'std' });
+    assert.strictEqual(std.crf, 26);
+    assert.strictEqual(std.maxHeight, 720);
+    assert.strictEqual(cmp.normalizeOptions({ preset: 'nope' }).key, 'std');
+    const custom = cmp.normalizeOptions({ preset: 'custom', custom: { maxHeight: 1080, crf: 99, fpsCap: 15 } });
+    assert.strictEqual(custom.maxHeight, 1080);
+    assert.strictEqual(custom.crf, 34, 'CRF 必须夹在 16~34');
+    assert.strictEqual(custom.fpsCap, 15);
+  });
+
+  await test('压缩：目标画幅只缩不放、宽高取偶数', () => {
+    assert.deepStrictEqual(cmp.targetGeometry(1920, 1080, 720), { width: 1280, height: 720, scaled: true });
+    assert.deepStrictEqual(cmp.targetGeometry(1280, 720, 1080), { width: 1280, height: 720, scaled: false });
+    const odd = cmp.targetGeometry(1365, 767, 0);
+    assert.strictEqual(odd.width % 2, 0);
+    assert.strictEqual(odd.height % 2, 0);
+    assert.strictEqual(cmp.targetGeometry(0, 0, 720).width, 0);
+  });
+
+  await test('压缩：ffmpeg -progress 解析', () => {
+    assert.deepStrictEqual(cmp.parseProgressLine('out_time_ms=2500000'), { timeMs: 2500 });
+    assert.deepStrictEqual(cmp.parseProgressLine('out_time_us=3000000'), { timeMs: 3000 });
+    assert.deepStrictEqual(cmp.parseProgressLine('speed=2.5x'), { speed: 2.5 });
+    assert.deepStrictEqual(cmp.parseProgressLine('total_size=1048576'), { outBytes: 1048576 });
+    assert.deepStrictEqual(cmp.parseProgressLine('progress=end'), { done: true });
+    assert.strictEqual(cmp.parseProgressLine('bitrate=1234kbits/s'), null);
+    assert.strictEqual(cmp.parseProgressLine(''), null);
+  });
+
+  await test('压缩：从 ffmpeg -i 输出识别宽高/时长/音轨', () => {
+    const text = 'Duration: 00:00:08.02, start: 0.000000, bitrate: 1732 kb/s\n' +
+      '  Stream #0:0: Video: vp9 (Profile 0), yuv420p(tv), 1920x1080, SAR 1:1 DAR 16:9, 30 fps, 30 tbr\n' +
+      '  Stream #0:1: Audio: opus, 48000 Hz, stereo, fltp\n';
+    const p = cmp.parseProbeText(text);
+    assert.strictEqual(p.width, 1920);
+    assert.strictEqual(p.height, 1080);
+    assert.strictEqual(p.fps, 30);
+    assert.strictEqual(p.durationMs, 8020);
+    assert.strictEqual(p.hasAudio, true);
+  });
+
+  await test('压缩：体积预估不夸大、档位越低越小', () => {
+    const base = { sourceBytes: 10 * 1024 * 1024, durationMs: 30000, width: 1920, height: 1080, fps: 30 };
+    const high = cmp.estimateBytes(Object.assign({ opts: cmp.normalizeOptions({ preset: 'high' }) }, base));
+    const std = cmp.estimateBytes(Object.assign({ opts: cmp.normalizeOptions({ preset: 'std' }) }, base));
+    const small = cmp.estimateBytes(Object.assign({ opts: cmp.normalizeOptions({ preset: 'small' }) }, base));
+    assert.ok(high > std && std > small, `档位体积应递减：${high} / ${std} / ${small}`);
+    assert.ok(high <= base.sourceBytes * 0.92, '预估不应超过原片');
+    assert.ok(small > 64 * 1024);
+  });
+
+  await test('压缩：编码参数包含 H.264 / CRF / 只在需要时缩放', () => {
+    const opts = cmp.normalizeOptions({ preset: 'std' });
+    const a = cmp.buildArgs({ input: 'in.webm', output: 'out.tmp.mp4', opts, probe: { width: 1920, height: 1080 } });
+    assert.ok(a.includes('libx264'));
+    assert.ok(a.includes('-crf') && a.includes('26'));
+    assert.ok(a.includes('scale=-2:720'));
+    assert.ok(a.includes('+faststart'));
+    const b = cmp.buildArgs({ input: 'in.webm', output: 'out.mp4', opts, probe: { width: 1280, height: 720 } });
+    assert.ok(!b.some((x) => String(x).startsWith('scale=')), '源片不比目标大时不能缩放');
+  });
+
+  await test('压缩：真编码一遍（WebM→MP4、体积变小、写入索引）', async () => {
+    if (!ffmpegOk) {
+      console.log('      \x1b[90m跳过：没有 ffmpeg\x1b[0m');
+      return;
+    }
+    const { spawnSync } = require('child_process');
+    const dir = tmpDir('cmp');
+    const src = path.join(dir, 'R1.webm');
+    const gen = spawnSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=30:duration=3',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-c:v', 'libvpx-vp9', '-b:v', '1M', '-c:a', 'libopus', src]);
+    assert.strictEqual(gen.status, 0, '生成测试视频失败');
+    const store = new Store(path.join(dir, 'db.json'));
+    store.addRecording({
+      id: 'R1', file: src, mode: 'full', width: 960, height: 540, fps: 30, mime: 'video/webm',
+      ms: 3000, bytes: fs.statSync(src).size, created_at: Date.now(), status: 'done',
+    });
+    const c = new cmp.Compressor({ store, getDir: () => dir, resolveFfmpeg: () => ({ bin: 'ffmpeg', version: 'test', searched: [] }) });
+    const events = [];
+    await new Promise((resolve, reject) => {
+      c.start({ id: 'R1', preset: 'small' }, (ev) => {
+        events.push(ev.type);
+        if (ev.type === 'done') {
+          try {
+            const rec = ev.recording;
+            assert.ok(fs.existsSync(rec.file), '输出文件应存在');
+            assert.strictEqual(rec.mime, 'video/mp4');
+            assert.ok(rec.bytes < ev.source.bytes, '压完必须更小');
+            assert.ok(rec.derivedFrom === 'R1');
+            const probe = spawnSync('ffmpeg', ['-hide_banner', '-i', rec.file], { encoding: 'utf8' });
+            assert.ok(/Video: h264/.test(probe.stderr), '输出应为 H.264');
+            assert.ok(/Audio: aac/.test(probe.stderr), '音轨应转成 AAC');
+            assert.strictEqual(store.getRecording('R1').compressedTo, rec.id);
+            assert.ok(events.includes('progress'), '应有进度事件');
+            resolve();
+          } catch (e) {
+            reject(e);
+          }
+        } else if (ev.type === 'error') {
+          reject(new Error(ev.message + ' ' + (ev.detail || '')));
+        }
+      });
+    });
+    assert.ok(!fs.readdirSync(dir).some((f) => f.endsWith('.part.mp4')), '临时文件要清干净');
+  });
+
+  await test('压缩：任意视频（独立页）走 planPath / start，不写录像索引', async () => {
+    if (!ffmpegOk) {
+      console.log('      \x1b[90m跳过：没有 ffmpeg\x1b[0m');
+      return;
+    }
+    const { spawnSync } = require('child_process');
+    const dir = tmpDir('vf');
+    const outDir = path.join(dir, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    const src = path.join(dir, '外部片子.mp4');
+    const gen = spawnSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=25:duration=2',
+      '-f', 'lavfi', '-i', 'sine=frequency=330:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-c:a', 'aac', src]);
+    assert.strictEqual(gen.status, 0, '生成测试视频失败');
+
+    const store = new Store(path.join(dir, 'db.json'));
+    const c = new cmp.Compressor({ store, getDir: () => dir, resolveFfmpeg: () => ({ bin: 'ffmpeg', version: 'test', searched: [] }) });
+
+    const plan = c.planPath({ file: src, preset: 'std' });
+    assert.strictEqual(plan.ok, true);
+    assert.ok(plan.source.width === 1280 && plan.source.height === 720, '应读出真实分辨率');
+    assert.ok(plan.estimateBytes > 0 && plan.estimateBytes <= plan.source.bytes, '预估不能超过原片');
+
+    let thrown = false;
+    try {
+      c.planPath({ file: path.join(dir, '不存在的视频.mp4'), preset: 'std' });
+    } catch (_) {
+      thrown = true;
+    }
+    assert.ok(thrown, '文件不存在要报错，不能静默返回');
+  });
+
+  await test('压缩：独立压缩输出到指定目录且不改动录制库', async () => {
+    if (!ffmpegOk) {
+      console.log('      \x1b[90m跳过：没有 ffmpeg\x1b[0m');
+      return;
+    }
+    const { spawnSync } = require('child_process');
+    const dir = tmpDir('vf2');
+    const outDir = path.join(dir, '输出');
+    fs.mkdirSync(outDir, { recursive: true });
+    const src = path.join(dir, '访谈.mp4');
+    const gen = spawnSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=2',
+      '-f', 'lavfi', '-i', 'sine=frequency=520:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '16', '-c:a', 'aac', src]);
+    assert.strictEqual(gen.status, 0, '生成测试视频失败');
+
+    const store = new Store(path.join(dir, 'db.json'));
+    const before = (store.listRecordings ? store.listRecordings() : []).length;
+    const c = new cmp.Compressor({ store, getDir: () => dir, resolveFfmpeg: () => ({ bin: 'ffmpeg', version: 'test', searched: [] }) });
+
+    const out = await new Promise((resolve, reject) => {
+      c.start({ file: src, outDir, preset: 'small' }, (ev) => {
+        if (ev.type === 'done') resolve(ev);
+        else if (ev.type === 'error') reject(new Error(ev.message + ' ' + (ev.detail || '')));
+      });
+    });
+    assert.ok(fs.existsSync(out.file), '输出文件应存在');
+    assert.strictEqual(path.dirname(out.file), outDir, '应落在指定目录');
+    assert.ok(/访谈-compressed\.mp4$/.test(out.file), '输出命名应带 -compressed');
+    assert.ok(out.bytes < out.source.bytes, '压完必须更小');
+    assert.ok(out.ratio > 0.3, '1080p 降到 480p 应有明显收益');
+    const after = (store.listRecordings ? store.listRecordings() : []).length;
+    assert.strictEqual(after, before, '独立压缩不应写入录像索引');
+    const probe = spawnSync('ffmpeg', ['-hide_banner', '-i', out.file], { encoding: 'utf8' });
+    assert.ok(/Video: h264/.test(probe.stderr) && /480/.test(probe.stderr), '应为 480p 的 H.264');
+    assert.ok(!fs.readdirSync(outDir).some((f) => f.endsWith('.part.mp4')), '临时文件要清干净');
+  });
+
+  /* ---------------- 性能回归（卡顿修复护栏） ---------------- */
+  await test('性能：1 万文件建索引 <300ms（原为 9s 级 O(F²) 查找）', () => {
+    const dir = tmpDir('idx');
+    const s2 = new Store(path.join(dir, 'db.json'));
+    const rows = Array.from({ length: 10000 }, (_, i) => ({
+      path: `C:\\Users\\demo\\Desktop\\f_${i}.txt`,
+      name: `f_${i}.txt`,
+      ext: 'txt',
+      size: i,
+      mtime: Date.now() - i,
+    }));
+    const t0 = Date.now();
+    s2.upsertFiles(rows);
+    const upsertMs = Date.now() - t0;
+    const t1 = Date.now();
+    for (let i = 0; i < 10000; i += 1) s2.findFileByPath(`C:\\Users\\demo\\Desktop\\f_${i}.txt`);
+    const lookupMs = Date.now() - t1;
+    assert.strictEqual(s2.data.files.length, 10000);
+    assert(upsertMs < 300, `批量索引 ${upsertMs}ms 超过 300ms`);
+    assert(lookupMs < 60, `1 万次路径查找 ${lookupMs}ms 超过 60ms`);
+    console.log(`      \x1b[90mindex(1万) ${upsertMs}ms · lookup(1万) ${lookupMs}ms\x1b[0m`);
+  });
+
+  await test('性能：1 万文件搜索 <200ms，且不重复把 OCR 文本小写化', () => {
+    const dir = tmpDir('srch');
+    const s3 = new Store(path.join(dir, 'db.json'));
+    const ocr = '会议纪要 报销 发票 项目 周报 客户 合同 '.repeat(50);
+    const rows = Array.from({ length: 10000 }, (_, i) => ({
+      path: `C:\\d\\f_${i}.png`,
+      name: `f_${i}.png`,
+      ext: 'png',
+      size: 1,
+      mtime: 1,
+      ocr_text: ocr,
+    }));
+    s3.upsertFiles(rows);
+    for (let i = 0; i < 20000; i += 1) s3.data.members.push({ category_id: (i % 10) + 1, file_id: (i % 10000) + 1 });
+    for (let i = 0; i < 10; i += 1) s3.data.categories.push({ id: i + 1, name: '分类' + i, parent_id: null });
+    search(s3, '发票');
+    const t0 = Date.now();
+    const hits = search(s3, '发票');
+    const ms = Date.now() - t0;
+    assert(hits.length > 0);
+    assert(ms < 200, `1 万文件搜索 ${ms}ms 超过 200ms`);
+    console.log(`      \x1b[90msearch(1万, 2.5KB OCR) ${ms}ms\x1b[0m`);
+  });
+
+  await test('索引裁剪：只清磁盘上确实消失的文件，不误删子目录与截图行', () => {
+    const dir = tmpDir('prune');
+    const rootDir = path.join(dir, 'Desktop');
+    fs.mkdirSync(path.join(rootDir, 'sub'), { recursive: true });
+    const keepTop = path.join(rootDir, 'keep.txt');
+    const goneTop = path.join(rootDir, 'gone.txt');
+    const inSub = path.join(rootDir, 'sub', 'deep.txt');
+    write(keepTop, 'k');
+    write(inSub, 'd');
+    const s4 = new Store(path.join(dir, 'db.json'));
+    s4.upsertFiles([
+      { path: keepTop, name: 'keep.txt', ext: 'txt', size: 1, mtime: 1 },
+      { path: goneTop, name: 'gone.txt', ext: 'txt', size: 1, mtime: 1 },
+      { path: inSub, name: 'deep.txt', ext: 'txt', size: 1, mtime: 1 },
+    ]);
+    s4.upsertFile({ path: path.join(dir, 'shot.png'), name: 'shot.png', ext: 'png', size: 1, mtime: 1, source_type: 'screenshot' });
+    // 深度 0 扫描：只看到 keep.txt
+    const r = s4.pruneMissingUnder(rootDir, new Set([keepTop.toLowerCase()]));
+    assert.strictEqual(r.removed, 1, '只应清掉确实不存在的 gone.txt');
+    assert(s4.findFileByPath(keepTop), '存在文件不能被裁剪');
+    assert(s4.findFileByPath(inSub), '未扫描到的子目录文件不能被裁剪');
+    assert(s4.findFileByPath(path.join(dir, 'shot.png')), '截图索引不能被裁剪');
+  });
+
+  await test('落盘：flush() 异步写完后新实例能读到全部数据', async () => {
+    const dir = tmpDir('flush');
+    const file = path.join(dir, 'db.json');
+    const s5 = new Store(file);
+    s5.upsertFiles([{ path: 'C:\\a.txt', name: 'a.txt', ext: 'txt', size: 1, mtime: 1 }]);
+    s5.setOcrText(s5.findFileByPath('C:\\a.txt').id, '发票 号码');
+    await s5.flush();
+    const s6 = new Store(file);
+    assert.strictEqual(s6.data.files.length, 1, '异步落盘后应能读回');
+    assert.strictEqual(s6.lowerOcrOf(s6.findFileByPath('C:\\a.txt')), '发票 号码', '小写缓存应可重建');
+  });
+
+  await test('落盘：写盘期间产生的新改动会再写一轮，不丢', async () => {
+    const dir = tmpDir('flush2');
+    const file = path.join(dir, 'db.json');
+    const s7 = new Store(file);
+    s7.upsertFile({ path: 'C:\\one.txt', name: 'one.txt', ext: 'txt', size: 1, mtime: 1 });
+    const p = s7.flush();
+    s7.upsertFile({ path: 'C:\\two.txt', name: 'two.txt', ext: 'txt', size: 1, mtime: 1 });
+    await p;
+    await s7.flush();
+    const s8 = new Store(file);
+    assert.strictEqual(s8.data.files.length, 2, '写盘期间的改动被吞掉了');
+  });
+
+  await test('历史裁剪：批次与操作行有上限，且保留"上一次整理"可撤销', () => {
+    const dir = tmpDir('hist');
+    const s9 = new Store(path.join(dir, 'db.json'));
+    const journalDir = path.join(dir, 'journals');
+    fs.mkdirSync(journalDir, { recursive: true });
+    const ids = [];
+    let oldest = null;
+    for (let i = 0; i < 45; i += 1) {
+      const b = s9.createBatch({ mode: 'move', ruleSnapshot: {} });
+      ids.push(b.id);
+      s9.addOperation({ batch_id: b.id, src_path: 'C:\\x' + i, dst_path: 'C:\\y' + i, op_type: 'move', status: 'done' });
+      fs.writeFileSync(path.join(journalDir, b.id + '.json'), '{}');
+      if (i === 0) {
+        // 最老的一批先标成"上一次整理"（真实时序：执行完才写 config），后续裁剪必须保住它
+        oldest = b.id;
+        s9.setConfig({ lastOrganizeBatch: oldest });
+      }
+    }
+    s9.pruneHistory({ keepBatchId: oldest });
+    const r = s9.pruneHistory({ keepBatchId: oldest });
+    assert(s9.data.batches.length <= 41, `批次数应被裁剪，实际 ${s9.data.batches.length}`);
+    assert(s9.data.batches.some((b) => b.id === oldest), '"上一次整理"批次不能被裁掉');
+    assert(s9.data.operations.every((o) => s9.data.batches.some((b) => b.id === o.batch_id)), '操作行必须属于保留下来的批次');
+    assert(s9.data.batches.length < 45, '创建过程就应该开始裁剪，不能攒到 45 个');
+    const keptIds = new Set(s9.data.batches.map((b) => b.id));
+    const prunedId = ids.find((id) => !keptIds.has(id));
+    assert(prunedId, '应至少裁掉一个批次');
+    assert(!fs.existsSync(path.join(journalDir, prunedId + '.json')), '被裁批次的 journal 应一并清理');
+    assert(fs.existsSync(path.join(journalDir, oldest + '.json')), '保留批次的 journal 不能删');
+    assert(typeof r.batches === 'number', '返回值契约：{ batches, ops }');
+  });
+
   /* ---------------- 汇总 ---------------- */
   const total = results.length;
   const passed = total - failed;

@@ -1,7 +1,7 @@
 {
   "name": "deskflow",
-  "version": "1.14.1",
-  "description": "DeskFlow 桌面效率工作台 - 可逆文件整理 + 截图 OCR 索引 + 屏幕录制",
+  "version": "1.16.2",
+  "description": "DeskFlow 桌面效率工作台 - 可逆文件整理 + 截图 OCR 索引 + 屏幕录制 + 独立视频压缩 + 稳滚动长截图",
   "main": "src/main/index.js",
   "author": "DeskFlow",
   "license": "MIT",
@@ -30,8 +30,18 @@
       "src/**/*",
       "assets/**/*",
       "package.json",
+      "!assets/ffmpeg/**",
       "node_modules/@noble/**/*",
       "node_modules/fix-webm-duration/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "assets/ffmpeg",
+        "to": "ffmpeg",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "compression": "maximum",
     "win": {

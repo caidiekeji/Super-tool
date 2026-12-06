@@ -2,12 +2,12 @@
 const fs = require('fs');
 const path = require('path');
 const { nativeImage } = require('electron');
-const { findOverlap, Stitcher } = require('./scroll-stitch');
+const { findOverlap, Stitcher, rowSignature, rowDiff } = require('./scroll-stitch');
 
 const MAX_FRAMES = 90;
 const MAX_HEIGHT = 20000;
 const INTERVAL = 380;
-const INTERVAL_FAST = 160;
+const INTERVAL_FAST = 140;
 const MATCH_THRESHOLD = 14;
 
 function meanLuma(buf) {
@@ -48,6 +48,11 @@ class ScrollSession {
     this.skew = 0;
     this.warned = false;
     this.lastAdded = 0;
+    this.prevSig = null;
+    this.pending = null; // 首帧先压着：等算出吸顶/固定底栏，裁掉这两条再入图
+    this.staticTop = 0;
+    this.staticBottom = 0;
+    this.lastWork = 0;
     this.width = this.rect.w;
     this.height = this.rect.h;
     // 4K 宽度下 2 万行会占 300MB+，按总像素预算收紧，避免拼接把内存打满
@@ -70,7 +75,10 @@ class ScrollSession {
       this.timer = null;
       await this.tick();
       if (this.stopped || this.finished) return;
-      this._schedule(this.lastAdded > this.height * 0.5 ? INTERVAL_FAST : INTERVAL);
+      // 一帧里滚了超过 20% 屏高说明用户在快速滚，缩短间隔；抓帧本身慢就放宽，别让主线程排满
+      const fast = this.lastAdded > (this.height - this.staticTop - this.staticBottom) * 0.2;
+      const delay = Math.max(fast ? INTERVAL_FAST : INTERVAL, Math.min(600, this.lastWork * 0.8));
+      this._schedule(delay);
     }, delay);
     if (this.timer.unref) this.timer.unref();
   }
@@ -81,22 +89,32 @@ class ScrollSession {
     const idx = this.frames.length;
     const file = path.join(this.dir, `frame-${String(idx).padStart(3, '0')}.png`);
     try {
-      const ok = await this.capture(file);
+      const tWork = Date.now();
+      const got = await this.capture(file);
       if (this.stopped) return;
-      if (!ok || !fs.existsSync(file)) {
+      if (!got) {
         this.failures += 1;
         if (this.failures >= 3) this._fail(new Error('滚动过程中连续抓屏失败'));
         return;
       }
       this.failures = 0;
-      const img = nativeImage.createFromPath(file);
+      // 抓屏回调可能直接返回 nativeImage（内存位图），也可能只写了个 PNG 落盘；
+      // 前者省掉 PNG 编解码，后者保持对旧抓屏宿主的兼容
+      let img = got && typeof got === 'object' && typeof got.getSize === 'function' ? got : null;
+      if (!img) {
+        if (!fs.existsSync(file)) {
+          this.failures += 1;
+          if (this.failures >= 3) this._fail(new Error('滚动过程中连续抓屏失败'));
+          return;
+        }
+        img = nativeImage.createFromPath(file);
+        try {
+          fs.unlinkSync(file);
+        } catch (_) {}
+      }
       if (!img || img.isEmpty()) throw new Error('帧图片解码失败');
       const size = img.getSize();
       const buf = img.toBitmap();
-      // 帧用完即删，不在磁盘上留一堆 PNG
-      try {
-        fs.unlinkSync(file);
-      } catch (_) {}
 
       // 帧尺寸变了（缩放/窗口跨屏/显示器切换）：拼进去只会错位，直接跳过
       if (this.stitcher && (size.width !== this.width || size.height !== this.height)) {
@@ -109,6 +127,7 @@ class ScrollSession {
         this._consumeFrame(buf);
       }
 
+      this.lastWork = Date.now() - tWork;
       this.onProgress(this.frames.length, this.estimatedHeight(), this.hint());
       if (this.frames.length >= MAX_FRAMES || this.estimatedHeight() >= this.maxHeight) {
         this.onProgress(this.frames.length, this.estimatedHeight(), '已达到最大长度，正在拼接');
@@ -126,31 +145,87 @@ class ScrollSession {
     }
   }
 
-  /** 把一帧接到长图上；接不上时记 miss，但不改变已拼内容 */
-  _consumeFrame(buf) {
-    if (!this.stitcher) {
-      this.firstMean = meanLuma(buf);
-      this.stitcher = new Stitcher(this.width, this.height, this.maxHeight);
-      this.stitcher.addFirst(buf);
-      this.frames.push({ append: 0 });
+  /**
+   * 估计吸顶栏 / 固定底栏：和上一帧逐行比，连续没变的行就是「钉在屏幕上」的。
+   * 只认前后两端、且最多各占屏高 35%，避免把内容里的大片留白误当固定栏。
+   */
+  _updateStatic(sig) {
+    const prev = this.prevSig;
+    this.prevSig = sig;
+    if (!prev || prev.rows !== sig.rows) {
+      this.staticTop = 0;
+      this.staticBottom = 0;
       return;
     }
+    const h = sig.rows;
+    const rows = [];
+    let changedCount = 0;
+    for (let y = 0; y < h; y += 1) {
+      const same = rowDiff(prev, sig, y, y, sig.buckets) <= 2;
+      rows.push(same);
+      if (!same) changedCount += 1;
+    }
+    // 整屏没变：用户没滚（或到底了），固定栏不变，别把整屏当成两条固定带
+    if (changedCount < Math.max(4, h * 0.02)) return;
+    let top = 0;
+    while (top < h * 0.35 && rows[top]) top += 1;
+    let bottom = 0;
+    while (bottom < h * 0.35 && rows[h - 1 - bottom]) bottom += 1;
+    if (top < 6) top = 0;
+    if (bottom < 6) bottom = 0;
+    // 不做平滑：连续两帧逐行比对出来的连续未变段已经是硬证据，
+    // 平滑会让首帧裁切时用上「还没收敛」的估计值，把 16 行吸顶栏永久留在长图开头
+    this.staticTop = top;
+    this.staticBottom = bottom;
+  }
+
+  /** 把一帧接到长图上；接不上时记 miss，但不改变已拼内容 */
+  _consumeFrame(buf) {
+    const sig = rowSignature(buf, this.width, this.height);
+    this._updateStatic(sig);
+    const top = Math.min(this.staticTop, Math.floor(this.height * 0.35));
+    const bottom = Math.min(this.staticBottom, Math.floor(this.height * 0.35));
+    const content = this.height - top - bottom;
+    if (!this.stitcher) {
+      if (this.firstMean == null) this.firstMean = meanLuma(buf);
+      // 首帧先压着不拼：等第二帧比出吸顶栏/固定底栏，否则这两条会被永久烙在长图开头，
+      // 后面每一帧的「长图底行 ↔ 新帧底行」对应关系都会被它们顶偏
+      if (!this.pending) {
+        this.pending = buf;
+        this.frames.push({ append: 0 });
+        return;
+      }
+      this.stitcher = new Stitcher(this.width, this.height, this.maxHeight);
+      this.stitcher.addFirst(this.pending, top, this.height - bottom);
+      this.pending = null;
+      this.frames.push({ append: 0 });
+    }
+
     const tailH = Math.min(this.stitcher.height, this.height);
     const tail = this.stitcher.tailRows(tailH);
-    const r = findOverlap(tail, tailH, buf, this.width, this.height, { threshold: MATCH_THRESHOLD });
+    const r = findOverlap(tail, tailH, buf, this.width, this.height, {
+      threshold: MATCH_THRESHOLD,
+      topFixed: top,
+      bottomFixed: bottom,
+      nextSig: sig,
+    });
     if (!r.overlap) {
       this.lastAdded = 0;
       this.misses += 1;
-      this._warnIfSlow();
+      this._warnIfSlow(r.ambiguous);
       return;
     }
-    const rows = this.height - r.overlap;
-    // 重叠就等于整帧：页面没动（到底了 / 手指没滚），不算失败也不算新增
+    if (process.env.SCROLL_DEBUG) {
+      console.log('[scroll]', { frame: this.frames.length, top, bottom, content, overlap: r.overlap, score: Math.round(r.score) });
+    }
+    const rows = content - r.overlap;
+    // 重叠就等于整屏内容：页面没动（到底了 / 手指没滚）
     if (rows < 2) {
       this.misses = 0;
       return;
     }
-    const added = this.stitcher.appendBottom(buf, rows);
+    // 只追加内容区里「还没进过长图」的那一段：吸顶栏与固定底栏永远不复制进长图
+    const added = this.stitcher.appendRange(buf, top + r.overlap, this.height - bottom);
     this.lastAdded = added;
     if (added > 0) {
       this.frames.push({ append: added });
@@ -158,10 +233,14 @@ class ScrollSession {
     }
   }
 
-  _warnIfSlow() {
+  _warnIfSlow(ambiguous) {
+    this.ambiguousHits = (this.ambiguousHits || 0) + (ambiguous ? 1 : 0);
     if (this.misses >= 4 && !this.warned) {
       this.warned = true;
-      this.onProgress(this.frames.length, this.estimatedHeight(), '滚动有点快，可能有几行没接上，可以放慢一点');
+      const msg = this.ambiguousHits >= 2
+        ? '页面里有大片重复内容（表格/代码行），有几帧不敢硬拼；可以滚动慢一点，一屏一屏来'
+        : '滚动有点快，可能有几行没接上，可以放慢一点';
+      this.onProgress(this.frames.length, this.estimatedHeight(), msg);
     }
   }
 

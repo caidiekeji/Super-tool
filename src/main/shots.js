@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { recognize } = require('./ocr');
+const { nativeImage } = require('electron');
 
 function newShotId() {
   const t = Date.now().toString(36).toUpperCase();
@@ -51,6 +52,11 @@ class ShotService {
     fs.mkdirSync(dir, { recursive: true });
     const original = path.join(dir, 'original.png');
     fs.writeFileSync(original, buffer);
+    // 列表用缩略图：4K 原图逐张解码会让截图页滚动掉帧，这里一次性生成 320px 版本
+    try {
+      const img = nativeImage.createFromBuffer(buffer);
+      if (img && !img.isEmpty()) fs.writeFileSync(path.join(dir, 'thumb.png'), img.resize({ width: 320 }).toPNG());
+    } catch (_) {}
     fs.writeFileSync(path.join(dir, 'layers.json'), JSON.stringify({ version: 1, layers: [] }, null, 2), 'utf8');
 
     const fileRow = this.store.upsertFile({
@@ -166,13 +172,17 @@ class ShotService {
     return this.store
       .listShots({ limit, source })
       .map((s) => {
-        const m = this.manifestOf(s.id) || {};
+        // manifest 的内容在入库时已镜像到 shots 行，列表不再逐条同步读 200 个 manifest.json
+        const dir = this.dirOf(s.id);
+        const original = path.join(dir, 'original.png');
+        const thumb = path.join(dir, 'thumb.png');
         return Object.assign({}, s, {
-          ocr_status: m.ocr_status || s.ocr_status,
-          layers_ref: m.layers_ref,
-          original: path.join(this.dirOf(s.id), 'original.png'),
-          flat: path.join(this.dirOf(s.id), 'flat.webp'),
-          exists: fs.existsSync(path.join(this.dirOf(s.id), 'original.png')),
+          ocr_status: s.ocr_status || 'pending',
+          layers_ref: s.layers_ref || 'layers.json',
+          original,
+          thumb: fs.existsSync(thumb) ? thumb : original,
+          flat: path.join(dir, 'flat.webp'),
+          exists: fs.existsSync(original),
         });
       });
   }

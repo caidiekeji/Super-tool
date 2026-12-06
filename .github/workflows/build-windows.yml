@@ -41,6 +41,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Fetch ffmpeg (verified)
+        run: node tools/fetch-ffmpeg.js
+
       - name: Unit tests
         run: npm test
 
