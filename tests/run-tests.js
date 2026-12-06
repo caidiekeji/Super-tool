@@ -1030,6 +1030,28 @@ function write(p, content) {
     assert(typeof r.batches === 'number', '返回值契约：{ batches, ops }');
   });
 
+  await test('截图检索：按 OCR 文字筛历史，且不误伤没识别过的截图', () => {
+    const dir = tmpDir('shot-search');
+    const st = new Store(path.join(dir, 'db.json'));
+    const f1 = st.upsertFile({ path: 'C:\\a\\shot1.png', name: 'shot1.png', ext: 'png', size: 10, mtime: 1, source_type: 'screenshot' });
+    st.setOcrText(f1.id, '登录失败 invalid credentials 401');
+    const f2 = st.upsertFile({ path: 'C:\\a\\shot2.png', name: 'shot2.png', ext: 'png', size: 10, mtime: 2, source_type: 'screenshot' });
+    st.setOcrText(f2.id, '季度报表 汇总');
+    const f3 = st.upsertFile({ path: 'C:\\a\\shot3.png', name: 'shot3.png', ext: 'png', size: 10, mtime: 3, source_type: 'screenshot' });
+    st.addShot({ id: 's1', file_id: f1.id, source: 'region', at: 1, name: 'shot1.png' });
+    st.addShot({ id: 's2', file_id: f2.id, source: 'region', at: 2, name: 'shot2.png' });
+    st.addShot({ id: 's3', file_id: f3.id, source: 'fullscreen', at: 3, name: 'shot3.png' });
+
+    const hit = st.listShots({ query: 'login creden' });
+    assert.strictEqual(hit.length, 0, '跨词的非连续片段不应命中');
+    assert.strictEqual(st.listShots({ query: '401' }).length, 1, '英文数字应能命中');
+    assert.strictEqual(st.listShots({ query: '报表' }).length, 1, '中文应能命中');
+    assert.strictEqual(st.listShots({ query: '报表 季度' }).length, 1, '多词应同时满足');
+    assert.strictEqual(st.listShots({ query: 'shot3' }).length, 1, '文件名也参与匹配');
+    assert.strictEqual(st.listShots({ query: '' }).length, 3, '空查询返回全部');
+    assert.strictEqual(st.listShots({ query: '401', source: 'fullscreen' }).length, 0, '来源筛选与文字筛选应同时生效');
+  });
+
   /* ---------------- 汇总 ---------------- */
   const total = results.length;
   const passed = total - failed;

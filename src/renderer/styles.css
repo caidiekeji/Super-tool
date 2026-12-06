@@ -1408,6 +1408,23 @@ kbd.hk.warn, kbd.hk.bad { font-size: var(--fs-micro); }
 .toast.ok { border-left-color: var(--ok); }
 .toast.warn { border-left-color: var(--warn); }
 .toast.err, .toast.danger { border-left-color: var(--danger); }
+/* 失败提示要和"保存成功"长得不一样：左侧红条之外，底色也带一点危险色，
+   否则在角落一闪而过时用户根本分不出这是报错 */
+.toast.danger, .toast.err {
+  border-color: var(--danger-soft);
+  background: var(--danger-soft);
+}
+.toast.danger b, .toast.err b { color: var(--danger); }
+
+/* 危险操作确认框里的正文块：后果说明放在这里，与普通说明区分开 */
+.danger-note { color: var(--text-2); line-height: 1.75; font-size: var(--fs-meta); }
+.danger-note b { color: var(--danger); font-weight: 600; }
+.danger-note .num { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
+
+/* 列表加载失败：与"还没有内容"的空白态必须区分开，并给一个重试入口 */
+.empty.err { color: var(--text-2); }
+.empty.err svg, .empty.err p { color: var(--danger); }
+.empty.err .btn { margin-top: var(--sp-2); pointer-events: auto; }
 .toast.out { animation: toast-out var(--dur-2) var(--ease) forwards; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }

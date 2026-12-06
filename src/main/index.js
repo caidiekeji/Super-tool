@@ -429,6 +429,56 @@ function listWindowRects(excludePid) {
 }
 
 /**
+ * 某一屏幕坐标下的 UI 元素矩形（物理像素），由内向外最多 5 层。
+ * 走 UI Automation：能拿到按钮/输入框/表格这类控件边界，窗口级识别给不了。
+ * 单次调用要起一次 PowerShell（100~300ms），所以只在指针停稳后按需调用，
+ * 结果在主进程按坐标做短缓存；任何失败都返回空数组，绝不影响截图主流程。
+ */
+const elementRectCache = new Map();
+function listElementRects(physX, physY) {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  const key = physX + ',' + physY;
+  const hit = elementRectCache.get(key);
+  if (hit && Date.now() - hit.at < 1200) return Promise.resolve(hit.rects);
+  const script = nativeScript('uielements.ps1');
+  if (!fs.existsSync(script)) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-X', String(physX), '-Y', String(physY)],
+      { windowsHide: true, timeout: 2500, maxBuffer: 512 * 1024 },
+      (err, stdout) => {
+        if (err) return resolve([]);
+        let rects = [];
+        try {
+          const text = String(stdout || '').replace(/^\uFEFF/, '').trim();
+          const start = text.indexOf('[');
+          const end = text.lastIndexOf(']');
+          const raw = start >= 0 && end > start ? JSON.parse(text.slice(start, end + 1)) : JSON.parse(text || '[]');
+          const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
+          rects = arr
+            .map((r) => ({
+              x: Number(r.x) || 0,
+              y: Number(r.y) || 0,
+              w: Number(r.w) || 0,
+              h: Number(r.h) || 0,
+              name: String(r.name || ''),
+              type: String(r.type || ''),
+            }))
+            .filter((r) => r.w >= 8 && r.h >= 8);
+        } catch (_) {
+          rects = [];
+        }
+        // 只留最近 80 个点，避免长截图会话里无限增长
+        if (elementRectCache.size > 80) elementRectCache.clear();
+        elementRectCache.set(key, { at: Date.now(), rects });
+        resolve(rects);
+      }
+    );
+  });
+}
+
+/**
  * 常驻抓屏宿主：把"一次截图起一个 powershell"改成"一直开着一个"。
  * 冷启动 + Add-Type + GDI+ 装载是 1~2 秒延迟的大头，去掉它之后单次只剩 BitBlt + PNG 编码。
  */
@@ -1280,7 +1330,7 @@ function openEditor(shotId) {
 
 /* ------------------------- 钉图 ------------------------- */
 
-function createPinWindow({ imagePath, width, height }) {
+function createPinWindow({ imagePath, width, height, text }) {
   /* 钉图必须 1:1：以前把宽度硬截到 460px，宽图会被整体缩小，看起来"一钉就变小"。
      现在按图片的逻辑尺寸（物理像素 / 缩放比）铺开，只在超过工作区 80% 时才等比收缩。 */
   let cursor = { x: 0, y: 0 };
@@ -1339,7 +1389,9 @@ function createPinWindow({ imagePath, width, height }) {
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.loadFile(path.join(__dirname, '..', 'renderer', 'pin.html'), {
-    query: { src: imagePath, w: String(logicalW), h: String(logicalH), scale: String(scale), hk: hotkeyLabel(hotkeyStatus().pin.accel) },
+    query: text
+      ? { kind: 'text', text: encodeURIComponent(text), w: String(logicalW), h: String(logicalH) }
+      : { src: imagePath, w: String(logicalW), h: String(logicalH), scale: String(scale), hk: hotkeyLabel(hotkeyStatus().pin.accel) },
   });
   pinWindows.add(win);
   win.on('closed', () => pinWindows.delete(win));
@@ -3826,6 +3878,27 @@ function registerIpc() {
     return ok({});
   });
   // 钉图缩放：保持图片比例改窗口大小（窗口本身不缩放画面，1px 对 1px 最清晰）
+  ipcMain.handle('pin:copyText', (e, text) => {
+    try {
+      clipboard.writeText(String(text || ''));
+      return ok({});
+    } catch (err) {
+      return { ok: false, error: String(err && err.message) };
+    }
+  });
+
+  ipcMain.handle('pin:text', (e, text) => {
+    const t = String(text || '').trim();
+    if (!t) return { ok: false, error: '没有可贴的文字' };
+    if (t.length > 20000) return { ok: false, error: '文字太长（上限 2 万字）' };
+    try {
+      const win = createPinWindow({ text: t, width: 320, height: 120 });
+      return ok({ id: win.id });
+    } catch (err) {
+      return { ok: false, error: String(err && err.message) };
+    }
+  });
+
   ipcMain.handle('pin:zoom', (e, { zoom, baseW, baseH }) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     if (!win || win.isDestroyed()) return ok({});
@@ -3858,6 +3931,36 @@ function registerIpc() {
   ipcMain.handle('scroll:start', async (_e, payload) => startScrollCapture(payload));
   ipcMain.handle('scroll:done', async () => finishScroll());
   ipcMain.handle('scroll:cancel', async () => cancelScroll());
+  ipcMain.handle('overlay:elements', async (_e, pt) => {
+    try {
+      const d = overlayDisplay;
+      if (!overlayWindow || !d || !pt) return ok({ rects: [] });
+      const scale = d.scaleFactor || 1;
+      const originX = Math.round(d.bounds.x * scale);
+      const originY = Math.round(d.bounds.y * scale);
+      const physX = Math.round(originX + (Number(pt.x) || 0) * scale);
+      const physY = Math.round(originY + (Number(pt.y) || 0) * scale);
+      const raw = await listElementRects(physX, physY);
+      const cssW = d.size.width;
+      const cssH = d.size.height;
+      const rects = [];
+      for (const r of raw) {
+        const x = (r.x - originX) / scale;
+        const y = (r.y - originY) / scale;
+        const w = r.w / scale;
+        const h = r.h / scale;
+        if (w < 8 || h < 8) continue;
+        if (x >= cssW - 1 || y >= cssH - 1 || x + w <= 1 || y + h <= 1) continue;
+        // 整屏大小的元素（桌面、窗口根节点）没有吸附价值，交给窗口级识别
+        if (w >= cssW - 6 && h >= cssH - 6) continue;
+        rects.push({ x, y, w, h, name: r.name.slice(0, 40), type: r.type.replace('ControlType.', '') });
+      }
+      return ok({ rects });
+    } catch (e) {
+      return ok({ rects: [] });
+    }
+  });
+
   ipcMain.handle('overlay:windows', async () => {
     try {
       const d = overlayDisplay;
@@ -3965,6 +4068,23 @@ function registerIpc() {
       } else if (p.action === 'pin') {
         createPinWindow({ imagePath: path.join(shotService.dirOf(shot.id), 'original.png'), width: p.width, height: p.height });
         notify('已钉在桌面', 'Ctrl+Alt+P 切换鼠标穿透');
+      } else if (p.action === 'archive') {
+        const a = p.archive || {};
+        const original = path.join(shotService.dirOf(shot.id), 'original.png');
+        if (a.kind === 'cat') {
+          const cid = Number(a.id);
+          if (!store.getCategory(cid)) throw new Error('分类不存在');
+          store.addMember(cid, shot.file_id);
+          notify('已归档到分类', store.categoryPath(cid) || '分类');
+        } else if (a.kind === 'board') {
+          const b = boards.get(a.id);
+          if (!b) throw new Error('格子不存在');
+          const r = boards.addItems(b.id, [original]);
+          if (!r || r.ok === false) throw new Error((r && r.error) || '加入格子失败');
+          notify('已放进桌面格子', b.name || '格子');
+        } else {
+          throw new Error('没有指定归档目标');
+        }
       } else if (p.action === 'edit') {
         openEditor(shot.id);
       } else {
@@ -4309,6 +4429,29 @@ function registerIpc() {
   });
 
   /* ---- 桌面格子（只做入口，不动文件） ---- */
+  ipcMain.handle('archive:targets', () => {
+    const cats = store.listCategories().map((c) => ({
+      id: c.id,
+      name: c.name,
+      path: store.categoryPath(c.id),
+      count: store.membersOf(c.id).length,
+    }));
+    let brds = [];
+    try {
+      brds = boards.all().map((b) => {
+        let count = 0;
+        try {
+          const r = boards.entries(b);
+          count = (r && r.entries && r.entries.length) || 0;
+        } catch (_) {}
+        return { id: b.id, name: b.name, count };
+      });
+    } catch (_) {
+      brds = [];
+    }
+    return ok({ categories: cats, boards: brds });
+  });
+
   ipcMain.handle('boards:list', () => {
     const list = boards.all().map((b) => {
       const r = boards.entries(b);

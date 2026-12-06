@@ -71,6 +71,9 @@ contextBridge.exposeInMainWorld('api', {
   pinToggleThrough: (flag) => ipcRenderer.invoke('pin:toggleThrough', flag),
   pinClose: () => ipcRenderer.invoke('pin:close'),
   pinCopy: (p) => ipcRenderer.invoke('pin:copy', p),
+  pinCopyText: (t) => ipcRenderer.invoke('pin:copyText', t),
+  pinText: (t) => ipcRenderer.invoke('pin:text', t),
+  archiveTargets: () => ipcRenderer.invoke('archive:targets'),
   pinSetAlwaysOnTop: (flag) => ipcRenderer.invoke('pin:setAlwaysOnTop', flag),
   pinZoom: (opts) => ipcRenderer.invoke('pin:zoom', opts),
 
@@ -123,6 +126,7 @@ contextBridge.exposeInMainWorld('api', {
   overlayImageData: () => ipcRenderer.invoke('overlay:imageData'),
   overlayPull: () => ipcRenderer.invoke('overlay:pull'),
   overlayWindows: () => ipcRenderer.invoke('overlay:windows'),
+  overlayElements: (pt) => ipcRenderer.invoke('overlay:elements', pt),
   scrollStart: (payload) => ipcRenderer.invoke('scroll:start', payload),
   scrollDone: () => ipcRenderer.invoke('scroll:done'),
   scrollCancel: () => ipcRenderer.invoke('scroll:cancel'),

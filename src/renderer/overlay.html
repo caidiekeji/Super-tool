@@ -138,7 +138,8 @@
       position: absolute;
       right: 0;
       bottom: calc(100% + 6px);
-      min-width: 148px;
+      min-width: 178px;
+      max-width: 262px;
       padding: 4px;
       border-radius: 8px;
       background: #fff;
@@ -146,6 +147,11 @@
       z-index: 11;
     }
     #tbMoreMenu.open { display: block; }
+    #archiveList { display: none; max-height: 268px; overflow-y: auto; overflow-x: hidden; margin-top: 3px; padding-top: 3px; border-top: 1px solid #eef0f4; }
+    #archiveList.open { display: block; }
+    .tb-mi .n { margin-left: auto; padding-left: 10px; color: #8a93a3; font-size: 11px; }
+    .tb-mi > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tb-mi.dim { color: #98a1b0; cursor: default; }
     .tb-mi {
       display: flex;
       align-items: center;
@@ -298,7 +304,7 @@
     <script src="sprite.js"></script>
     <img id="bg" alt="" />
     <canvas id="cv"></canvas>
-    <div id="hint">拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消</div>
+    <div id="hint">拖动框选区域 · Enter 完成 · , / . 回看上一个选区 · Esc 取消</div>
     <div id="capInfo"></div>
     <div id="sizeTip"></div>
     <div id="loupe" class="hide"><canvas id="loupeCv"></canvas></div>
@@ -377,6 +383,8 @@
       <button class="tb-btn" id="tbMore" title="更多操作"><svg viewBox="0 0 24 24"><use href="#t-more" /></svg></button>
       <div id="tbMoreMenu">
         <button class="tb-mi" id="tbEdit" data-more="edit"><svg viewBox="0 0 24 24"><use href="#t-edit" /></svg>在编辑器继续标注</button>
+        <button class="tb-mi" id="tbArchive">归档到分类 / 格子</button>
+        <div id="archiveList"></div>
       </div>
       <span class="tb-sep"></span>
       <button class="tb-btn close" id="tbCancel" title="取消 (Esc)"><svg viewBox="0 0 24 24"><use href="#t-close" /></svg></button>
@@ -475,6 +483,11 @@
         active: -1,
       };
       let winRects = [];
+      /* 元素级识别：窗口内部再细一层的控件矩形（按钮/输入框/表格）。
+         指针停稳 180ms 才去问主进程，避免拖动时每个 move 都起一次 PowerShell。 */
+      let hoverEl = null;
+      let elTimer = 0;
+      let elPoint = null;
 
       // 用"实际显示的宽高"换算，而不是 innerWidth：万一窗口被系统压缩，
       // 我们把图按 1:1 摆上去裁掉多余部分，这里仍然是准确的像素换算
@@ -597,6 +610,31 @@
               ctx.fillStyle = '#fff';
               ctx.textBaseline = 'middle';
               ctx.fillText(label, lx + 8, ly + 12, tw - 16);
+            }
+            ctx.restore();
+          }
+          const he = hoverEl;
+          if (he && !shotFailed) {
+            // 元素级：细一档的框 + 类型名，和窗口的 2px 蓝框区分开
+            ctx.clearRect(he.x, he.y, he.w, he.h);
+            ctx.save();
+            ctx.strokeStyle = '#4c6bf5';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 2]);
+            ctx.strokeRect(he.x + 0.5, he.y + 0.5, Math.max(1, he.w - 1), Math.max(1, he.h - 1));
+            ctx.setLineDash([]);
+            const tag = String(he.name || he.type || '').slice(0, 24);
+            if (tag) {
+              ctx.font = '11px "Microsoft YaHei", system-ui, sans-serif';
+              const tw = Math.min(W - 12, ctx.measureText(tag).width + 12);
+              let lx = Math.max(2, Math.min(W - tw - 2, he.x));
+              let ly = he.y + he.h + 4;
+              if (ly + 18 > H - 2) ly = Math.max(2, he.y - 22);
+              ctx.fillStyle = 'rgba(76,107,245,0.92)';
+              ctx.fillRect(lx, ly, tw, 18);
+              ctx.fillStyle = '#fff';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(tag, lx + 6, ly + 9, tw - 12);
             }
             ctx.restore();
           }
@@ -945,7 +983,7 @@
           if (d.kind === 'annoMove') return 'grabbing';
           return 'crosshair';
         }
-        if (!state.sel) return state.hoverWin ? 'pointer' : 'crosshair';
+        if (!state.sel) return hoverEl || state.hoverWin ? 'pointer' : 'crosshair';
         if (mode !== 'capture') return 'default';
         if (!p) return 'move';
         const h = hitHandle(p);
@@ -1025,6 +1063,19 @@
         const p = pointOf(e);
         lastPtr = p;
         if (!state.sel) {
+          // 停在控件上时优先选控件：这是元素级吸附的"点击即选"
+          const el = hoverEl;
+          if (el && p.x >= el.x && p.x <= el.x + el.w && p.y >= el.y && p.y <= el.y + el.h) {
+            state.sel = { x: el.x, y: el.y, w: el.w, h: el.h };
+            rememberSel(state.sel);
+            state.drag = { kind: 'move', start: p, orig: { x: el.x, y: el.y, w: el.w, h: el.h } };
+            hoverEl = null;
+            hint.style.display = 'none';
+            placeToolbar();
+            placeSizeTip();
+            render();
+            return;
+          }
           // 悬停在窗口上时先不建 0×0 选区：没拖动就整窗选中，拖了再切自由框选
           const win = state.hoverWin;
           state.drag = { kind: 'new', start: p, win };
@@ -1065,7 +1116,7 @@
       cv.addEventListener('pointermove', (e) => {
         const p = pointOf(e);
         const d = state.drag;
-        if (!d && !state.sel) updateHover(p);
+        if (!d && !state.sel) { updateHover(p); queueElement(p); }
         syncCursor(p);
         queueLoupe(p);
         if (!d) return;
@@ -1143,6 +1194,8 @@
 
       cv.addEventListener('pointerleave', () => {
         hideLoupe();
+        clearTimeout(elTimer);
+        if (hoverEl) { hoverEl = null; render(); }
         if (!state.drag && state.hoverWin) {
           state.hoverWin = null;
           syncCursor();
@@ -1164,6 +1217,7 @@
           }
           if (state.sel && (state.sel.w < 6 || state.sel.h < 6)) state.sel = null;
           if (state.sel) {
+            if (state.sel.w >= 6 && state.sel.h >= 6) rememberSel(state.sel);
             hint.style.display = 'none';
             placeToolbar();
             placeSizeTip();
@@ -1348,6 +1402,16 @@
           if (menu) menu.classList.toggle('open');
           return;
         }
+        if (btn.id === 'tbArchive') {
+          openArchiveList();
+          return;
+        }
+        if (btn.dataset.arch) {
+          const menu = document.getElementById('tbMoreMenu');
+          if (menu) menu.classList.remove('open');
+          act('archive', { archive: { kind: btn.dataset.arch, id: btn.dataset.id } });
+          return;
+        }
         if (btn.dataset.more) {
           const menu = document.getElementById('tbMoreMenu');
           if (menu) menu.classList.remove('open');
@@ -1381,6 +1445,35 @@
         else if (id === 'tbDone') act('done');
       });
 
+      /* 指针停稳后才问一次元素矩形；移动就重置计时，拖动时完全不问 */
+      function queueElement(p) {
+        if (mode !== 'capture' || shotFailed) return;
+        if (state.sel || state.drag) return;
+        if (!window.api || !window.api.overlayElements) return;
+        elPoint = p;
+        clearTimeout(elTimer);
+        elTimer = setTimeout(async () => {
+          const at = elPoint;
+          if (!at || state.sel || state.drag) return;
+          let rects = [];
+          try {
+            const r = await window.api.overlayElements({ x: Math.round(at.x), y: Math.round(at.y) });
+            rects = (r && r.ok && r.rects) || [];
+          } catch (_) {
+            rects = [];
+          }
+          if (state.sel || state.drag) return;
+          // 里面到外：取第一个真的能贴住的小元素
+          const next = rects.find((q) => q.w >= 8 && q.h >= 8) || null;
+          const same = next && hoverEl && Math.abs(next.x - hoverEl.x) < 0.6 &&
+            Math.abs(next.y - hoverEl.y) < 0.6 && Math.abs(next.w - hoverEl.w) < 0.6 && Math.abs(next.h - hoverEl.h) < 0.6;
+          if (same || (!next && !hoverEl)) return;
+          hoverEl = next;
+          syncCursor(at);
+          render();
+        }, 180);
+      }
+
       function updateHover(p) {
         if (state.sel || state.drag) return;
         let hit = null;
@@ -1402,6 +1495,7 @@
         const x2 = Math.max(x + 8, Math.min(W, w.x + w.w));
         const y2 = Math.max(y + 8, Math.min(H, w.y + w.h));
         state.sel = { x, y, w: x2 - x, h: y2 - y };
+        rememberSel(state.sel);
         state.hoverWin = null;
         state.annos = [];
         state.redo = [];
@@ -1424,8 +1518,8 @@
         }
         if (winRects.length && !state.sel) {
           hint.textContent = mode === 'select'
-            ? '点击窗口选中 · 拖动框选录制区域 · Enter 确认 · Esc 取消'
-            : '点击窗口选中 · 拖动框选区域 · Enter 完成 · Esc 取消';
+            ? '点击窗口选中 · 拖动框选录制区域 · , / . 回看 · Enter 确认'
+            : '点击窗口选中 · 拖动框选区域 · , / . 回看 · Enter 完成';
         }
       }
 
@@ -1471,7 +1565,57 @@
         return { dataUrl: out.toDataURL('image/png'), width: sw, height: sh };
       }
 
-      function act(kind) {
+      /* 归档：在“更多”里展开目标列表，点一下直接把当前截图挂到分类或桌面格子里 */
+      async function openArchiveList() {
+        const box = document.getElementById('archiveList');
+        box.classList.add('open');
+        while (box.firstChild) box.removeChild(box.firstChild);
+        const line = (txt) => {
+          const d = document.createElement('div');
+          d.className = 'tb-mi dim';
+          d.textContent = txt;
+          box.appendChild(d);
+        };
+        line('读取分类…');
+        let data = { categories: [], boards: [] };
+        try {
+          const r = await window.api.archiveTargets();
+          if (r && r.ok) data = r;
+          else if (r && r.error) return (box.textContent = '读取失败：' + r.error);
+        } catch (e) {
+          return (box.textContent = '读取失败：' + ((e && e.message) || e));
+        }
+        while (box.firstChild) box.removeChild(box.firstChild);
+        const item = (kind, id, label, count) => {
+          const b = document.createElement('button');
+          b.className = 'tb-mi';
+          b.dataset.arch = kind;
+          b.dataset.id = String(id);
+          const t = document.createElement('span');
+          t.textContent = label;
+          b.appendChild(t);
+          if (count != null) {
+            const n = document.createElement('span');
+            n.className = 'n';
+            n.textContent = String(count);
+            b.appendChild(n);
+          }
+          box.appendChild(b);
+        };
+        const cats = (data.categories || []).slice(0, 10);
+        const brds = (data.boards || []).slice(0, 10);
+        if (!cats.length && !brds.length) return line('还没有分类或格子，先去主界面建一个');
+        if (cats.length) {
+          line('分类');
+          cats.forEach((c) => item('cat', c.id, c.path || c.name, c.count));
+        }
+        if (brds.length) {
+          line('桌面格子');
+          brds.forEach((b) => item('board', b.id, b.name, b.count));
+        }
+      }
+
+      function act(kind, extra) {
         if (!state.sel || shotFailed) return;
         closeTextInput();
         const payload = buildOutput();
@@ -1484,6 +1628,7 @@
           h: state.sel.h,
         };
         payload.action = kind;
+        if (extra) Object.assign(payload, extra);
         window.api.overlayAction(payload).catch((e) => console.error('ACT_FAIL', e && e.message));
       }
 
@@ -1575,8 +1720,51 @@
 
       function toggleTool(t) { return state.tool === t ? null : t; }
 
+      /* ---------------- 选区历史：手滑了不用重截 ----------------
+         Snipaste 用 , / . 在历史选区之间来回翻。这里同样保留最近 12 个，
+         切换时清掉标注——标注坐标是相对选区的，跨选区搬过去只会错位。 */
+      const SEL_HISTORY_MAX = 12;
+      const selHistory = [];
+      let selHistoryAt = -1;
+
+      function rememberSel(sel) {
+        if (!sel || sel.w < 6 || sel.h < 6) return;
+        const last = selHistory[selHistory.length - 1];
+        const same = last && Math.abs(last.x - sel.x) < 1 && Math.abs(last.y - sel.y) < 1 &&
+          Math.abs(last.w - sel.w) < 1 && Math.abs(last.h - sel.h) < 1;
+        if (!same) {
+          selHistory.push({ x: sel.x, y: sel.y, w: sel.w, h: sel.h });
+          if (selHistory.length > SEL_HISTORY_MAX) selHistory.shift();
+        }
+        selHistoryAt = selHistory.length - 1;
+      }
+
+      function cycleSel(dir) {
+        if (!selHistory.length) return false;
+        const next = Math.max(0, Math.min(selHistory.length - 1, selHistoryAt + dir));
+        if (next === selHistoryAt) return false;
+        selHistoryAt = next;
+        const h = selHistory[next];
+        state.sel = { x: h.x, y: h.y, w: h.w, h: h.h };
+        state.annos = [];
+        state.redo = [];
+        state.preview = null;
+        state.active = -1;
+        hint.style.display = 'block';
+        hint.textContent = `选区历史 ${next + 1}/${selHistory.length} · , 上一个 · . 下一个`;
+        placeToolbar();
+        placeSizeTip();
+        render();
+        updateUndoState();
+        return true;
+      }
+
       window.addEventListener('keydown', (e) => {
         if (textOpen) return;
+        if (mode === 'capture' && (e.key === ',' || e.key === '<' || e.key === '.' || e.key === '>')) {
+          const dir = e.key === ',' || e.key === '<' ? -1 : 1;
+          if (cycleSel(dir)) { e.preventDefault(); return; }
+        }
         if (e.key === 'Escape' && !ctxMenu.classList.contains('hide')) {
           hideCtxMenu();
           return;

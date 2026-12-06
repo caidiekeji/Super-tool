@@ -525,10 +525,33 @@ class Store {
     return this.data.shots.find((x) => x.id === id) || null;
   }
 
-  listShots({ limit = 200, source } = {}) {
+  listShots({ limit = 200, source, query } = {}) {
     let list = this.data.shots;
     if (source) list = list.filter((s) => s.source === source);
-    return list.slice(0, limit);
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return list.slice(0, limit);
+
+    // 截图本身没有文本字段，能搜的是它挂到文件索引上的 OCR 结果。
+    // 一次建好 id → 文本的映射，避免每条截图都在 files 数组里线性找一遍。
+    const textById = new Map();
+    for (const f of this.data.files) {
+      const t = (this._lower && this._lower.get(f.id)) || f.ocr_text || '';
+      if (!t) continue;
+      textById.set(f.id, String(t).toLowerCase());
+    }
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const hit = [];
+    for (const s of list) {
+      const body = (s.file_id && textById.get(s.file_id)) || '';
+      const meta = ((s.name || '') + ' ' + (s.path || '') + ' ' + (s.source || '')).toLowerCase();
+      let ok = true;
+      for (const t of tokens) {
+        if (body.indexOf(t) < 0 && meta.indexOf(t) < 0) { ok = false; break; }
+      }
+      if (ok) hit.push(s);
+      if (hit.length >= limit) break;
+    }
+    return hit;
   }
 
   /* ---------------- recordings ---------------- */

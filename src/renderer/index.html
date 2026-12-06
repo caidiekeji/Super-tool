@@ -309,6 +309,7 @@
               <h2>截图历史</h2>
               <span class="hint">截图后自动进系统剪贴板并自动 OCR 入索引</span>
               <div class="history-tools">
+                <input class="input small" id="historySearch" type="search" placeholder="搜截图里的文字" title="按 OCR 识别到的文字筛截图" style="width:170px" />
                 <select class="input small" id="historyFilter">
                   <option value="">全部来源</option>
                   <option value="region">区域截图</option>
@@ -712,7 +713,7 @@
       </footer>
     </div>
 
-    <div class="toasts" id="toasts"></div>
+    <div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
     <div class="modal-root hidden" id="modalRoot"></div>
     <div class="overlay-busy hidden" id="busy"><div class="spinner"></div><span id="busyText">处理中…</span></div>
 

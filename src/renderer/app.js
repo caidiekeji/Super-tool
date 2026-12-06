@@ -71,14 +71,20 @@ function iconLabel(ext) {
 }
 
 function toast(message, type = 'info', title = '') {
+  // 历史遗留：调用方混用过 bad / err / danger，CSS 只认后两个。
+  // 这里把 err 也收敛成 danger，避免"失败提示长得和三秒就消失的普通提示一样"。
+  const kind = type === 'err' || type === 'bad' ? 'danger' : type;
   const el = document.createElement('div');
-  el.className = 'toast ' + type;
+  el.className = 'toast ' + kind;
+  el.setAttribute('role', kind === 'danger' || kind === 'err' ? 'alert' : 'status');
   el.innerHTML = `<div class="bar"></div><div>${title ? `<b>${esc(title)}</b>` : ''}<span>${esc(message)}</span></div>`;
   $('#toasts').appendChild(el);
+  // 出错时多留一会儿：用户往往正在看别处，3.6 秒根本来不及
+  const life = kind === 'err' || kind === 'danger' ? 7000 : kind === 'warn' ? 5000 : 3600;
   setTimeout(() => {
     el.classList.add('out');
     setTimeout(() => el.remove(), 220);
-  }, type === 'err' ? 6200 : 3600);
+  }, life);
 }
 
 function busy(on, text) {
@@ -97,12 +103,17 @@ function setBusyText(t) {
 }
 
 /* ------------------------------ 弹窗 ------------------------------ */
+let modalPrevFocus = null;
 function openModal({ title, body, footer = [], width }) {
   const root = $('#modalRoot');
   root.classList.remove('hidden');
   root.innerHTML = '';
   const modal = document.createElement('div');
   modal.className = 'modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', title || '对话框');
+  modal.tabIndex = -1;
   if (width) modal.style.width = width;
   modal.innerHTML = `
     <div class="modal-head">
@@ -114,10 +125,35 @@ function openModal({ title, body, footer = [], width }) {
     <div class="modal-body">${body}</div>
     ${footer.length ? '<div class="modal-foot"></div>' : ''}
   `;
+  const focusables = () =>
+    [...modal.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const list = focusables();
+    if (!list.length) { e.preventDefault(); return; }
+    const first = list[0];
+    const last = list[list.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
   const close = () => {
     root.classList.add('hidden');
     root.innerHTML = '';
+    document.removeEventListener('keydown', onKey, true);
+    if (modalPrevFocus && modalPrevFocus.focus) {
+      try { modalPrevFocus.focus(); } catch (_) {}
+    }
+    modalPrevFocus = null;
   };
+  modalPrevFocus = document.activeElement;
+  document.addEventListener('keydown', onKey, true);
   modal.querySelector('[data-close]').addEventListener('click', close);
   root.onclick = (e) => {
     if (e.target === root) close();
@@ -131,7 +167,46 @@ function openModal({ title, body, footer = [], width }) {
     foot.appendChild(b);
   });
   root.appendChild(modal);
+  // 打开后焦点进弹窗：键盘用户不该还停在背后的页面上
+  setTimeout(() => {
+    const prefer = modal.querySelector('.btn.danger, .btn.primary') || focusables()[0] || modal;
+    try { prefer.focus(); } catch (_) {}
+  }, 0);
   return { modal, close };
+}
+
+/* 列表加载失败：必须和"还没有内容"分开显示，并留一个重试入口。
+   之前 5 处加载失败直接 return 或吞掉异常，界面停在旧数据、
+   甚至把失败画成空态——用户以为数据没了。 */
+function paintListError(box, what, retry) {
+  if (!box) return;
+  box.innerHTML = `<div class="empty err" role="alert">
+    <p>${esc(what)}没能加载</p>
+    <span>可能是主进程正忙或磁盘暂时读不到，数据没有丢。<br />
+      <button class="btn tiny ghost" data-retry="1">重试</button></span>
+  </div>`;
+  const b = box.querySelector('[data-retry]');
+  if (b) {
+    b.addEventListener('click', () => {
+      b.disabled = true;
+      b.textContent = '重试中…';
+      retry();
+    }, { once: true });
+  }
+}
+
+/* 危险操作统一入口：标题 + 后果 + 数字 + 红色确认键 */
+function confirmDestructive({ title, body, confirmLabel = '删除', cancelLabel = '取消' }) {
+  return new Promise((resolve) => {
+    openModal({
+      title,
+      body: `<div class="danger-note">${body}</div>`,
+      footer: [
+        { label: cancelLabel, onClick: (close) => { close(); resolve(false); } },
+        { label: confirmLabel, cls: 'danger', onClick: (close) => { close(); resolve(true); } },
+      ],
+    });
+  });
 }
 
 /* ------------------------------ 主题 / 导航 ------------------------------ */
@@ -404,8 +479,13 @@ async function resumeClipboard() {
 
 async function loadClipboard() {
   const q = ($('#clipSearch').value || '').trim();
-  const res = await API.clipList({ limit: 100, query: q });
-  clipItems = (res && res.items) || [];
+  const box0 = $('#clipList');
+  let res = null;
+  try {
+    res = await API.clipList({ limit: 100, query: q });
+  } catch (_) {}
+  if (!res || !res.ok) return paintListError(box0, '剪贴板记录', loadClipboard);
+  clipItems = res.items || [];
   try {
     const st = await API.clipStatus();
     if (st && st.ok) paintClipStatus(st.status);
@@ -426,6 +506,7 @@ async function loadClipboard() {
       </div>
       <div class="clip-actions">
         <button class="btn tiny primary" data-act="copy" data-id="${esc(c.id)}">复制</button>
+        ${c.kind === 'text' ? `<button class="btn tiny ghost" data-act="pin" data-id="${esc(c.id)}" title="把这段文字钉在桌面上，随时对照">贴桌面</button>` : ''}
         <button class="btn tiny ghost" data-act="del" data-id="${esc(c.id)}">删除</button>
       </div>
     </div>`).join('');
@@ -461,8 +542,15 @@ $('#clipSearch').addEventListener('input', () => {
   state.clipTimer = setTimeout(loadClipboard, 160);
 });
 $('#btnClipClear').addEventListener('click', async () => {
+  const go = await confirmDestructive({
+    title: '清空全部剪贴板记录？',
+    body: '<p style="margin:0">会删除本机保存的所有复制记录，<b>无法恢复</b>。</p>'
+      + '<p style="margin:8px 0 0">已粘贴到文档里的内容不受影响；之后的复制会重新记录。</p>',
+    confirmLabel: '清空记录',
+  });
+  if (!go) return;
   const r = await API.clipClear();
-  toast(r && r.ok ? `已清空 ${r.removed || 0} 条` : '清空失败', r && r.ok ? 'ok' : 'bad');
+  toast(r && r.ok ? `已清空 ${r.removed || 0} 条` : '清空失败', r && r.ok ? 'ok' : 'danger');
   loadClipboard();
 });
 $('#clipList').addEventListener('click', async (e) => {
@@ -471,7 +559,14 @@ $('#clipList').addEventListener('click', async (e) => {
   const id = btn.dataset.id;
   if (btn.dataset.act === 'copy') {
     const r = await API.clipCopy(id);
-    toast(r && r.ok ? '已写回剪贴板，Ctrl+V 就能粘' : '复制失败', r && r.ok ? 'ok' : 'bad');
+    toast(r && r.ok ? '已写回剪贴板，Ctrl+V 就能粘' : '复制失败', r && r.ok ? 'ok' : 'danger');
+    return;
+  }
+  if (btn.dataset.act === 'pin') {
+    const item = clipItems.find((c) => String(c.id) === String(id));
+    if (!item || !item.text) return toast('这条记录里没有可贴的文字', 'danger');
+    const r = await API.pinText(item.text);
+    toast(r && r.ok ? '已贴到桌面，可拖动 / 滚轮缩放 / 2 旋转 / 3 翻转' : (r && r.error) || '贴到桌面失败', r && r.ok ? 'ok' : 'danger');
     return;
   }
   if (btn.dataset.act === 'del') {
@@ -498,7 +593,7 @@ const BOARD_COLORS = {
 async function loadBoards() {
   const res = await API.boardsList();
   if (!res || !res.ok) {
-    toast(res && res.error ? res.error : '读取格子失败', 'bad');
+    toast(res && res.error ? res.error : '读取格子失败', 'danger');
     return;
   }
   state.boards = res.boards || [];
@@ -573,14 +668,14 @@ async function refreshBoard(id) {
 async function newBoard(kind) {
   if (kind === 'pin') {
     const r = await API.boardsCreate({ kind: 'pin', name: '收藏' });
-    if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'bad');
+    if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'danger');
     await loadBoards();
     return toast('收藏格子已创建，把文件拖进去即可', 'ok');
   }
   const pick = await API.pickFolder();
   if (!pick || !pick.ok || !pick.path) return;
   const r = await API.boardsCreate({ kind: 'dir', dir: pick.path, name: pick.path.split(/[\\/]/).filter(Boolean).pop() });
-  if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'bad');
+  if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'danger');
   await loadBoards();
   toast('目录格子已创建，只是映射，文件没动', 'ok');
 }
@@ -590,7 +685,7 @@ async function autoGroupDesktop() {
   busy(true, '正在扫描桌面…');
   const plan = await API.deskOrganizePlan();
   busy(false);
-  if (!plan || !plan.ok) return toast((plan && plan.error) || '扫描桌面失败', 'bad');
+  if (!plan || !plan.ok) return toast((plan && plan.error) || '扫描桌面失败', 'danger');
   const items = Array.isArray(plan.items) ? plan.items : [];
   const pending = items.filter((i) => i.status === 'pending');
   if (!pending.length) {
@@ -697,7 +792,7 @@ async function runDesktopOrganize(selected) {
   busy(false);
   if (!run || !run.ok) {
     if (run && run.cancelled) return toast('已取消，文件没动', 'warn');
-    return toast((run && run.error) || '整理失败', 'bad');
+    return toast((run && run.error) || '整理失败', 'danger');
   }
   await loadBoards();
   const d = run;
@@ -789,7 +884,7 @@ async function undoOrganizeBatch(batchId) {
   busy(true, '正在撤销…');
   const r = await API.deskOrganizeUndo(batchId);
   busy(false);
-  if (!r || !r.ok) return toast((r && r.error) || '撤销失败', 'bad');
+  if (!r || !r.ok) return toast((r && r.error) || '撤销失败', 'danger');
   await loadBoards();
   const skipped = Array.isArray(r.skipped) ? r.skipped : [];
   const failed = Array.isArray(r.failed) ? r.failed : [];
@@ -834,7 +929,7 @@ async function restoreDesktop() {
   const okAll = Boolean(icons && icons.ok && r && r.ok);
   toast(
     okAll ? '桌面图标已显示（文件仍在收纳目录，点「撤销整理」才会搬回）' : '显示桌面图标失败，请重试',
-    okAll ? 'ok' : 'bad',
+    okAll ? 'ok' : 'danger',
     6000
   );
 }
@@ -842,7 +937,7 @@ async function restoreDesktop() {
 let deskLayerOn = false;
 async function toggleDeskLayer() {
   const r = await API.deskToggle(!deskLayerOn);
-  if (!r || r.ok === false) return toast((r && r.error) || '桌面层打不开', 'bad');
+  if (!r || r.ok === false) return toast((r && r.error) || '桌面层打不开', 'danger');
   deskLayerOn = !deskLayerOn;
   const btn = $('#btnDeskLayer');
   if (btn) btn.classList.toggle('primary', deskLayerOn);
@@ -858,7 +953,7 @@ async function toggleDeskLayer() {
 
 async function useDesktopBoard() {
   const r = await API.boardsDesktop();
-  if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'bad');
+  if (!r || !r.ok) return toast((r && r.error) || '创建失败', 'danger');
   await loadBoards();
   toast(r.existed ? '桌面格子已经在了' : '桌面已收进格子，文件仍在桌面原位', 'ok');
 }
@@ -877,7 +972,7 @@ function bindBoardEvents() {
       const a = act.dataset.act;
       if (a === 'float') {
         const r = await API.boardsFloat(id);
-        if (r && r.ok === false) toast(r.error || '打不开浮窗', 'bad');
+        if (r && r.ok === false) toast(r.error || '打不开浮窗', 'danger');
       } else if (a === 'reveal') {
         const b = boardById(id);
         if (b && b.path) API.boardsReveal(b.path);
@@ -938,7 +1033,7 @@ function bindBoardEvents() {
       .filter(Boolean);
     if (!paths.length) return;
     const r = await API.boardsAddItems(id, paths);
-    if (!r || !r.ok) return toast((r && r.error) || '添加失败', 'bad');
+    if (!r || !r.ok) return toast((r && r.error) || '添加失败', 'danger');
     await refreshBoard(id);
     toast(`已固定 ${r.added} 个位置，文件没有被移动`, 'ok');
   });
@@ -1473,8 +1568,11 @@ $('#btnVirtualMode').addEventListener('click', () => {
 
 /* ------------------------------ 批次 ------------------------------ */
 async function loadBatches() {
-  const res = await API.batches();
-  if (!res.ok) return;
+  let res = null;
+  try {
+    res = await API.batches();
+  } catch (_) {}
+  if (!res || !res.ok) return paintListError($('#batchList'), '执行记录', loadBatches);
   const box = $('#batchList');
   if (!res.batches.length) {
     box.innerHTML = '<p class="hint" style="padding:4px 2px">还没有执行记录。</p>';
@@ -1607,8 +1705,21 @@ $('#catList').addEventListener('click', (e) => {
 });
 
 async function loadMembers(id) {
-  const res = await API.categoryMembers(id);
-  if (!res.ok) return;
+  let res = null;
+  try {
+    res = await API.categoryMembers(id);
+  } catch (_) {}
+  if (!res || !res.ok) {
+    const tb = $('#catMembers');
+    if (tb) {
+      tb.innerHTML = `<tr><td colspan="4"><div class="empty err" role="alert">
+        <p>分类内容没能加载</p>
+        <span>数据没有丢。<button class="btn tiny ghost" data-retry="1">重试</button></span></div></td></tr>`;
+      const b = tb.querySelector('[data-retry]');
+      if (b) b.addEventListener('click', () => { b.disabled = true; b.textContent = '重试中…'; loadMembers(id); }, { once: true });
+    }
+    return;
+  }
   const cat = state.categories.find((c) => c.id === id);
   $('#catTitle').textContent = cat ? cat.path.join(' / ') : '分类';
   $('#catHint').textContent = `${res.members.length} 个文件 · ${bytes(res.members.reduce((s, m) => s + (m.size || 0), 0))}`;
@@ -1876,6 +1987,14 @@ $('#capWindow').addEventListener('click', async () => {
 let shotSelectMode = false;
 const shotPicked = new Set();
 
+if ($('#historySearch')) {
+  let shotSearchTimer = 0;
+  $('#historySearch').addEventListener('input', () => {
+    clearTimeout(shotSearchTimer);
+    shotSearchTimer = setTimeout(loadHistory, 200);
+  });
+}
+
 function setShotSelectMode(on) {
   shotSelectMode = !!on;
   if (!shotSelectMode) shotPicked.clear();
@@ -1890,12 +2009,18 @@ function setShotSelectMode(on) {
 
 async function loadHistory() {
   const source = $('#historyFilter').value || undefined;
-  const res = await API.shotList({ limit: 200, source });
-  if (!res.ok) return;
+  const query = ($('#historySearch') && $('#historySearch').value.trim()) || undefined;
+  let res = null;
+  try {
+    res = await API.shotList({ limit: 200, source, query });
+  } catch (_) {}
+  if (!res || !res.ok) return paintListError($('#historyList'), '截图历史', loadHistory);
   state.shots = res.shots || [];
   const box = $('#historyList');
   if (!res.shots.length) {
-    box.innerHTML = '<div class="empty"><p>没有记录</p><span>截图保存后会出现在这里。</span></div>';
+    box.innerHTML = query
+      ? `<div class="empty"><p>没有匹配「${esc(query)}」的截图</p><span>搜索的是截图里 OCR 识别到的文字；刚截的图可能要等识别完成。</span></div>`
+      : '<div class="empty"><p>没有记录</p><span>截图保存后会出现在这里。</span></div>';
     return;
   }
   box.innerHTML = res.shots
@@ -1950,16 +2075,16 @@ async function refreshCtxState() {
 $('#btnCtxInstall').addEventListener('click', async () => {
   const r = await API.ctxMenuInstall(true);
   if (r && r.ok) toast(`已写入右键菜单 ${r.count || ''} 项，桌面空白处右键试试`, 'ok', 5000);
-  else toast((r && r.error) || '安装失败', 'bad', 6000);
+  else toast((r && r.error) || '安装失败', 'danger', 6000);
   refreshCtxState();
 });
 $('#btnCtxExport').addEventListener('click', async () => {
   const r = await API.ctxMenuExport();
-  toast(r && r.ok ? '已导出到桌面：DeskFlow-右键菜单.reg（双击导入）' : (r && r.error) || '导出失败', r && r.ok ? 'ok' : 'bad', 6000);
+  toast(r && r.ok ? '已导出到桌面：DeskFlow-右键菜单.reg（双击导入）' : (r && r.error) || '导出失败', r && r.ok ? 'ok' : 'danger', 6000);
 });
 $('#btnCtxRemove').addEventListener('click', async () => {
   const r = await API.ctxMenuInstall(false);
-  toast(r && r.ok ? '已从右键菜单移除' : (r && r.error) || '移除失败', r && r.ok ? 'ok' : 'bad');
+  toast(r && r.ok ? '已从右键菜单移除' : (r && r.error) || '移除失败', r && r.ok ? 'ok' : 'danger');
   refreshCtxState();
 });
 $('#historyList').addEventListener('change', (e) => {
@@ -1982,14 +2107,27 @@ $('#btnShotAll').addEventListener('click', () => {
 $('#btnShotDelete').addEventListener('click', async () => {
   if (!shotPicked.size) return toast('先勾选要删除的截图', 'warn');
   const n = shotPicked.size;
+  const go = await confirmDestructive({
+    title: '删除选中的截图？',
+    body: `<p style="margin:0">将删除 <b class="num">${n}</b> 张截图，同时删除磁盘上的原图与缩略图，<b>无法恢复</b>。</p>`,
+    confirmLabel: '删除',
+  });
+  if (!go) return;
   const r = await API.shotRemoveMany([...shotPicked]);
   shotPicked.clear();
-  toast(r && r.ok ? `已删除 ${r.removed || n} 张（含磁盘文件）` : '删除失败', r && r.ok ? 'ok' : 'bad');
+  toast(r && r.ok ? `已删除 ${r.removed || n} 张（含磁盘文件）` : '删除失败', r && r.ok ? 'ok' : 'danger');
   loadHistory();
 });
 $('#btnShotClear').addEventListener('click', async () => {
+  const go = await confirmDestructive({
+    title: '清空截图历史？',
+    body: '<p style="margin:0">会删除历史里全部截图及其磁盘文件，<b>无法恢复</b>。</p>'
+      + '<p style="margin:8px 0 0">已经保存到其他文件夹、或贴在桌面上的图片不会被动。</p>',
+    confirmLabel: '清空历史',
+  });
+  if (!go) return;
   const r = await API.shotClearAll();
-  toast(r && r.ok ? `已清空 ${r.removed || 0} 张历史截图` : '清空失败', r && r.ok ? 'ok' : 'bad');
+  toast(r && r.ok ? `已清空 ${r.removed || 0} 张历史截图` : '清空失败', r && r.ok ? 'ok' : 'danger');
   shotPicked.clear();
   loadHistory();
 });
@@ -3247,7 +3385,7 @@ if ($('#recFull')) {
 
 /* ------------------------------ 运行自检 ------------------------------ */
 function diagRow(label, ok, detail) {
-  return `<div class="diag-row"><span class="diag-flag ${ok === true ? 'ok' : ok === false ? 'bad' : ''}">${
+  return `<div class="diag-row"><span class="diag-flag ${ok === true ? 'ok' : ok === false ? 'danger' : ''}">${
     ok === true ? '正常' : ok === false ? '异常' : '—'
   }</span><b>${esc(label)}</b><span class="mono">${esc(detail || '')}</span></div>`;
 }
@@ -3487,7 +3625,7 @@ async function bindHotkeySettings() {
     reset.addEventListener('click', async () => {
       const out = await API.setHotkeys(HK_DEFAULT);
       if (out && out.ok) {
-        nodes.forEach((n) => n.classList.remove('bad'));
+        nodes.forEach((n) => n.classList.remove('danger'));
         paintHotkeyLabels(out.status || {});
         toast('已恢复默认快捷键', 'ok');
       } else {
@@ -3741,7 +3879,14 @@ async function loadReminders() {
   try {
     res = await API.remList();
   } catch (_) {}
-  remItems = (res && res.items) || [];
+  if (!res || !res.ok) {
+    // 失败不能画成"还没有提醒"：用户会以为自己的提醒丢了
+    remItems = [];
+    if ($('#remPending')) $('#remPending').textContent = '';
+    paintListError(box, '提醒', loadReminders);
+    return;
+  }
+  remItems = res.items || [];
   const pending = remItems.filter((r) => !r.done).length;
   if ($('#remPending')) $('#remPending').textContent = pending ? pending + ' 条待提醒' : '暂无待提醒';
   renderReminders();

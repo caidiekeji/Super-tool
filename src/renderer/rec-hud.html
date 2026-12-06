@@ -133,6 +133,19 @@
         background: rgba(255, 255, 255, 0.14);
         color: #eef2f9;
       }
+      /* 第一次点是"准备删除"，按钮就地变成红底文字；3 秒内再点才真删。
+         录制 HUD 只有 44px 高，塞不下确认弹窗，两步点按是最省事又不会误删的做法 */
+      #cancel.armed {
+        width: auto;
+        padding: 0 10px;
+        border-radius: 999px;
+        border-color: rgba(229, 72, 77, 0.55);
+        background: rgba(229, 72, 77, 0.22);
+        color: #ffb3b7;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
     </style>
   </head>
   <body>
@@ -217,7 +230,28 @@
       window.api.on('rec:pauseState', (p) => paintPause(p && p.paused));
       pauseBtn.addEventListener('click', () => window.api.recPauseToggle());
       document.getElementById('stop').addEventListener('click', () => window.api.recHudStop());
-      document.getElementById('cancel').addEventListener('click', () => window.api.recHudCancel());
+      /* 取消并删除 = 丢整段录制，改成两次点击确认，避免手滑 */
+      const cancelBtn = document.getElementById('cancel');
+      let armedAt = 0;
+      let disarmTimer = 0;
+      function disarmCancel() {
+        armedAt = 0;
+        cancelBtn.classList.remove('armed');
+        cancelBtn.innerHTML = '<svg><use href="#i-close" /></svg>';
+        cancelBtn.title = '取消并删除';
+      }
+      cancelBtn.addEventListener('click', () => {
+        if (armedAt && Date.now() - armedAt < 3000) {
+          window.api.recHudCancel();
+          return;
+        }
+        armedAt = Date.now();
+        cancelBtn.classList.add('armed');
+        cancelBtn.textContent = '确认删除';
+        cancelBtn.title = '再点一次：丢弃这段录制';
+        clearTimeout(disarmTimer);
+        disarmTimer = setTimeout(disarmCancel, 3000);
+      });
     </script>
   </body>
 </html>

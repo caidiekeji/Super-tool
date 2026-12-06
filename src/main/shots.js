@@ -168,9 +168,9 @@ class ShotService {
     }
   }
 
-  list({ limit = 200, source = null } = {}) {
+  list({ limit = 200, source = null, query = '' } = {}) {
     return this.store
-      .listShots({ limit, source })
+      .listShots({ limit, source, query })
       .map((s) => {
         // manifest 的内容在入库时已镜像到 shots 行，列表不再逐条同步读 200 个 manifest.json
         const dir = this.dirOf(s.id);
