@@ -32,20 +32,23 @@
         height: 100%;
       }
 
-      /* ---------- 工具栏：贴住选区下方，白底深字（与系统截图工具一致） ---------- */
+      /* ---------- 工具栏：贴住选区下方，白底深字（与系统截图工具一致） ----------
+         尺寸是固定的：按钮一律 flex: 0 0 auto，窗口再窄也不许把图标压小；
+         放不下时宁可整体挪位置，也不靠"收缩"来省宽度。 */
       #toolbar {
         position: fixed;
         display: flex;
         align-items: center;
-        gap: 2px;
-        padding: 4px 6px;
-        border-radius: 8px;
+        flex-wrap: nowrap;
+        gap: 3px;
+        padding: 5px 7px;
+        border-radius: 10px;
         background: #ffffff;
-        box-shadow: 0 6px 22px -6px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.08);
+        box-shadow: 0 8px 26px -8px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.08);
         pointer-events: auto;
         cursor: default;
         z-index: 10;
-        position: fixed;
+        white-space: nowrap;
       }
       #toolbar.hide { display: none; }
 
@@ -110,23 +113,26 @@
       }
       #ocrCopy:hover { background: #1f6cf0; }
       .tb-btn {
-        width: 32px;
-        height: 32px;
+        flex: 0 0 auto;
+        width: 34px;
+        height: 34px;
         display: grid;
         place-items: center;
         border: 0;
-        border-radius: 6px;
+        border-radius: 7px;
         background: transparent;
         color: #2b2f36;
         cursor: pointer;
         transition: background 120ms ease, color 120ms ease;
       }
       .tb-btn:hover { background: #eef1f5; }
+      .tb-btn:active { background: #e4e9f0; }
       .tb-btn.active { background: #e9edf6; color: #33496f; }
-      .tb-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+      /* 线宽写在 symbol 上（1.7 / 24 格），缩到 20px 后约 1.42px，比全局 1.7 更匀 */
+      .tb-btn svg { flex: 0 0 auto; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
       .tb-btn.rec { color: #f0605f; }
     .tb-btn.rec:hover { background: rgba(240, 96, 95, .18); }
-    .tb-sep { width: 1px; height: 20px; background: #e4e7ec; margin: 0 4px; }
+    .tb-sep { flex: 0 0 auto; width: 1px; height: 18px; background: #e4e7ec; margin: 0 3px; }
     #tbMoreMenu {
       display: none;
       position: absolute;
@@ -328,29 +334,53 @@
       </div>
     </div>
 
+    <!-- 截图工具栏图标：除矩形/椭圆/画笔/图钉/滚动截图这 5 个库里没有的形状外，
+         其余直接取自 https://icon.lequ.pw 的 Sprite 定义（24 网格 / stroke-width 2）。
+         这是"内联 Sprite"：一个隐藏 svg 放一遍，按钮用 <use href="#t-xxx"> 引用，
+         零 JS、零 CORS，颜色跟随 currentColor。 -->
+    <svg id="tbSprite" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+      <symbol id="t-rect" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></symbol>
+      <symbol id="t-ellipse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></symbol>
+      <symbol id="t-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(1.28) translate(-12 -12)"><path d="M7 17 17 7M7 7h10v10"/></g></symbol>
+      <symbol id="t-pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 19.4h3.4L19.2 8.2a2.4 2.4 0 0 0-3.4-3.4L4.6 16v3.4Z"/></symbol>
+      <symbol id="t-mosaic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+      <symbol id="t-type" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></symbol>
+      <symbol id="t-seq" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M10.5 10.2 12.4 8.9v6.2"/><path d="M10 15.2h4.6"/></symbol>
+      <symbol id="t-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
+      <symbol id="t-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16.8V21"/><path d="M9.2 3.6h5.6l-.9 5.1 3.4 3.4H6.7l3.4-3.4-.9-5.1Z"/></symbol>
+      <symbol id="t-scroll" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="2.8" width="14.8" height="18.4" rx="2.8"/><path d="M12 6.6v6.6"/><path d="m9.3 10.6 2.7 2.8 2.7-2.8"/></symbol>
+      <symbol id="t-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+      <symbol id="t-record" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m23 7-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></symbol>
+      <symbol id="t-ocr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M8.6 9.2h6.8"/><path d="M12 9.2v6"/></symbol>
+      <symbol id="t-more" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+      <symbol id="t-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/></symbol>
+      <symbol id="t-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="t-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+    </svg>
+
     <div id="toolbar" class="hide">
-      <button class="tb-btn" data-tool="rect" title="矩形 (R)"><svg viewBox="0 0 24 24"><use href="#i-rect" /></svg></button>
-      <button class="tb-btn" data-tool="ellipse" title="椭圆 (E)"><svg viewBox="0 0 24 24"><use href="#i-ellipse" /></svg></button>
-      <button class="tb-btn" data-tool="arrow" title="箭头 (A)"><svg viewBox="0 0 24 24"><use href="#i-arrow-tool" /></svg></button>
-      <button class="tb-btn" data-tool="pen" title="画笔 (P)"><svg viewBox="0 0 24 24"><use href="#i-pen" /></svg></button>
-      <button class="tb-btn" data-tool="mosaic" title="马赛克 (M)"><svg viewBox="0 0 24 24"><use href="#i-mosaic" /></svg></button>
-      <button class="tb-btn" data-tool="text" title="文字 (T)"><svg viewBox="0 0 24 24"><use href="#i-type" /></svg></button>
-      <button class="tb-btn" data-tool="num" title="序号 (N)"><svg viewBox="0 0 24 24"><use href="#i-seq" /></svg></button>
+      <button class="tb-btn" data-tool="rect" title="矩形 (R)"><svg viewBox="0 0 24 24"><use href="#t-rect" /></svg></button>
+      <button class="tb-btn" data-tool="ellipse" title="椭圆 (E)"><svg viewBox="0 0 24 24"><use href="#t-ellipse" /></svg></button>
+      <button class="tb-btn" data-tool="arrow" title="箭头 (A)"><svg viewBox="0 0 24 24"><use href="#t-arrow" /></svg></button>
+      <button class="tb-btn" data-tool="pen" title="画笔 (P)"><svg viewBox="0 0 24 24"><use href="#t-pen" /></svg></button>
+      <button class="tb-btn" data-tool="mosaic" title="马赛克 (M)"><svg viewBox="0 0 24 24"><use href="#t-mosaic" /></svg></button>
+      <button class="tb-btn" data-tool="text" title="文字 (T)"><svg viewBox="0 0 24 24"><use href="#t-type" /></svg></button>
+      <button class="tb-btn" data-tool="num" title="序号 (N)"><svg viewBox="0 0 24 24"><use href="#t-seq" /></svg></button>
       <span class="tb-sep"></span>
-      <button class="tb-btn" id="tbUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><use href="#i-undo" /></svg></button>
+      <button class="tb-btn" id="tbUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><use href="#t-undo" /></svg></button>
       <span class="tb-sep"></span>
-      <button class="tb-btn" id="tbPin" data-more="pin" title="钉在桌面 (Ctrl+P)"><svg viewBox="0 0 24 24"><use href="#i-pin" /></svg></button>
-      <button class="tb-btn" id="tbScroll" title="滚动截图：框选后向下滚动，自动拼长图"><svg viewBox="0 0 24 24"><use href="#i-scroll-shot" /></svg></button>
-      <button class="tb-btn" id="tbMore" title="更多操作"><svg viewBox="0 0 24 24"><use href="#i-more-horizontal" /></svg></button>
+      <button class="tb-btn" id="tbPin" data-more="pin" title="钉在桌面 (Ctrl+P)"><svg viewBox="0 0 24 24"><use href="#t-pin" /></svg></button>
+      <button class="tb-btn" id="tbScroll" title="滚动截图：框选后向下滚动，自动拼长图"><svg viewBox="0 0 24 24"><use href="#t-scroll" /></svg></button>
+      <button class="tb-btn" id="tbSave" data-more="save" title="另存为 (Ctrl+S)"><svg viewBox="0 0 24 24"><use href="#t-save" /></svg></button>
+      <button class="tb-btn" id="tbRecord" data-more="record" title="录这块区域 (Ctrl+R)"><svg viewBox="0 0 24 24"><use href="#t-record" /></svg></button>
+      <button class="tb-btn" id="tbOcr" data-more="ocr" title="提取文字 (Ctrl+T)"><svg viewBox="0 0 24 24"><use href="#t-ocr" /></svg></button>
+      <button class="tb-btn" id="tbMore" title="更多操作"><svg viewBox="0 0 24 24"><use href="#t-more" /></svg></button>
       <div id="tbMoreMenu">
-        <button class="tb-mi" id="tbSave" data-more="save"><svg viewBox="0 0 24 24"><use href="#i-download" /></svg>另存为<span class="mi-key">Ctrl+S</span></button>
-        <button class="tb-mi" id="tbRecord" data-more="record"><svg viewBox="0 0 24 24"><use href="#i-video" /></svg>录这块区域<span class="mi-key">Ctrl+R</span></button>
-        <button class="tb-mi" id="tbOcr" data-more="ocr"><svg viewBox="0 0 24 24"><use href="#i-scan" /></svg>提取文字<span class="mi-key">Ctrl+T</span></button>
-        <button class="tb-mi" id="tbEdit" data-more="edit"><svg viewBox="0 0 24 24"><use href="#i-edit" /></svg>在编辑器继续标注</button>
+        <button class="tb-mi" id="tbEdit" data-more="edit"><svg viewBox="0 0 24 24"><use href="#t-edit" /></svg>在编辑器继续标注</button>
       </div>
       <span class="tb-sep"></span>
-      <button class="tb-btn close" id="tbCancel" title="取消 (Esc)"><svg viewBox="0 0 24 24"><use href="#i-close" /></svg></button>
-      <button class="tb-btn ok" id="tbDone" title="完成并复制 (Enter)"><svg viewBox="0 0 24 24"><use href="#i-check" /></svg></button>
+      <button class="tb-btn close" id="tbCancel" title="取消 (Esc)"><svg viewBox="0 0 24 24"><use href="#t-close" /></svg></button>
+      <button class="tb-btn ok" id="tbDone" title="完成并复制 (Enter)"><svg viewBox="0 0 24 24"><use href="#t-check" /></svg></button>
     </div>
 
     <div id="ocrPanel" class="hide">
@@ -706,9 +736,19 @@
         }
         sizeTip.style.display = 'block';
         sizeTip.textContent = Math.round(sel.w * sx()) + ' × ' + Math.round(sel.h * sy());
-        let top = sel.y - 24;
-        if (top < 4) top = sel.y + 6;
-        sizeTip.style.left = Math.round(sel.x) + 'px';
+        // 尺寸提示不能压在工具栏上：工具栏翻到选区上方时会正好撞在这个位置，
+        // 表现为"工具栏图标缺一角"。按 上方 → 框内顶部 → 框底 依次找空位。
+        const tipW = sizeTip.offsetWidth || 96;
+        const tipH = sizeTip.offsetHeight || 20;
+        const tb = toolbar.classList.contains('hide') ? null : toolbar.getBoundingClientRect();
+        const hitsToolbar = (l, t) => !!tb && l < tb.right && l + tipW > tb.left && t < tb.bottom && t + tipH > tb.top;
+        const left = clampNum(sel.x, 4, Math.max(4, window.innerWidth - tipW - 4));
+        const spots = [sel.y - tipH - 4, sel.y + 6, sel.y + sel.h - tipH - 6];
+        let top = spots[0];
+        for (const t of spots) {
+          if (t >= 4 && t + tipH <= window.innerHeight - 4 && !hitsToolbar(left, t)) { top = t; break; }
+        }
+        sizeTip.style.left = Math.round(left) + 'px';
         sizeTip.style.top = Math.round(top) + 'px';
         hint.style.display = 'none';
       }
@@ -882,6 +922,47 @@
         return s && p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h;
       }
 
+      // ---- 指针语义 ----
+      // 之前光标散在 6 处各写一遍，且 pointermove 在没有绘图工具时直接 return，
+      // 于是选区内部一直沿用 body 的 crosshair（就是那个"+")。
+      // 现在统一由 cursorFor 推导：把手=方向箭头、框内=移动、框外=十字。
+      const HANDLE_CURSOR = {
+        nw: 'nwse-resize', se: 'nwse-resize',
+        ne: 'nesw-resize', sw: 'nesw-resize',
+        n: 'ns-resize', s: 'ns-resize',
+        e: 'ew-resize', w: 'ew-resize',
+      };
+      let lastCursor = '';
+      let lastPtr = null;
+
+      function cursorFor(p) {
+        if (shotFailed) return 'default';
+        const d = state.drag;
+        if (d) {
+          if (d.kind === 'resize') return HANDLE_CURSOR[d.handle] || 'default';
+          if (d.kind === 'move') return 'grabbing';
+          if (d.kind === 'new') return 'crosshair';
+          if (d.kind === 'annoMove') return 'grabbing';
+          return 'crosshair';
+        }
+        if (!state.sel) return state.hoverWin ? 'pointer' : 'crosshair';
+        if (mode !== 'capture') return 'default';
+        if (!p) return 'move';
+        const h = hitHandle(p);
+        if (h) return HANDLE_CURSOR[h.id] || 'crosshair';
+        if (inside(p)) {
+          if (!state.tool) return 'move';
+          return hitAnno(p) >= 0 ? 'move' : 'crosshair';
+        }
+        return 'crosshair';
+      }
+
+      function syncCursor(p) {
+        if (p) lastPtr = p;
+        const c = cursorFor(p || lastPtr);
+        if (c !== lastCursor) { cv.style.cursor = c; lastCursor = c; }
+      }
+
       // ---- 已画标注的包围盒 / 命中 / 平移 ----
       // 坐标全部是"选区内的相对坐标"，和 anno 自身坐标系一致
       function textWidth(a) {
@@ -942,6 +1023,7 @@
       cv.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || shotFailed) return;
         const p = pointOf(e);
+        lastPtr = p;
         if (!state.sel) {
           // 悬停在窗口上时先不建 0×0 选区：没拖动就整窗选中，拖了再切自由框选
           const win = state.hoverWin;
@@ -984,6 +1066,7 @@
         const p = pointOf(e);
         const d = state.drag;
         if (!d && !state.sel) updateHover(p);
+        syncCursor(p);
         queueLoupe(p);
         if (!d) return;
         if (d.kind === 'new') {
@@ -1058,18 +1141,11 @@
         e.preventDefault();
       });
 
-      cv.addEventListener('pointermove', (e) => {
-        if (state.drag || !state.sel || mode !== 'capture') return;
-        if (!state.tool) return;
-        const idx = hitAnno(pointOf(e));
-        cv.style.cursor = idx >= 0 ? 'move' : 'crosshair';
-      });
-
       cv.addEventListener('pointerleave', () => {
         hideLoupe();
         if (!state.drag && state.hoverWin) {
           state.hoverWin = null;
-          cv.style.cursor = state.tool ? 'crosshair' : 'crosshair';
+          syncCursor();
           render();
         }
       });
@@ -1079,6 +1155,7 @@
         hideLoupe();
         const d = state.drag;
         state.drag = null;
+        setTimeout(() => syncCursor(lastPtr), 0);
         if (!d) return;
         if (d.kind === 'new') {
           if (d.win && (!state.sel || state.sel.w < 6 || state.sel.h < 6)) {
@@ -1287,7 +1364,7 @@
           state.tool = state.tool === t ? null : t;
           state.active = -1;
           toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
-          cv.style.cursor = state.tool ? 'crosshair' : 'default';
+          syncCursor();
           if (state.tool) closeTextInput();
           syncAnnoBar();
           return;
@@ -1312,7 +1389,7 @@
         }
         if (hit === state.hoverWin) return;
         state.hoverWin = hit;
-        cv.style.cursor = hit ? 'pointer' : (state.tool ? 'crosshair' : 'crosshair');
+        syncCursor(p);
         render();
       }
 
@@ -1577,7 +1654,7 @@
           state.tool = toggleTool(map[key]);
           state.active = -1;
           toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
-          cv.style.cursor = state.tool ? 'crosshair' : 'default';
+          syncCursor();
           if (state.tool) closeTextInput();
           syncAnnoBar();
         }
