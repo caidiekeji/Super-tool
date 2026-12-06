@@ -8,41 +8,35 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-/* MediaRecorder 产出的 WebM 不带时长元数据，会导致播放器进度条失效、时长显示为无限。
-   fix-webm-duration 只补几个字节的 Info/Duration，这里给它一个 Node 侧的 FileReader 垫片。 */
-function ensureFileReader() {
-  if (typeof globalThis.FileReader !== 'undefined') return;
-  globalThis.FileReader = class FileReaderShim {
-    readAsArrayBuffer(blob) {
-      blob
-        .arrayBuffer()
-        .then((buf) => {
-          this.result = buf;
-          if (typeof this.onloadend === 'function') this.onloadend();
-        })
-        .catch(() => {
-          if (typeof this.onloadend === 'function') this.onloadend();
-        });
-    }
-  };
-}
+/* MediaRecorder 产出的 WebM 是"直播流"封装：没有 Duration、没有 Cues（索引），
+   时长显示为无限、部分播放器拖不动。
+   以前用 fix-webm-duration 往里插 Duration，但它对"本来就没有 Duration 节点"的文件
+   会写出坏掉的 EBML（实测 0x00 at pos 434 invalid as first byte of an EBML number），
+   ffmpeg 直接报 Invalid data found → 压缩功能整条链路废掉。
+   现在改成用自带 ffmpeg 做一次 -c copy 重封装：只重写容器，不重编码，
+   既补 Duration/Cues，也顺带把写坏的文件挡在门外（读不出来就明确标坏）。 */
+const { spawnSync } = require('child_process');
 
-async function patchDuration(file, ms) {
-  if (!ms || ms < 1000) return false;
-  const MAX = 512 * 1024 * 1024;
+function probeFile(bin, file) {
+  if (!bin) return null;
   try {
-    const size = fs.statSync(file).size;
-    if (size > MAX || size === 0) return false;
-    ensureFileReader();
-    const fix = require('fix-webm-duration');
-    const blob = new Blob([fs.readFileSync(file)], { type: 'video/webm' });
-    const out = await fix(blob, ms);
-    if (!out || out === blob) return false;
-    const buf = Buffer.from(await out.arrayBuffer());
-    fs.writeFileSync(file, buf);
-    return true;
+    const r = spawnSync(bin, ['-hide_banner', '-i', file], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    const text = `${r.stderr || ''}${r.stdout || ''}`;
+    const hasVideo = /Stream #[^\n]*Video:/.test(text);
+    const m = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(text);
+    const durationMs = m ? Math.round((Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000) : 0;
+    const bad = /Invalid data found|EBML.*invalid|moov atom not found/i.test(text);
+    const wh = /(\d{2,5})x(\d{2,5})/.exec(text);
+    return {
+      hasVideo,
+      durationMs,
+      bad,
+      width: wh ? Number(wh[1]) : 0,
+      height: wh ? Number(wh[2]) : 0,
+      text,
+    };
   } catch (_) {
-    return false;
+    return null;
   }
 }
 
@@ -51,9 +45,10 @@ function newId() {
 }
 
 class Recorder {
-  constructor({ store, getDir }) {
+  constructor({ store, getDir, resolveFfmpeg }) {
     this.store = store;
     this.getDir = getDir;
+    this.resolveFfmpeg = resolveFfmpeg || (() => ({ bin: '' }));
     this.sessions = new Map();
   }
 
@@ -97,28 +92,93 @@ class Recorder {
   async end(id, meta = {}) {
     const s = this.sessions.get(id);
     if (!s) return null;
+    /* 关文件前先落盘，避免进程被结束时长尾还在 page cache 里 */
+    try {
+      fs.fsyncSync(s.fd);
+    } catch (_) {}
     try {
       fs.closeSync(s.fd);
     } catch (_) {}
-    const patched = await patchDuration(s.rec.file, meta.ms || 0);
+
+    const fin = this.finalize(s.rec.file);
     let size = s.rec.bytes;
     try {
       size = fs.statSync(s.rec.file).size;
     } catch (_) {}
     const patch = {
-      status: 'done',
+      status: fin.broken ? 'broken' : 'done',
+      broken: !!fin.broken,
+      brokenReason: fin.reason || '',
       ms: meta.ms || 0,
-      width: meta.width || s.rec.width,
-      height: meta.height || s.rec.height,
+      width: meta.width || s.rec.width || fin.width || 0,
+      height: meta.height || s.rec.height || fin.height || 0,
       duration: meta.ms || 0,
       bytes: size,
       mime: meta.mime || s.rec.mime,
-      durationPatched: patched,
+      durationPatched: !!fin.patched,
     };
     Object.assign(s.rec, patch);
     this.store.updateRecording(id, patch);
     this.sessions.delete(id);
     return s.rec;
+  }
+
+  /**
+   * 收尾：用 ffmpeg 重封装成带 Duration/Cues 的 WebM，并判断文件是不是坏的。
+   * 不重编码，几 MB 的文件通常在 100ms 内完成。
+   */
+  finalize(file) {
+    const out = { patched: false, broken: false, reason: '', width: 0, height: 0, durationMs: 0 };
+    let bin = '';
+    try {
+      bin = (this.resolveFfmpeg() || {}).bin || '';
+    } catch (_) {
+      bin = '';
+    }
+    let size = 0;
+    try {
+      size = fs.statSync(file).size;
+    } catch (_) {
+      size = 0;
+    }
+    if (!size) {
+      out.broken = true;
+      out.reason = '录制文件是空的（开始录制后立刻中断）';
+      return out;
+    }
+    if (!bin) {
+      // 没有 ffmpeg 时绝不猜着改文件：宁可不补时长，也不能把它写坏
+      return out;
+    }
+    const before = probeFile(bin, file);
+    if (!before || !before.hasVideo || before.bad) {
+      out.broken = true;
+      out.reason = '录制数据不完整，ffmpeg 读不出画面（常见于录制中途程序被关闭或磁盘写满）';
+      return out;
+    }
+    out.width = before.width || 0;
+    out.durationMs = before.durationMs || 0;
+
+    const tmp = file.replace(/\.webm$/i, '') + '.fix.webm';
+    try {
+      const r = spawnSync(bin, ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0', '-c', 'copy', '-f', 'webm', tmp], {
+        windowsHide: true,
+        timeout: 120000,
+      });
+      if (r.status === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > size * 0.8) {
+        fs.renameSync(tmp, file);
+        out.patched = true;
+      } else {
+        try {
+          fs.unlinkSync(tmp);
+        } catch (_) {}
+      }
+    } catch (_) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch (_) {}
+    }
+    return out;
   }
 
   cancel(id) {

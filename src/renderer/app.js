@@ -2901,17 +2901,24 @@ async function beginRecording(mode, rect) {
     return toast('本机不支持 WebM 录制：' + (e.message || e), 'err');
   }
 
-  rec.mediaRecorder.ondataavailable = async (ev) => {
+  /* 分片必须"排队等写完"：onstop 会和最后一个 dataavailable 抢跑，
+     以前最后的 arrayBuffer + IPC 还没落地，主进程就把文件关了，尾部直接丢。 */
+  rec.chunkQueue = [];
+  rec.mediaRecorder.ondataavailable = (ev) => {
     if (!ev.data || !ev.data.size) return;
-    try {
-      const buf = await ev.data.arrayBuffer();
-      API.recChunk(buf);
-    } catch (_) {}
+    const p = ev.data
+      .arrayBuffer()
+      .then((buf) => API.recChunk(buf))
+      .catch(() => null);
+    rec.chunkQueue.push(p);
   };
   rec.mediaRecorder.onstop = async () => {
     const ms = rec.ms || Math.max(0, Date.now() - rec.startedAt);
     try {
-      await API.recEnd({ ms, width: rec.width, height: rec.height, mime: rec.mime || 'video/webm' });
+      await Promise.all(rec.chunkQueue || []);
+      rec.chunkQueue = [];
+      const r = await API.recEnd({ ms, width: rec.width, height: rec.height, mime: rec.mime || 'video/webm' });
+      if (r && r.ok === false) toast('保存录制失败：' + (r.error || '未知错误'), 'danger');
     } catch (_) {}
     stopAllTracks();
     rec.id = null;
@@ -2980,13 +2987,17 @@ async function loadRecordings() {
   box.innerHTML = list
     .map((r) => {
       const running = cmpRun.jobId && cmpRun.recId === r.id;
-      const badge = r.derivedFrom
+      const badge = r.broken
+        ? '<span class="badge danger" title="录制没写完整，视频数据不完整，无法播放或压缩">文件损坏</span>'
+        : r.derivedFrom
         ? `<span class="badge ok">压缩版${r.compress && r.compress.ratio > 0 ? ` · 省 ${Math.round(r.compress.ratio * 100)}%` : ''}</span>`
         : r.compressedTo
         ? '<span class="badge">已压缩</span>'
         : '';
       return `<div class="rec-card">
-        ${r.exists ? `<video src="${toFileUrl(r.file)}" controls preload="metadata"></video>` : '<div class="rec-missing">文件已不在原位置</div>'}
+        ${r.exists && !r.broken ? `<video src="${toFileUrl(r.file)}" controls preload="metadata"></video>` : `<div class="rec-missing">${
+          r.broken ? esc(r.brokenReason || '录制没写完整，无法播放') : '文件已不在原位置'
+        }</div>`}
         <div class="rec-meta">
           <b class="mono">${esc(r.id)}</b>
           <span>${fmtDur(r.ms)} · ${bytes(r.bytes)} · ${r.width || '?'}×${r.height || '?'}${r.mode === 'region' ? ' · 区域' : ''} · ${
@@ -2995,9 +3006,9 @@ async function loadRecordings() {
           <span class="hint">${fmtTime(r.created_at)}</span>
         </div>
         <div class="rec-actions">
-          <button class="btn small ghost" data-act="compress" data-id="${esc(r.id)}" ${running ? 'disabled' : ''}>${
-        running ? '压缩中…' : '压缩成 MP4'
-      }</button>
+          <button class="btn small ghost" data-act="compress" data-id="${esc(r.id)}" ${running || r.broken ? 'disabled' : ''} title="${
+        r.broken ? esc(r.brokenReason || '文件损坏，无法压缩') : ''
+      }">${running ? '压缩中…' : '压缩成 MP4'}</button>
           <button class="btn small ghost" data-act="reveal" data-id="${esc(r.id)}">打开位置</button>
           <button class="btn small ghost" data-act="remove" data-id="${esc(r.id)}">删除</button>
         </div>
@@ -3055,6 +3066,30 @@ function showNoFfmpeg(caps) {
       <p class="hint" style="line-height:1.7">请安装完整版 DeskFlow（安装包里自带该组件）。开发环境可以把 <code>ffmpeg.exe</code> 放到 <code>assets/ffmpeg/</code>，或设置环境变量 <code>DESKFLOW_FFMPEG</code> 指向它。</p>
       <p class="hint">已查找：${esc((caps && caps.searched && caps.searched.join('  ·  ')) || '—')}</p>`,
     footer: [{ label: '知道了', cls: 'primary', onClick: (close) => close() }],
+  });
+}
+
+function showBadRecording(res) {
+  openModal({
+    title: '这段录制已损坏',
+    width: '480px',
+    body: `<p style="margin:0;line-height:1.7">${esc((res && res.error) || '视频数据不完整，读不出画面')}。</p>
+      <p class="hint" style="line-height:1.7">${esc(
+        (res && res.detail) ||
+          '常见原因是录制途中程序被关闭、磁盘写满，或文件被其他软件改过。修复不了，只能重新录一次。'
+      )}</p>
+      <p class="hint">新版本会在录制结束时自动校验并尽量修复，不再让坏文件走到压缩这一步。</p>`,
+    footer: [
+      { label: '关闭', cls: 'ghost', onClick: (close) => close() },
+      {
+        label: '重新录一次',
+        cls: 'primary',
+        onClick: (close) => {
+          close();
+          switchView('record');
+        },
+      },
+    ],
   });
 }
 
@@ -3216,6 +3251,7 @@ async function startCompress() {
   });
   if (!res.ok) {
     if (res.code === 'no-ffmpeg') showNoFfmpeg(res);
+    else if (res.code === 'bad-input') showBadRecording(res);
     else toast(res.error || '压缩启动失败', 'err');
     return;
   }

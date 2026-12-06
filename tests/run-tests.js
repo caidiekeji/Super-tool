@@ -16,6 +16,7 @@ const { search, normalizeText } = require('../src/main/search');
 const { hashFileSync } = require('../src/main/hash');
 const guard = require('../src/main/capture-guard');
 const { findOffset, findOverlap, Stitcher } = require('../src/main/scroll-stitch');
+const { Recorder } = require('../src/main/recorder');
 
 const results = [];
 let failed = 0;
@@ -1050,6 +1051,32 @@ function write(p, content) {
     assert.strictEqual(st.listShots({ query: 'shot3' }).length, 1, '文件名也参与匹配');
     assert.strictEqual(st.listShots({ query: '' }).length, 3, '空查询返回全部');
     assert.strictEqual(st.listShots({ query: '401', source: 'fullscreen' }).length, 0, '来源筛选与文字筛选应同时生效');
+  });
+
+  await test('录制收尾：没有 ffmpeg 时绝不改文件字节，空文件要判损坏', async () => {
+    const dir = tmpDir('rec-finalize');
+    const rows = {};
+    const fakeStore = {
+      addRecording: (r) => { rows[r.id] = r; },
+      updateRecording: (id, p) => Object.assign(rows[id], p),
+      removeRecording: (id) => delete rows[id],
+      getRecording: (id) => rows[id],
+    };
+    const rec = new Recorder({ store: fakeStore, getDir: () => dir, resolveFfmpeg: () => ({ bin: '' }) });
+    // 一段"看起来像 WebM 头"的字节：以前会被 fix-webm-duration 插坏，现在必须原样保留
+    const bytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7]);
+    const job = rec.begin({});
+    rec.chunk(job.id, bytes);
+    const out = await rec.end(job.id, { ms: 1500 });
+    assert.strictEqual(out.status, 'done', '没有 ffmpeg 时只能说"未补时长"，不能说损坏');
+    assert.deepStrictEqual(fs.readFileSync(job.file), bytes, '没有 ffmpeg 时文件字节必须保持原样');
+    assert.strictEqual(out.durationPatched, false);
+
+    const empty = rec.begin({});
+    const out2 = await rec.end(empty.id, { ms: 0 });
+    assert.strictEqual(out2.broken, true, '0 字节必须标记损坏');
+    assert.strictEqual(out2.status, 'broken');
+    assert.ok(out2.brokenReason, '损坏要带原因，界面上要显示');
   });
 
   /* ---------------- 汇总 ---------------- */

@@ -301,6 +301,24 @@ class Compressor {
     }
   }
 
+  /** 坏文件尽力修复：只重封装不重编码，读不出来就返回空串（不改原文件） */
+  repairInput(file) {
+    const cap = this.resolveFfmpeg() || {};
+    if (!cap.bin) return '';
+    if (!/\.(webm|mkv)$/i.test(file)) return '';
+    const tmp = path.join(path.dirname(file), `.repair-${path.basename(file)}`);
+    try {
+      const r = spawnSync(
+        cap.bin,
+        ['-y', '-hide_banner', '-loglevel', 'error', '-err_detect', 'ignore_err', '-fflags', '+genpts', '-i', file, '-map', '0', '-c', 'copy', '-f', 'webm', tmp],
+        { windowsHide: true, timeout: 120000 }
+      );
+      if (r.status === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > 1024) return tmp;
+    } catch (_) {}
+    safeUnlink(tmp);
+    return '';
+  }
+
   /** 任意视频文件（1.16.0：独立「视频压缩」页）：给出目标画幅与预估体积 */
   planPath(input) {
     const req = input || {};
@@ -407,6 +425,31 @@ class Compressor {
     }
 
     const opts = normalizeOptions(req);
+
+    /* 先用 ffmpeg 摸一次底：录制中断过的 WebM 在解封装阶段就会失败，
+       直接丢给编码器只会得到一句 "Invalid data found"，用户看不懂也没法处理。 */
+    if (!standalone) {
+      const chk = this.probe(rec.file);
+      if (!chk.width || chk.bad) {
+        const fixed = this.repairInput(rec.file);
+        if (fixed) {
+          const chk2 = this.probe(fixed);
+          if (chk2.width && !chk2.bad) rec.file = fixed;
+          else safeUnlink(fixed);
+        }
+        const after = this.probe(rec.file);
+        if (!after.width || after.bad) {
+          try {
+            this.store.updateRecording(rec.id, { broken: true, brokenReason: '视频数据不完整，ffmpeg 读不出画面' });
+          } catch (_) {}
+          const err = new Error('这段录制已损坏，没法压缩');
+          err.code = 'bad-input';
+          err.detail = '文件里的视频数据不完整，常见原因是录制途中程序被关闭、磁盘写满，或文件被其他软件改过。这份文件修复不了，建议重新录一次；之后的版本会在录制结束时自动校验。';
+          throw err;
+        }
+      }
+    }
+
     let info = standalone
       ? { width: 0, height: 0, fps: 0, durationMs: 0 }
       : { width: rec.width, height: rec.height, fps: rec.fps, durationMs: rec.ms };

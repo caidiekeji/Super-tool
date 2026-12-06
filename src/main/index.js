@@ -4203,9 +4203,10 @@ function registerIpc() {
     }
   });
 
-  ipcMain.on('rec:chunk', (_e, buf) => {
-    if (!recSession) return;
-    recorder.chunk(recSession.id, Buffer.from(buf));
+  ipcMain.handle('rec:chunk', (_e, buf) => {
+    if (!recSession) return fail('录制已结束');
+    const n = recorder.chunk(recSession.id, Buffer.from(buf));
+    return ok({ written: n });
   });
 
   ipcMain.handle('rec:end', async (_e, meta) => {
@@ -4214,6 +4215,9 @@ function registerIpc() {
       if (!id) return fail('没有进行中的录制');
       const rec = await recorder.end(id, meta || {});
       finishRecUi();
+      if (rec && rec.broken) {
+        notify('这段录制没写完整', rec.brokenReason || '视频数据损坏，无法播放或压缩');
+      }
       return ok({ rec });
     } catch (e) {
       finishRecUi();
@@ -4249,7 +4253,7 @@ function registerIpc() {
       const jobId = compressor.start(req, (ev) => send('rec:compress', ev));
       return ok({ jobId });
     } catch (e) {
-      return Object.assign(fail(e), { code: e.code || '', searched: e.searched || [] });
+      return Object.assign(fail(e), { code: e.code || '', detail: e.detail || '', searched: e.searched || [] });
     }
   });
   ipcMain.handle('rec:compressCancel', (_e, opts) => {
@@ -4863,7 +4867,7 @@ if (!gotLock) {
     bootMark('config');
     shotService = new ShotService({ store, appDataDir });
     bootMark('shots');
-    recorder = new Recorder({ store, getDir: recordingsDir });
+    recorder = new Recorder({ store, getDir: recordingsDir, resolveFfmpeg });
     compressor = new Compressor({
       store,
       getDir: recordingsDir,

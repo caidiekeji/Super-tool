@@ -82,7 +82,7 @@ contextBridge.exposeInMainWorld('api', {
   recCountdownCancel: () => ipcRenderer.invoke('rec:countdownCancel'),
   recAbort: (opts) => ipcRenderer.invoke('rec:abort', opts || {}),
   recPauseToggle: () => ipcRenderer.invoke('rec:pauseToggle'),
-  recChunk: (buf) => ipcRenderer.send('rec:chunk', buf),
+  recChunk: (buf) => ipcRenderer.invoke('rec:chunk', buf),
   recEnd: (meta) => ipcRenderer.invoke('rec:end', meta),
   recCancel: () => ipcRenderer.invoke('rec:cancel'),
   remList: () => ipcRenderer.invoke('rem:list'),
