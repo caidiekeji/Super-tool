@@ -304,6 +304,8 @@
     overlayWindows: call('overlay_windows'),
     overlayElements: call('overlay_elements'),
     // overlay.html 加载完的握手：主进程靠 overlayPull 取图，这里只需回 ok
+    // overlay-probe.html 的几何自检上报（之前 shim 漏了这一个方法）
+    overlayProbeReport: (geo) => call('overlay_probe_report')(geo),
     overlayReady: () => Promise.resolve({ ok: true }),
     // 确认动作统一走 overlayAction，这个入口保持幂等
     overlayConfirm: () => Promise.resolve({ ok: true }),
