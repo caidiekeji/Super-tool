@@ -203,8 +203,14 @@
     ctxMenuStatus: call('ctx_status'),
     ctxMenuExport: call('ctx_export'),
 
-    recordRect: call('rec_start'),
-    recBegin: (opts) => call('rec_start')(!!(opts && opts.audio)),
+    recordRect: (rect) => call('rec_start')({ mode: 'region', rect: rect || null }),
+    recBegin: (opts) =>
+      call('rec_start')({
+        mode: (opts && opts.mode) || 'full',
+        rect: (opts && opts.rect) || null,
+        fps: (opts && Number(opts.fps)) || 30,
+        audio: !!(opts && opts.audio),
+      }),
     recCountdown: (p) => call('rec_countdown')(p || {}),
     recCountdownCancel: () => call('rec_countdown_cancel')(),
     recAbort: () => Promise.resolve({ ok: true }),
@@ -294,7 +300,7 @@
     updateCheck: call('update_check'),
     updateDownload: call('update_download'),
     updateSkip: (v) => call('update_skip')({ version: v }),
-    seedDemo: () => Promise.resolve({ ok: true }),
+    seedDemo: call('seed_demo'),
 
     on: on,
     platform: 'win32',

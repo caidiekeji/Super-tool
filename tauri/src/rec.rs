@@ -1,5 +1,7 @@
 //! 录屏：Windows Graphics Capture 抓帧 → Media Foundation 硬件编 H.264 → 直接写 mp4。
-//! 全屏（主屏）这一版已通；区域录制要按矩形裁纹理，留到下一版。
+//! 区域录制：抓整屏后用 `Frame::buffer_crop` 在 GPU 上裁出选区，再以原始 buffer 送编码器
+//! （编码器初始化成选区尺寸）。裁剪路径要自己转 BGRA 并翻转行序——MF 的 buffer 通道吃的是
+//! bottom-up BGRA，而 FrameBuffer 给的是 top-down。
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -24,8 +26,12 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
     };
 
     struct Flags {
+        /// 输出尺寸（区域录制时是选区尺寸）
         w: u32,
         h: u32,
+        /// 选区在整屏里的物理矩形 (x, y, w, h)；None = 整屏
+        crop: Option<(u32, u32, u32, u32)>,
+        fps: u32,
         audio: bool,
         path: String,
         stop: Arc<AtomicBool>,
@@ -34,6 +40,7 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
     }
 
     struct Probe {
+        crop: Option<(u32, u32, u32, u32)>,
         enc: Option<VideoEncoder>,
         stop: Arc<AtomicBool>,
         frames: Arc<AtomicU64>,
@@ -47,12 +54,13 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
         fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
             let f = ctx.flags;
             let enc = VideoEncoder::new(
-                VideoSettingsBuilder::new(f.w, f.h),
+                VideoSettingsBuilder::new(f.w, f.h).frame_rate(if f.fps == 0 { 30 } else { f.fps }),
                 AudioSettingsBuilder::default().disabled(!f.audio),
                 ContainerSettingsBuilder::default(),
                 f.path.as_str(),
             )?;
             Ok(Self {
+                crop: f.crop,
                 enc: Some(enc),
                 stop: f.stop,
                 frames: f.frames,
@@ -69,8 +77,22 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
                 return Ok(());
             }
             self.frames.fetch_add(1, Ordering::Relaxed);
+            let cropped = self.crop;
             if let Some(enc) = self.enc.as_mut() {
-                enc.send_frame(frame)?;
+                match cropped {
+                    None => enc.send_frame(frame)?,
+                    Some((cx, cy, cw, ch)) => {
+                        let ts = frame.timestamp()?.Duration;
+                        // 裁剪 → 转 BGRA + 翻转行序（MF buffer 通道要求 bottom-up）
+                        let out = {
+                            let mut scratch = Vec::new();
+                            let mut fb = frame.buffer_crop(cx, cy, cx + cw, cy + ch)?;
+                            let src = fb.as_nopadding_buffer(&mut scratch);
+                            flip_rgba_to_bgra(src, cw, ch)
+                        };
+                        enc.send_frame_buffer(&out, ts)?;
+                    }
+                }
             }
             if self.stop.load(Ordering::Relaxed) {
                 if let Some(enc) = self.enc.take() {
@@ -94,6 +116,25 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 
     static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
+    /// RGBA(top-down) → BGRA(bottom-up)。区域录制每帧都要做，行内一次交换、行间倒序拷贝。
+    fn flip_rgba_to_bgra(src: &[u8], w: u32, h: u32) -> Vec<u8> {
+        let stride = (w * 4) as usize;
+        let mut dst = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            let srow = &src[y * stride..(y + 1) * stride];
+            let drow = &mut dst[(h as usize - 1 - y) * stride..(h as usize - y) * stride];
+            let mut i = 0;
+            while i + 3 < stride {
+                drow[i] = srow[i + 2];
+                drow[i + 1] = srow[i + 1];
+                drow[i + 2] = srow[i];
+                drow[i + 3] = srow[i + 3];
+                i += 4;
+            }
+        }
+        dst
+    }
+
     fn encode_thread(cfg: Flags, monitor: Monitor) {
         let settings = Settings::new(
             monitor,
@@ -110,19 +151,46 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
         }
     }
 
-    /// 开始录制主屏。返回 null 表示已有会话在跑。
-    pub fn start_with(app: &tauri::AppHandle, audio: bool) -> Result<Value, String> {
+    /// 开始录制主屏或选区。rect 是归一化的 (nx, ny, nw, nh)，None = 整屏。
+    pub fn start_with_rect(
+        app: &tauri::AppHandle,
+        audio: bool,
+        rect: Option<(f64, f64, f64, f64)>,
+        fps: u32,
+    ) -> Result<Value, String> {
         {
             let guard = SESSION.lock().map_err(|e| e.to_string())?;
             if guard.is_some() {
                 return Err("已经在录制中".into());
             }
         }
-        let (w, h) = crate::capture::screens_info(app)
+        let (sw, sh) = crate::capture::screens_info(app)
             .first()
             .map(|s| (s.width, s.height))
             .ok_or_else(|| "枚举不到屏幕".to_string())?;
         let monitor = Monitor::primary().map_err(|e| format!("拿不到主屏：{e}"))?;
+        // 选区换算成物理像素并对齐偶数（H.264 要求 4:2:0 的宽高都是偶数）
+        let crop = rect.map(|(nx, ny, nw, nh)| {
+            let mut x = (nx.clamp(0.0, 1.0) * sw as f64).round() as u32;
+            let mut y = (ny.clamp(0.0, 1.0) * sh as f64).round() as u32;
+            let mut cw = (nw.clamp(0.02, 1.0) * sw as f64).round() as u32;
+            let mut ch = (nh.clamp(0.02, 1.0) * sh as f64).round() as u32;
+            x &= !1;
+            y &= !1;
+            cw = (cw.max(16)) & !1;
+            ch = (ch.max(16)) & !1;
+            if x + cw > sw {
+                cw = ((sw - x).max(16)) & !1;
+            }
+            if y + ch > sh {
+                ch = ((sh - y).max(16)) & !1;
+            }
+            (x, y, cw, ch)
+        });
+        let (w, h) = match crop {
+            Some((_, _, cw, ch)) => (cw, ch),
+            None => (sw, sh),
+        };
         let path = crate::paths::records_dir()
             .join(format!("DeskFlow-{}.mp4", crate::store::shot_id()));
         let path_str = path.to_string_lossy().to_string();
@@ -133,13 +201,17 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
         let cfg = Flags {
             w,
             h,
+            crop,
+            fps,
             audio,
             path: path_str.clone(),
             stop: Arc::clone(&stop),
             frames: Arc::clone(&frames),
             done: Arc::clone(&done),
         };
-        crate::log::info(&format!("rec_start {w}x{h} audio={audio} -> {path_str}"));
+        crate::log::info(&format!(
+            "rec_start 输出 {w}x{h} crop={crop:?} audio={audio} fps={fps} -> {path_str}"
+        ));
         std::thread::spawn(move || encode_thread(cfg, monitor));
 
         let mut guard = SESSION.lock().map_err(|e| e.to_string())?;
@@ -153,6 +225,10 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
             done,
         });
         Ok(json!({ "ok": true, "path": path_str, "width": w, "height": h, "startedAt": started_at }))
+    }
+
+    pub fn start_with(app: &tauri::AppHandle, audio: bool) -> Result<Value, String> {
+        start_with_rect(app, audio, None, 30)
     }
 
     pub fn start(app: &tauri::AppHandle) -> Result<Value, String> {
@@ -242,44 +318,36 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use serde_json::Value;
-    pub fn start(_app: &tauri::AppHandle) -> Result<Value, String> {
-        Err("录屏只支持 Windows".into())
-    }
-    pub fn start(app: &tauri::AppHandle) -> Result<Value, String> {
-        start_with(app, false)
-    }
-
-    /// 探针：录制固定秒数后自动停止，复用正式链路
-    pub fn probe(app: &tauri::AppHandle, secs: u64) -> Result<Value, String> {
-        start_with(app, false)?;
-        std::thread::sleep(std::time::Duration::from_secs(secs));
-        stop()
-    }
-
-    pub fn status() -> Value {
-        serde_json::json!({ "ok": true, "running": false })
-    }
-    pub fn is_paused() -> bool {
-        PAUSED.load(Ordering::Relaxed)
-    }
-
-    pub fn pause_toggle() -> Value {
-        serde_json::json!({ "ok": false, "error": "录屏只支持 Windows" })
-    }
-    pub fn is_paused() -> bool {
-        false
-    }
-    pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
+    pub fn start_with_rect(
+        _app: &tauri::AppHandle,
+        _audio: bool,
+        _rect: Option<(f64, f64, f64, f64)>,
+        _fps: u32,
+    ) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
     pub fn start_with(_app: &tauri::AppHandle, _audio: bool) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
+    pub fn start(_app: &tauri::AppHandle) -> Result<Value, String> {
+        Err("录屏只支持 Windows".into())
+    }
+    pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
+        Err("录屏只支持 Windows".into())
+    }
+    pub fn status() -> Value {
+        serde_json::json!({ "ok": true, "running": false })
+    }
+    pub fn is_paused() -> bool {
+        false
+    }
+    pub fn pause_toggle() -> Value {
+        serde_json::json!({ "ok": false, "error": "录屏只支持 Windows" })
+    }
     pub fn stop() -> Result<Value, String> {
-        PAUSED.store(false, Ordering::Relaxed);
         Err("当前没有在录制".into())
     }
 }
 
 #[allow(unused_imports)]
-pub use imp::{is_paused, pause_toggle, probe, start, start_with, status, stop};
+pub use imp::{is_paused, pause_toggle, probe, start, start_with, start_with_rect, status, stop};

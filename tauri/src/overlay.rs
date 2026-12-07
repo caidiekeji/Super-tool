@@ -22,8 +22,15 @@ pub fn close_overlays(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn overlay_start(app: AppHandle, mode: Option<String>) -> Result<Value, String> {
-    let m = mode.unwrap_or_else(|| "capture".into());
+pub async fn overlay_start(app: AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    let m = payload
+        .as_ref()
+        .and_then(|p| p.get("args"))
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("capture")
+        .to_string();
     let app_for_cap = app.clone();
     let shots = tauri::async_runtime::spawn_blocking(move || capture::capture_all(&app_for_cap))
         .await
@@ -309,7 +316,12 @@ pub fn overlay_windows() -> Value {
 
 /// 元素吸附：给定屏幕物理坐标，返回由内到外的控件矩形
 #[tauri::command]
-pub fn overlay_elements(at: Option<Value>) -> Value {
+pub fn overlay_elements(payload: Option<Value>) -> Value {
+    let at = payload
+        .as_ref()
+        .and_then(|p| p.get("args"))
+        .and_then(|a| a.get(0))
+        .cloned();
     let (x, y) = match &at {
         Some(v) => (
             v.get("x").and_then(|n| n.as_i64()).unwrap_or(0),

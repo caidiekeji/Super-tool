@@ -111,7 +111,13 @@ pub fn probe_png() -> Value {
 }
 
 #[tauri::command]
-pub fn copy_text(text: String) -> Value {
+pub fn copy_text(payload: Value) -> Value {
+    let text = payload
+        .get("args")
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
         Ok(_) => json!({ "ok": true }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),

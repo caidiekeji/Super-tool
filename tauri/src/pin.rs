@@ -79,7 +79,11 @@ fn urlencode(s: &str) -> String {
 }
 
 #[tauri::command]
-pub fn pin_zoom(window: Window, zoom: f64, base_w: f64, base_h: f64) -> Value {
+pub fn pin_zoom(window: Window, payload: Value) -> Value {
+    let a = payload.get("args").and_then(|x| x.get(0)).cloned().unwrap_or(json!({}));
+    let zoom = a.get("zoom").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let base_w = a.get("baseW").and_then(|v| v.as_f64()).unwrap_or(320.0);
+    let base_h = a.get("baseH").and_then(|v| v.as_f64()).unwrap_or(240.0);
     let z = zoom.clamp(0.25, 4.0);
     let w = (base_w * z).max(80.0);
     let h = (base_h * z).max(56.0);
@@ -94,7 +98,13 @@ pub fn pin_close(window: Window) -> Value {
 }
 
 #[tauri::command]
-pub fn pin_copy(src: String) -> Value {
+pub fn pin_copy(payload: Value) -> Value {
+    let src = payload
+        .get("args")
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     match image::open(&src) {
         Ok(img) => {
             let rgba = img.to_rgba8();
@@ -118,7 +128,13 @@ pub fn pin_copy(src: String) -> Value {
 }
 
 #[tauri::command]
-pub fn pin_copy_text(text: String) -> Value {
+pub fn pin_copy_text(payload: Value) -> Value {
+    let text = payload
+        .get("args")
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
         Ok(_) => json!({ "ok": true }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -126,13 +142,23 @@ pub fn pin_copy_text(text: String) -> Value {
 }
 
 #[tauri::command]
-pub fn pin_toggle_through(window: Window, flag: bool) -> Value {
+pub fn pin_toggle_through(window: Window, payload: Value) -> Value {
+    let flag = payload
+        .get("args")
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let _ = window.set_ignore_cursor_events(flag);
     json!({ "ok": true })
 }
 
 #[tauri::command]
-pub fn pin_set_always_on_top(window: Window, on: bool) -> Value {
+pub fn pin_set_always_on_top(window: Window, payload: Value) -> Value {
+    let on = payload
+        .get("args")
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let _ = window.set_always_on_top(on);
     json!({ "ok": true })
 }

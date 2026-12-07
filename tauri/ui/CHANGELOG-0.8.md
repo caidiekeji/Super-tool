@@ -22,3 +22,19 @@
 
 ## v0.8.1
 - 资源管理器右键菜单动作闭环：`DeskFlow.exe --compress "文件"` 启动后自动切到压缩页并带上该文件
+
+## v0.9.0
+- **修一批「命令参数名对不上」的致命错**：shim 统一发 `{args:[...]}`，但有 21 个命令签名写成了
+  `(patch)` / `(id)` / `(path)` / `(query, limit)` 这种具名参数，Tauri 取不到键就整条报错。
+  受影响的是：`config_set`（所有设置都不生效）、`shot_list`、`clip_list`、`shot_copy`、
+  `clip_copy`、`shot_remove`、`clip_remove`、`open_path`、`shot_reveal`、`overlay_start`(传 mode 时)、
+  `overlay_elements`、`pin_zoom`、`pin_copy`、`pin_copy_text`、`pin_toggle_through`、
+  `pin_set_always_on_top`、`record_probe`、`log_tail`、`open_main`。现已全部统一。
+- 区域录制：抓整屏后用 `Frame::buffer_crop` 在 GPU 上裁选区，再按 MF 的 buffer 通道要求
+  转 BGRA + 翻转行序送编码器；编码器按选区尺寸初始化，宽高对齐偶数。
+- 录制光标高亮：新增 `cursor-layer` 透明穿透层，ring / spot / arrow 三种画法 + 点击涟漪，
+  屏幕捕获会连它一起录进视频；HUD 与倒计时窗开内容保护，不会出现在成片里。
+- `seedDemo` 真实现：在 `%APPDATA%\DeskFlow-Next\demo-desktop` 生成 10 个示例文件。
+
+## 仍未实现
+- `recFollow`（录制时镜头跟随光标平移缩放）：设置页有这个开关，后端还没接，默认关闭。

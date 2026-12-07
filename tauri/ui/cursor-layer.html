@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>光标层</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  #c { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="api-shim.js"></script>
+<script>
+/* 录制光标层：一层透明、鼠标穿透的全屏 canvas，盖在录制区域上。
+   屏幕捕获拿的是 DWM 合成后的画面，所以画在这里的东西会真的进视频。
+   画法与原版一致：ring 细环 / spot 光斑 / arrow 真箭头，外加点击涟漪。 */
+(function () {
+  const cv = document.getElementById('c');
+  const c2d = cv.getContext('2d');
+  let W = 0;
+  let H = 0;
+  let style = 'ring';
+  let cur = null;            // { x, y } 逻辑像素（相对本窗口）
+  let clicks = [];           // { x, y, t, button }
+
+  function fit() {
+    const dpr = window.devicePixelRatio || 1;
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    c2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fit();
+  window.addEventListener('resize', fit);
+
+  function drawCursor(px, py, outW) {
+    const u = outW / 1000;
+    c2d.save();
+    if (style === 'spot') {
+      const r = Math.max(18, 70 * u);
+      const g = c2d.createRadialGradient(px, py, 2, px, py, r);
+      g.addColorStop(0, 'rgba(255,255,255,0.34)');
+      g.addColorStop(0.55, 'rgba(255,255,255,0.12)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      c2d.fillStyle = g;
+      c2d.beginPath();
+      c2d.arc(px, py, r, 0, Math.PI * 2);
+      c2d.fill();
+      c2d.beginPath();
+      c2d.arc(px, py, Math.max(3, 7 * u), 0, Math.PI * 2);
+      c2d.fillStyle = 'rgba(255,255,255,0.95)';
+      c2d.fill();
+    } else if (style === 'arrow') {
+      const k = Math.max(0.9, 1.9 * u);
+      c2d.translate(px, py);
+      c2d.scale(k, k);
+      c2d.beginPath();
+      c2d.moveTo(0, 0);
+      c2d.lineTo(0, 15);
+      c2d.lineTo(3.6, 11.4);
+      c2d.lineTo(6.2, 17);
+      c2d.lineTo(8.6, 15.9);
+      c2d.lineTo(6.1, 10.4);
+      c2d.lineTo(11, 10.2);
+      c2d.closePath();
+      c2d.fillStyle = 'rgba(255,255,255,0.96)';
+      c2d.fill();
+      c2d.lineWidth = 1.1;
+      c2d.strokeStyle = 'rgba(12,16,24,0.85)';
+      c2d.stroke();
+    } else {
+      const r = Math.max(8, 20 * u);
+      c2d.beginPath();
+      c2d.arc(px, py, r, 0, Math.PI * 2);
+      c2d.fillStyle = 'rgba(255,255,255,0.10)';
+      c2d.fill();
+      c2d.beginPath();
+      c2d.arc(px, py, r, 0, Math.PI * 2);
+      c2d.strokeStyle = 'rgba(255,255,255,0.95)';
+      c2d.lineWidth = Math.max(1.6, 2.4 * u);
+      c2d.stroke();
+      c2d.beginPath();
+      c2d.arc(px, py, Math.max(2, 3 * u), 0, Math.PI * 2);
+      c2d.fillStyle = 'rgba(59,130,246,0.9)';
+      c2d.fill();
+    }
+    c2d.restore();
+  }
+
+  function frame() {
+    const now = performance.now();
+    c2d.clearRect(0, 0, W, H);
+    const outW = W * (window.devicePixelRatio || 1);
+    clicks = clicks.filter((c) => now - c.t <= 620);
+    clicks.forEach((c) => {
+      const k = (now - c.t) / 620;
+      if (k < 0 || k > 1) return;
+      const base = Math.max(14, W / 40);
+      c2d.save();
+      c2d.beginPath();
+      c2d.arc(c.x, c.y, base * (0.5 + k * 1.6), 0, Math.PI * 2);
+      c2d.strokeStyle = 'rgba(255,255,255,' + (0.85 * (1 - k)).toFixed(3) + ')';
+      c2d.lineWidth = Math.max(2, W / 400);
+      c2d.stroke();
+      c2d.beginPath();
+      c2d.arc(c.x, c.y, base * (0.5 + k * 1.6) + 4, 0, Math.PI * 2);
+      c2d.strokeStyle = 'rgba(59,130,246,' + (0.5 * (1 - k)).toFixed(3) + ')';
+      c2d.stroke();
+      c2d.restore();
+    });
+    if (cur && cur.x >= -80 && cur.y >= -80 && cur.x <= W + 80 && cur.y <= H + 80) {
+      drawCursor(cur.x, cur.y, outW);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  window.api.on('cur:pos', (p) => {
+    if (!p) return;
+    cur = { x: Number(p.x) || 0, y: Number(p.y) || 0 };
+    if (p.style) style = p.style;
+    if (p.click) clicks.push({ x: cur.x, y: cur.y, t: performance.now(), button: p.click });
+  });
+  window.api.on('cur:style', (s) => {
+    if (s) style = s;
+  });
+  window.api.info().then((r) => {
+    if (r && r.config && r.config.recCursorStyle) style = r.config.recCursorStyle;
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

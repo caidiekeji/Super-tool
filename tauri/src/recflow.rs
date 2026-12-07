@@ -49,7 +49,11 @@ pub fn hud_open(app: &AppHandle, mini: bool) {
         .focused(false)
         .build();
     match built {
-        Ok(win) => place(app, &win, w, h),
+        Ok(win) => {
+            // HUD 自己在屏幕上，开内容保护免得被录进视频（Windows 会把它变成黑块）
+            let _ = win.set_content_protected(true);
+            place(app, &win, w, h);
+        }
         Err(e) => log::error(&format!("rec hud 建窗失败：{e}")),
     }
 }
@@ -138,10 +142,14 @@ pub fn rec_countdown(app: AppHandle, payload: Option<Value>) -> Value {
         .shadow(false)
         .focused(true)
         .build();
-    if let Err(e) = built {
-        log::error(&format!("countdown 建窗失败：{e}"));
-        return json!({ "ok": false, "error": format!("倒计时窗口打不开：{e}") });
-    }
+    let win = match built {
+        Ok(w) => w,
+        Err(e) => {
+            log::error(&format!("countdown 建窗失败：{e}"));
+            return json!({ "ok": false, "error": format!("倒计时窗口打不开：{e}") });
+        }
+    };
+    let _ = win.set_content_protected(true);
     let seq = CD_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
     std::thread::spawn(move || {

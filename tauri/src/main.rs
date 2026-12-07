@@ -9,6 +9,7 @@ mod paths;
 mod rec;
 mod recflow;
 mod deskhover;
+mod cursor;
 mod pin;
 mod store;
 mod hotkeys;
@@ -94,7 +95,8 @@ fn config_get(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-fn config_set(state: State<'_, AppState>, patch: Value) -> Value {
+fn config_set(state: State<'_, AppState>, payload: Value) -> Value {
+    let patch = arg(&payload, 0).clone();
     match state.store.lock() {
         Ok(mut s) => {
             s.patch_config(&patch);
@@ -111,9 +113,9 @@ fn rec_sys_audio_now(s: &Store) -> bool {
 /* ------------------------------ 剪贴板 ------------------------------ */
 
 #[tauri::command]
-fn clip_list(state: State<'_, AppState>, query: Option<String>, limit: Option<usize>) -> Value {
-    let q = query.unwrap_or_default();
-    let n = limit.unwrap_or(200);
+fn clip_list(state: State<'_, AppState>, payload: Value) -> Value {
+    let q = arg(&payload, 0).as_str().unwrap_or("").to_string();
+    let n = arg(&payload, 1).as_u64().unwrap_or(200) as usize;
     match state.store.lock() {
         Ok(s) => json!({ "ok": true, "items": s.clips(&q, n) }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -121,7 +123,8 @@ fn clip_list(state: State<'_, AppState>, query: Option<String>, limit: Option<us
 }
 
 #[tauri::command]
-fn clip_copy(state: State<'_, AppState>, id: u64) -> Value {
+fn clip_copy(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = arg(&payload, 0).as_u64().unwrap_or(0);
     let clip = state.store.lock().ok().and_then(|s| s.clip_by_id(id));
     match clip {
         Some(c) => match clipboard::restore(&c) {
@@ -133,7 +136,11 @@ fn clip_copy(state: State<'_, AppState>, id: u64) -> Value {
 }
 
 #[tauri::command]
-fn clip_remove(state: State<'_, AppState>, ids: Vec<u64>) -> Value {
+fn clip_remove(state: State<'_, AppState>, payload: Value) -> Value {
+    let ids: Vec<u64> = arg(&payload, 0)
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_u64()).collect())
+        .unwrap_or_default();
     match state.store.lock() {
         Ok(mut s) => {
             s.remove_clips(&ids);
@@ -172,9 +179,9 @@ fn clip_status(state: State<'_, AppState>) -> Value {
 /* ------------------------------ 截图 ------------------------------ */
 
 #[tauri::command]
-fn shot_list(state: State<'_, AppState>, query: Option<String>, limit: Option<usize>) -> Value {
-    let q = query.unwrap_or_default();
-    let n = limit.unwrap_or(120);
+fn shot_list(state: State<'_, AppState>, payload: Value) -> Value {
+    let q = arg(&payload, 0).as_str().unwrap_or("").to_string();
+    let n = arg(&payload, 1).as_u64().unwrap_or(120) as usize;
     match state.store.lock() {
         Ok(s) => {
             let shots: Vec<Value> = s
@@ -202,7 +209,11 @@ fn shot_list(state: State<'_, AppState>, query: Option<String>, limit: Option<us
 }
 
 #[tauri::command]
-fn shot_remove(state: State<'_, AppState>, ids: Vec<String>) -> Value {
+fn shot_remove(state: State<'_, AppState>, payload: Value) -> Value {
+    let ids: Vec<String> = arg(&payload, 0)
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
     match state.store.lock() {
         Ok(mut s) => {
             s.remove_shots(&ids);
@@ -213,7 +224,8 @@ fn shot_remove(state: State<'_, AppState>, ids: Vec<String>) -> Value {
 }
 
 #[tauri::command]
-fn shot_copy(state: State<'_, AppState>, id: String) -> Value {
+fn shot_copy(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = astr(&payload, 0);
     let shot = state
         .store
         .lock()
@@ -242,7 +254,8 @@ fn shot_copy(state: State<'_, AppState>, id: String) -> Value {
 }
 
 #[tauri::command]
-fn shot_reveal(path: String) -> Value {
+fn shot_reveal(payload: Value) -> Value {
+    let path = astr(&payload, 0);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -261,7 +274,8 @@ fn shot_reveal(path: String) -> Value {
 /* ------------------------------ 窗口/导航 ------------------------------ */
 
 #[tauri::command]
-fn open_main(app: AppHandle, view: Option<String>) -> Value {
+fn open_main(app: AppHandle, payload: Option<Value>) -> Value {
+    let view = payload.as_ref().map(|p| astr(p, 0)).filter(|s| !s.is_empty());
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -274,17 +288,40 @@ fn open_main(app: AppHandle, view: Option<String>) -> Value {
 }
 
 #[tauri::command]
-fn rec_start(app: AppHandle, audio: Option<bool>) -> Result<Value, String> {
-    let want = match audio {
-        Some(v) => v,
-        None => app
-            .state::<AppState>()
-            .store
-            .lock()
-            .map(|s| rec_sys_audio_now(&s))
-            .unwrap_or(false),
-    };
-    let r = rec::start_with(&app, want)?;
+fn rec_start(app: AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    let a = payload
+        .as_ref()
+        .and_then(|p| p.get("args"))
+        .and_then(|x| x.get(0))
+        .cloned()
+        .unwrap_or(json!({}));
+    let cfg_audio = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .map(|s| rec_sys_audio_now(&s))
+        .unwrap_or(false);
+    let want = a.get("audio").and_then(|v| v.as_bool()).unwrap_or(cfg_audio);
+    let fps = a.get("fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
+    // rect 是相对主屏的归一化选区；mode=full 或没有 rect 就是整屏
+    let rect = a
+        .get("rect")
+        .filter(|r| !r.is_null())
+        .and_then(|r| {
+            let n = |k: &str| r.get(k).and_then(|v| v.as_f64());
+            Some((n("nx")?, n("ny")?, n("nw")?, n("nh")?))
+        });
+    let r = rec::start_with_rect(&app, want, rect, fps)?;
+    // 光标高亮：盖一层透明穿透窗，屏幕捕获会连它一起录进去
+    let cursor_hi = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .map(|s| crate::store::cfg_bool(&s.config(), "recCursorHi", true))
+        .unwrap_or(true);
+    if cursor_hi {
+        cursor::start(&app, rect);
+    }
     let _ = app.emit("rec:state", json!({ "running": true, "path": r["path"] }));
     recflow::on_started(&app);
     Ok(r)
@@ -301,6 +338,7 @@ fn rec_pause_toggle(app: AppHandle) -> Value {
 
 #[tauri::command]
 fn rec_stop(app: AppHandle) -> Result<Value, String> {
+    cursor::stop(&app);
     let r = rec::stop()?;
     recflow::on_stopped(&app, &r);
     Ok(r)
@@ -355,14 +393,16 @@ fn rec_list() -> Value {
 }
 
 #[tauri::command]
-fn rec_remove(path: String) -> Value {
+fn rec_remove(payload: Value) -> Value {
+    let path = astr(&payload, 0);
     let _ = std::fs::remove_file(&path);
     log::info(&format!("rec_remove {path}"));
     json!({ "ok": true })
 }
 
 #[tauri::command]
-fn open_path(path: String) -> Value {
+fn open_path(payload: Value) -> Value {
+    let path = astr(&payload, 0);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -379,16 +419,28 @@ fn open_path(path: String) -> Value {
 }
 
 #[tauri::command]
-async fn record_probe(app: AppHandle, seconds: Option<u64>) -> Result<Value, String> {
-    let secs = seconds.unwrap_or(5).clamp(2, 30);
+async fn record_probe(app: AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    let secs = payload
+        .as_ref()
+        .and_then(|p| p.get("args"))
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(5)
+        .clamp(2, 30);
     tauri::async_runtime::spawn_blocking(move || rec::probe(&app, secs))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn log_tail(lines: Option<usize>) -> Value {
-    let n = lines.unwrap_or(60).clamp(1, 500);
+fn log_tail(payload: Option<Value>) -> Value {
+    let n = payload
+        .as_ref()
+        .and_then(|p| p.get("args"))
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(60)
+        .clamp(1, 500) as usize;
     json!({ "ok": true, "text": log::tail(n) })
 }
 
@@ -831,6 +883,43 @@ fn memo_clear_done(app: AppHandle, state: State<'_, AppState>) -> Value {
 
 /* ------------------------------ 外壳 / 系统 ------------------------------ */
 
+/// 生成一份可试用的示例目录（与原版 demo:seed 一致，只写自己的数据目录，不碰用户桌面）
+#[tauri::command]
+fn seed_demo() -> Value {
+    let dir = paths::data_dir().join("demo-desktop");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return json!({ "ok": false, "error": format!("建示例目录失败：{e}") });
+    }
+    let samples: [(&str, usize); 10] = [
+        ("季度总结-2026Q3.docx", 24_000),
+        ("产品需求评审.pdf", 180_000),
+        ("团队合影.jpg", 320_000),
+        ("会议录屏片段.mp4", 4_200_000),
+        ("接口文档.md", 8_200),
+        ("图标资源.zip", 960_000),
+        ("安装向导.exe", 1_200_000),
+        ("临时数据.csv", 15_000),
+        ("设计稿终稿.png", 540_000),
+        ("背景音乐.mp3", 3_300_000),
+    ];
+    let mut made = 0;
+    for (i, (name, size)) in samples.iter().enumerate() {
+        let p = dir.join(name);
+        if p.exists() {
+            continue;
+        }
+        let mut buf = vec![0u8; *size];
+        for b in buf.iter_mut() {
+            *b = (i as u8) + 48;
+        }
+        if std::fs::write(&p, &buf).is_ok() {
+            made += 1;
+        }
+    }
+    log::info(&format!("seed_demo 生成 {made} 个示例文件 -> {}", dir.display()));
+    json!({ "ok": true, "path": dir.to_string_lossy(), "created": made })
+}
+
 #[tauri::command]
 fn update_skip(app: AppHandle, payload: Value) -> Value {
     let v = arg(&payload, 0)
@@ -846,8 +935,7 @@ fn update_skip(app: AppHandle, payload: Value) -> Value {
 
 #[tauri::command]
 fn shell_open(payload: Value) -> Value {
-    let p = astr(&payload, 0);
-    open_path(p)
+    open_path(payload)
 }
 
 #[tauri::command]
@@ -1510,6 +1598,7 @@ fn main() {
             extras::update_check,
             extras::update_download,
             update_skip,
+            seed_demo,
             extras::ctx_install,
             extras::ctx_status,
             extras::ctx_export,
