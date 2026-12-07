@@ -235,7 +235,7 @@ pub async fn overlay_selftest(app: AppHandle) -> Result<Value, String> {
         let st = app.state::<AppState>();
         if let Ok(mut v) = st.probe.lock() {
             v.clear();
-        }
+        };
     }
     for s in &shots {
         let label = format!("probe-{}", s.index);

@@ -11,7 +11,7 @@ mod imp {
 
     static FRAMES: AtomicU64 = AtomicU64::new(0);
 
-    use windows_capture::capture::{Capture, Context, GraphicsCaptureApiHandler};
+    use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
     use windows_capture::encoder::{
         AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder,
     };
@@ -92,7 +92,7 @@ mod imp {
 
         FRAMES.store(0, Ordering::Relaxed);
         let t0 = Instant::now();
-        Capture::<Probe>::start(settings).map_err(|e| format!("采集启动失败：{e}"))?;
+        Probe::start(settings).map_err(|e| format!("采集启动失败：{e:?}"))?;
         let elapsed = t0.elapsed().as_secs_f64().max(0.001);
 
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
