@@ -25,7 +25,8 @@ pub fn capture_all() -> Result<Vec<DisplayShot>, String> {
     let mut out = Vec::new();
     for (i, screen) in screens.iter().enumerate() {
         let info = &screen.display_info;
-        let scale = if info.scale_factor > 0.0 { info.scale_factor } else { 1.0 };
+        let raw = info.scale_factor as f64;
+        let scale = if raw > 0.5 { raw } else { 1.0 };
         let img = screen.capture().map_err(|e| format!("抓屏失败：{e}"))?;
         let path = paths::tmp_dir().join(format!("overlay-{i}.png"));
         img.save(&path).map_err(|e| format!("写入抓屏失败：{e}"))?;
@@ -47,7 +48,8 @@ pub fn capture_all() -> Result<Vec<DisplayShot>, String> {
 pub fn primary_logical_size() -> (f64, f64) {
     if let Ok(screens) = Screen::all() {
         if let Some(s) = screens.first() {
-            let scale = if s.display_info.scale_factor > 0.0 { s.display_info.scale_factor } else { 1.0 };
+            let raw = s.display_info.scale_factor as f64;
+            let scale = if raw > 0.5 { raw } else { 1.0 };
             return (s.display_info.width as f64 / scale, s.display_info.height as f64 / scale);
         }
     }

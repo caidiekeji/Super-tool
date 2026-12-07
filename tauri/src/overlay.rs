@@ -137,7 +137,7 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
 
     {
         let st = app.state::<AppState>();
-        if let Ok(mut s) = st.store.lock() {
+        let added = st.store.lock().map(|mut s| {
             s.add_shot(Shot {
                 id: id.clone(),
                 path: file.to_string_lossy().to_string(),
@@ -145,8 +145,9 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
                 width,
                 height,
                 at: paths::now_ms(),
-            });
-        }
+            })
+        });
+        let _ = added;
     }
 
     let mut saved_to = String::new();
