@@ -342,13 +342,14 @@ pub async fn shot_selftest(app: AppHandle) -> Result<Value, String> {
     let out = paths::shots_dir().join(format!("{id}.png"));
     cropped.save(&out).map_err(|e| format!("保存失败：{e}"))?;
 
-    let rgba = cropped.to_rgba8();
+    // crop_imm 出来的本来就已经是 Rgba<u8> 缓冲，不需要再 to_rgba8
+    let raw_pixels = cropped.clone().into_raw();
     let copied = match arboard::Clipboard::new() {
         Ok(mut cb) => cb
             .set_image(arboard::ImageData {
                 width: cw as usize,
                 height: ch as usize,
-                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                bytes: std::borrow::Cow::Owned(raw_pixels),
             })
             .is_ok(),
         Err(_) => false,
