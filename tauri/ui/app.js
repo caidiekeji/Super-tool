@@ -2890,7 +2890,7 @@ async function loadRecordings() {
         ? '<span class="badge">已压缩</span>'
         : '';
       return `<div class="rec-card">
-        ${vurl ? `<video src="${vurl}" controls preload="metadata"></video>` : `<div class="rec-missing">${
+        ${vurl ? `<video src="${vurl}" data-file="${esc(r.file)}" data-name="${esc(r.name || r.id)}" controls preload="metadata"></video>` : `<div class="rec-missing">${
           r.broken ? esc(r.brokenReason || '录制没写完整，无法播放') : '文件已不在原位置'
         }</div>`}
         <div class="rec-meta">
@@ -3296,6 +3296,26 @@ if ($('#recFull')) {
       await API.setConfig({ recCursorHi: e.target.checked });
     });
   }
+  // asset 协议拿不到时（403 / Content-Type / Range 任一环节不顺），直接把文件内容当 data URL 塞进去，
+  // 保证录完的视频一定能看；兜底也失败就把原因写在卡片上，不留一块黑。
+  $('#recList').addEventListener('error', async (e) => {
+    const v = e.target;
+    if (!v || v.tagName !== 'VIDEO' || v.dataset.fb) return;
+    v.dataset.fb = '1';
+    const file = v.dataset.file || '';
+    if (!file) return;
+    try {
+      const r = await API.mediaDataUrl(file);
+      if (r && r.ok && r.dataUrl) {
+        v.src = r.dataUrl;
+        return;
+      }
+      v.insertAdjacentHTML('afterend', `<div class="rec-missing">视频加载失败：${esc((r && r.error) || '未知原因')}</div>`);
+    } catch (err) {
+      v.insertAdjacentHTML('afterend', `<div class="rec-missing">视频加载失败：${esc(err && err.message ? err.message : err)}</div>`);
+    }
+  }, true);
+
   $('#recList').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-act]');
     if (!btn) return;

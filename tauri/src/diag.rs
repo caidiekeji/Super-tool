@@ -5,6 +5,8 @@
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+
 use crate::capture;
 use crate::paths;
 use crate::AppState;
@@ -92,7 +94,9 @@ pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
         ("tmp", &tmp_dir),
         ("pictures", &pic_dir),
     ] {
-        wmap.insert(k.to_string(), json!(writable(p)));
+        // 前端拿 d.paths.<字段> 的【路径值】去索引 d.writable，key 必须是路径本身
+        let _ = k;
+        wmap.insert(p.to_string_lossy().to_string(), json!(writable(p)));
     }
 
     // 抓一次屏：诊断页要回答的是「抓到的画面」和「屏幕物理尺寸」对不对得上
@@ -100,11 +104,13 @@ pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
         Ok(list) => match list.first() {
             Some(s) => {
                 let info = &s.display_info;
+                // screenshots 自报的 scale_factor 在 Windows 上恒为 1，会误导成 @1x；用 tao 的实际缩放
+                let scale = capture::tao_scale(&app, info.x, info.y, info.width, info.height);
                 let want = json!({ "width": info.width, "height": info.height });
-                let display = json!({ "w": info.width, "h": info.height, "scale": info.scale_factor });
+                let display = json!({ "w": info.width, "h": info.height, "scale": scale });
                 match s.capture() {
                     Ok(img) => {
-                        let expect_w = (info.width as f32 * info.scale_factor).round() as u32;
+                        let expect_w = (info.width as f64 * scale).round() as u32;
                         let full = img.width() + 2 >= expect_w;
                         json!({
                             "fullRes": full,
@@ -226,4 +232,70 @@ pub fn copy_text(payload: Value) -> Value {
         Ok(_) => json!({ "ok": true }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
+}
+
+/// asset 协议拿不到本地媒体时的兜底：直接读文件返回 data URL。
+/// `<video>` 靠这个绕开协议层的 403/Content-Type/Range 问题。
+#[tauri::command]
+pub fn media_data_url(payload: Value) -> Value {
+    // 前端统一把参数包在 { args: [...] } 里
+    let a = payload.get("args").and_then(|x| x.get(0)).unwrap_or(&payload);
+    let p = a
+        .as_str()
+        .map(|x| x.to_string())
+        .or_else(|| a.get("path").and_then(|v| v.as_str()).map(|x| x.to_string()))
+        .unwrap_or_default();
+    if p.trim().is_empty() {
+        return json!({ "ok": false, "error": "缺少文件路径" });
+    }
+    let path = std::path::Path::new(&p);
+    // 只放行数据目录内的文件，避免这个命令变成任意文件读取
+    let allowed = [
+        paths::data_dir(),
+        paths::records_dir(),
+        paths::shots_dir(),
+        paths::clips_dir(),
+        paths::tmp_dir(),
+        paths::pictures_dir(),
+    ]
+    .iter()
+    .any(|root| path.starts_with(root));
+    if !allowed {
+        return json!({ "ok": false, "error": "不在数据目录内，拒绝读取" });
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => return json!({ "ok": false, "error": format!("读不到文件：{e}") }),
+    };
+    const MAX: u64 = 32 * 1024 * 1024;
+    if meta.len() > MAX {
+        return json!({
+            "ok": false,
+            "error": format!("文件 {:.1}MB 超过 32MB，兜底不走 data URL", meta.len() as f64 / 1048576.0)
+        });
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return json!({ "ok": false, "error": format!("读取失败：{e}") }),
+    };
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|x| x.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        _ => "application/octet-stream",
+    };
+    json!({
+        "ok": true,
+        "bytes": meta.len(),
+        "mime": mime,
+        "dataUrl": format!("data:{};base64,{}", mime, STANDARD.encode(&bytes)),
+    })
 }

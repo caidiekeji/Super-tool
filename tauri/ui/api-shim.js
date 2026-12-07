@@ -361,6 +361,7 @@
     reveal: call('shell_reveal'),
     open: call('shell_open'),
     diag: call('diagnose'),
+    mediaDataUrl: call('media_data_url'),
     updateCheck: call('update_check'),
     updateDownload: call('update_download'),
     updateSkip: (v) => call('update_skip')({ version: v }),

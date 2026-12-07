@@ -24,7 +24,7 @@ pub struct DisplayShot {
 }
 
 /// 用物理矩形去 tao 的显示器列表里认领缩放比
-fn tao_scale(app: &AppHandle, x: i32, y: i32, w: u32, h: u32) -> f64 {
+pub fn tao_scale(app: &AppHandle, x: i32, y: i32, w: u32, h: u32) -> f64 {
     if let Ok(monitors) = app.available_monitors() {
         for m in monitors.iter() {
             let p = m.position();

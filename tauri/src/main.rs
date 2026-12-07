@@ -1601,6 +1601,7 @@ fn main() {
             clip_clear,
             clip_status,
             diag::diagnose,
+            diag::media_data_url,
             diag::probe_png,
             diag::copy_text,
             shot_list,
