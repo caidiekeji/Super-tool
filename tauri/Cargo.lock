@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "deskflow-tauri"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1077,6 +1077,7 @@ dependencies = [
  "tokio",
  "windows",
  "windows-capture",
+ "windows-future",
  "winreg 0.52.0",
  "xcap",
 ]

@@ -149,6 +149,7 @@ async function checkPage(browser, file, opts = {}) {
       };
       await check('memo', '喝水提醒XYZ', '提醒列表');
       await check('record', 'RECXYZ', '录制列表');
+      await check('compress', '小体积', '压缩档位');
       return out;
     });
   }

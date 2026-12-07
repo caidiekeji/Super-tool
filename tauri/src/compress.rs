@@ -69,14 +69,34 @@ pub fn caps(cfg: &Value) -> Value {
                 "hint": if ok && !has_x264 { "这个 ffmpeg 没有 H.264 编码器" } else { "" },
             })
         }
-        None => json!({
-            "ok": true,
-            "available": false,
-            "path": "",
-            "version": "",
-            "code": "no-ffmpeg",
-            "hint": "没有找到 ffmpeg。可以装一个并把它加到 PATH，或在设置里填 ffmpeg.exe 的完整路径；也可以放到数据目录的 bin\\ffmpeg.exe。",
-        }),
+        None => {
+            // 没有 ffmpeg 不等于压不了：Windows 自带 Media Foundation 编码器，
+            // 只是画质档位固定（1080p/720p/480p），不能像 x264 那样给任意 CRF。
+            #[cfg(windows)]
+            {
+                json!({
+                    "ok": true,
+                    "available": true,
+                    "backend": crate::mfx::BACKEND,
+                    "path": "",
+                    "version": "",
+                    "encoder": "h264",
+                    "quality": "fixed",
+                    "hint": "用系统自带的 Media Foundation 转码：不需要装任何东西，档位固定为 1080p / 720p / 480p。装了 ffmpeg 会自动优先用 ffmpeg（可精细控制画质）。",
+                })
+            }
+            #[cfg(not(windows))]
+            {
+                json!({
+                    "ok": true,
+                    "available": false,
+                    "path": "",
+                    "version": "",
+                    "code": "no-ffmpeg",
+                    "hint": "这个平台没有内置转码器，需要装 ffmpeg。",
+                })
+            }
+        }
     }
 }
 
@@ -128,7 +148,7 @@ fn task_dir() -> PathBuf {
 
 pub fn plan(cfg: &Value, rec_file: &str, preset: &str, custom: &Value) -> Value {
     let Some(exe) = resolve(cfg) else {
-        return json!({ "ok": false, "code": "no-ffmpeg", "error": "没有找到 ffmpeg" });
+        return plan_without_ffmpeg(rec_file, preset, custom);
     };
     if !Path::new(rec_file).is_file() {
         return json!({ "ok": false, "code": "bad-input", "error": "录制文件不在了" });
@@ -181,6 +201,201 @@ pub fn start(
     start_as(app, cfg, rec_id, rec_file, preset, custom, delete_original, "rec")
 }
 
+
+/* --------------------------------------------------- 无 ffmpeg 时的兜底路径 */
+
+/// 产出文件落在【源文件同目录】：`{name}-compressed.mp4`，重名加序号。
+/// 之前直接留在 tmp 目录里，用户压完在源文件旁边根本找不到东西。
+fn output_path_for(src: &str) -> PathBuf {
+    let p = Path::new(src);
+    let dir = p.parent().unwrap_or_else(|| Path::new("."));
+    let base = p
+        .file_stem()
+        .map(|v| v.to_string_lossy().to_string())
+        .unwrap_or_else(|| "video".to_string());
+    let mut name = format!("{base}-compressed.mp4");
+    let mut n = 2;
+    while dir.join(&name).exists() {
+        name = format!("{base}-compressed-{n}.mp4");
+        n += 1;
+    }
+    dir.join(name)
+}
+
+fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    // 跨盘 rename 会失败，退回复制再删
+    std::fs::copy(from, to).map_err(|e| format!("移动产出文件失败：{e}"))?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
+/// 没有 ffmpeg 时的预估：源尺寸读不出来（不引解码器），按档位的经验压缩比给。
+fn plan_without_ffmpeg(src: &str, preset: &str, custom: &Value) -> Value {
+    if !Path::new(src).is_file() {
+        return json!({ "ok": false, "code": "bad-input", "error": "文件不在了" });
+    }
+    let bytes = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    let (ratio, crf_like) = match preset {
+        "small" => (0.16, 31),
+        "std" => (0.30, 26),
+        "high" => (0.50, 22),
+        _ => (0.30, custom.get("crf").and_then(|v| v.as_u64()).unwrap_or(26) as u32),
+    };
+    let estimate = ((bytes as f64 * ratio) as u64).max(bytes / 25).min(bytes.saturating_sub(1));
+    #[cfg(windows)]
+    {
+        let max_h = custom.get("maxHeight").and_then(|v| v.as_u64()).unwrap_or(720) as u32;
+        let q = crate::mfx::quality_for(preset, if preset == "custom" { max_h } else { 0 });
+        let (tw, th) = crate::mfx::target_size(q);
+        json!({
+            "ok": true,
+            "backend": crate::mfx::BACKEND,
+            "source": { "width": 0, "height": 0, "bytes": bytes, "seconds": 0 },
+            "target": { "width": tw, "height": th, "crf": crf_like, "quality": crate::mfx::quality_label(q) },
+            "estimateBytes": estimate,
+            "estimateRatio": if bytes > 0 { 1.0 - (estimate as f64 / bytes as f64) } else { 0.0 },
+            "hint": "用的是系统自带转码器，分辨率按档位固定，画质不能像 ffmpeg 那样给任意 CRF。",
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        json!({ "ok": false, "code": "no-backend", "error": "这个平台没有内置转码器，需要装 ffmpeg" })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn start_mf(
+    app: tauri::AppHandle,
+    rec_file: &str,
+    rec_id: &str,
+    preset: &str,
+    custom: &Value,
+    delete_original: bool,
+    mode: &str,
+) -> Value {
+    use tauri::Emitter;
+    if !Path::new(rec_file).is_file() {
+        return json!({ "ok": false, "code": "bad-input", "error": "文件不在了" });
+    }
+    let plan_v = plan_without_ffmpeg(rec_file, preset, custom);
+    if plan_v.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return plan_v;
+    }
+    let job_id = format!("J{}", paths::now_ms());
+    let tmp = task_dir().join(format!("{job_id}.mp4"));
+    let src = rec_file.to_string();
+    let src_bytes = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+    let est = plan_v["estimateBytes"].as_u64().unwrap_or(src_bytes / 2).max(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = CANCEL.lock() {
+        *slot = Some((job_id.clone(), Arc::clone(&cancel)));
+    }
+    let jid = job_id.clone();
+    let mode_s = mode.to_string();
+    let rec_id_s = rec_id.to_string();
+    let handle = app.clone();
+    let emit_app = app.clone();
+    let tmp_s = tmp.to_string_lossy().to_string();
+    let max_h = custom.get("maxHeight").and_then(|v| v.as_u64()).unwrap_or(720) as u32;
+    let target = plan_v["target"].clone();
+    let preset_s = preset.to_string();
+
+    std::thread::spawn(move || {
+        let r: Result<u64, String>;
+        #[cfg(windows)]
+        {
+            let q = crate::mfx::quality_for(&preset_s, if preset_s == "custom" { max_h } else { 0 });
+            r = crate::mfx::transcode(&src, &tmp_s, q, &cancel, est, |pct| {
+                if mode_s == "vf" {
+                    let _ = emit_app.emit(
+                        "vf:compress",
+                        json!({ "type": "progress", "percent": pct, "speed": 0 }),
+                    );
+                } else {
+                    let _ = emit_app.emit(
+                        "rec:compress",
+                        json!({ "jobId": jid, "state": "running", "pct": pct }),
+                    );
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (&cancel, &tmp_s);
+            r = Err("这个平台没有内置转码器".to_string());
+        }
+        match r {
+            Ok(bytes) => {
+                let final_path = output_path_for(&src);
+                if let Err(e) = move_file(Path::new(&tmp_s), &final_path) {
+                    if mode_s == "vf" {
+                        let _ = handle.emit("vf:compress", json!({ "type": "error", "message": e }));
+                    } else {
+                        let _ = handle.emit(
+                            "rec:compress",
+                            json!({ "jobId": jid, "state": "error", "error": e }),
+                        );
+                    }
+                    return;
+                }
+                let out_s = final_path.to_string_lossy().to_string();
+                if delete_original {
+                    let _ = std::fs::remove_file(&src);
+                }
+                if mode_s == "vf" {
+                    let _ = handle.emit(
+                        "vf:compress",
+                        json!({ "type": "done", "file": out_s, "bytes": bytes, "source": { "bytes": src_bytes } }),
+                    );
+                    return;
+                }
+                let _ = handle.emit(
+                    "rec:compress",
+                    json!({
+                        "jobId": jid,
+                        "state": "done",
+                        "pct": 100,
+                        "ratio": if src_bytes > 0 { 1.0 - (bytes as f64 / src_bytes as f64) } else { 0.0 },
+                        "recording": {
+                            "id": out_s,
+                            "file": out_s,
+                            "path": out_s,
+                            "bytes": bytes,
+                            "exists": true,
+                            "broken": false,
+                            "mime": "video/mp4",
+                            "mode": "fullscreen",
+                            "created_at": paths::now_ms(),
+                            "derivedFrom": rec_id_s,
+                        }
+                    }),
+                );
+            }
+            Err(e) if e == "__cancelled__" => {
+                let _ = std::fs::remove_file(&tmp_s);
+                if mode_s == "vf" {
+                    let _ = handle.emit("vf:compress", json!({ "type": "cancel" }));
+                } else {
+                    let _ = handle.emit("rec:compress", json!({ "jobId": jid, "state": "cancelled" }));
+                }
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp_s);
+                if mode_s == "vf" {
+                    let _ = handle.emit("vf:compress", json!({ "type": "error", "message": e }));
+                } else {
+                    let _ = handle.emit("rec:compress", json!({ "jobId": jid, "state": "error", "error": e }));
+                }
+            }
+        }
+    });
+
+    json!({ "ok": true, "jobId": job_id, "backend": "mediacomponent", "target": target })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn start_as(
     app: tauri::AppHandle,
@@ -194,7 +409,8 @@ pub fn start_as(
 ) -> Value {
     use tauri::Emitter;
     let Some(exe) = resolve(cfg) else {
-        return json!({ "ok": false, "code": "no-ffmpeg", "error": "没有找到 ffmpeg", "hint": "在设置里填 ffmpeg 路径" });
+        // 没有 ffmpeg 就走系统自带转码器，不再直接判死
+        return start_mf(app, rec_file, rec_id, preset, custom, delete_original, mode);
     };
     if !Path::new(rec_file).is_file() {
         return json!({ "ok": false, "code": "bad-input", "error": "录制文件不在了" });

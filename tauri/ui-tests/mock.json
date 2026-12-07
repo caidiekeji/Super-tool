@@ -85,12 +85,13 @@
  },
  "vf_caps": {
   "ok": true,
-  "encoder": {},
-  "hint": {},
+  "available": true,
+  "backend": "mediacomponent",
   "path": "",
-  "available": {},
-  "code": "",
-  "version": 0
+  "version": "",
+  "encoder": "h264",
+  "quality": "fixed",
+  "hint": "系统转码器"
  },
  "vf_pick": {
   "ok": true,
@@ -103,33 +104,31 @@
  },
  "vf_plan": {
   "ok": true,
-  "name": "",
-  "ruleName": "",
-  "ext": "",
-  "conflictWith": {},
-  "code": "",
-  "items": [],
-  "ruleId": "",
-  "dst": {},
-  "target": {},
-  "estimateBytes": 0,
-  "source": {},
-  "src": {},
-  "status": "",
-  "opType": "",
-  "error": "",
-  "ruleErrors": {},
-  "summary": 0,
-  "mtime": {},
-  "estimateRatio": {},
-  "selected": true,
-  "targetFolder": {},
-  "size": 0
+  "backend": "mediacomponent",
+  "source": {
+   "width": 1920,
+   "height": 1080,
+   "bytes": 104857600,
+   "seconds": 60
+  },
+  "target": {
+   "width": 1280,
+   "height": 720,
+   "crf": 26,
+   "quality": "720p"
+  },
+  "estimateBytes": 31457280,
+  "estimateRatio": 0.7
  },
  "vf_start": {
   "ok": true,
-  "error": "",
-  "code": ""
+  "jobId": "J1",
+  "backend": "mediacomponent",
+  "target": {
+   "width": 1280,
+   "height": 720,
+   "quality": "720p"
+  }
  },
  "vf_cancel": {
   "ok": true
