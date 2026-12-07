@@ -907,7 +907,7 @@ fn boot_report(app: AppHandle, payload: Value) -> Value {
 
 /// 前端放弃本次录制（开始失败/用户取消）：真的把会话停掉并删掉半成品
 #[tauri::command]
-fn rec_abort() -> Value {
+fn rec_abort(app: AppHandle) -> Value {
     match rec::status()["running"].as_bool().unwrap_or(false) {
         true => {
             let path = rec::status()["path"].as_str().unwrap_or("").to_string();
@@ -917,6 +917,8 @@ fn rec_abort() -> Value {
                     let p = r["path"].as_str().unwrap_or(&path).to_string();
                     let _ = std::fs::remove_file(&p);
                     log::info(&format!("rec_abort 已取消并删除 {p}"));
+                    // 主窗横幅要收起来；HUD 取消按钮走的就是这条命令
+                    let _ = app.emit("rec:cancel", json!({ "removed": p }));
                     json!({ "ok": true, "removed": p })
                 }
                 Err(e) => json!({ "ok": false, "error": e }),
@@ -1680,6 +1682,7 @@ fn main() {
             seed_demo,
             boot_report,
             take_startup_file,
+            probe_window_caps,
             rec_abort,
             extras::ctx_install,
             extras::ctx_status,
@@ -1756,6 +1759,26 @@ fn main() {
 }
 
 /* ------------------------------ 启动参数 ------------------------------ */
+
+/// 窗口能力自检：穿透（click-through）在当前系统上是否真的能设置成功。
+/// Tauri 2 没有读回穿透状态的接口，所以只能确认设置调用成功与否；
+/// 测完立刻恢复 false，避免主窗变成点不到的状态。
+#[tauri::command]
+fn probe_window_caps(app: AppHandle) -> Value {
+    let Some(w) = app.get_webview_window("main") else {
+        return json!({ "ok": false, "error": "找不到主窗口" });
+    };
+    let set = w.set_ignore_cursor_events(true);
+    let through_ok = set.is_ok();
+    let err = set.err().map(|e| e.to_string());
+    let _ = w.set_ignore_cursor_events(false);
+    json!({
+        "ok": true,
+        "through": { "setOk": through_ok, "readable": false, "error": err },
+        "alwaysOnTop": { "note": "不测：没有读回原值的接口，测了会破坏用户当前的置顶状态" },
+        "note": "Tauri 2 无读回穿透状态的接口，只能确认设置调用是否成功",
+    })
+}
 
 /// 前端就绪后一次性取走启动参数带来的文件，取完即清。
 #[tauri::command]

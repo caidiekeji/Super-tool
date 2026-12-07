@@ -184,6 +184,7 @@
   const api = {
     info: call('app_info'),
     takeStartupFile: () => call('take_startup_file')(),
+    probeWindowCaps: () => call('probe_window_caps')(),
     setConfig: call('config_set'),
     setTitleTheme: call('win_set_theme'),
     autoLaunch: call('autolaunch_set'),
@@ -284,7 +285,8 @@
     recReveal: call('open_path'),
     recState: call('rec_status'),
     recHudStop: call('rec_stop'),
-    recHudCancel: call('rec_stop'),
+    // 取消 = 丢弃并删掉半成品（此前误接到 rec_stop，点了会保存）
+    recHudCancel: () => call('rec_abort')(),
     recHudMode: (m) => call('rec_hud_mode')({ mode: m }),
     recCompressCaps: call('rec_compress_caps'),
     recCompressPlan: call('rec_compress_plan'),

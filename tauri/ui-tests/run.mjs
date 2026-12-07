@@ -132,6 +132,25 @@ async function checkPage(browser, file, opts = {}) {
       return { clicked: seen.size };
     });
     detail = { views: views.length, clicked: clicked.clicked };
+
+    // 「页面不崩」不等于「功能正确」：mock 里放了非空数据，就必须真的渲染到 DOM 上。
+    // 之前 mock 全是空数组，页面只画了空态，等于没测到列表渲染这条链路。
+    detail.renders = await page.evaluate(async () => {
+      const out = [];
+      const check = async (view, want, label) => {
+        try {
+          switchView(view);
+          await new Promise((r) => setTimeout(r, 800));
+          const t = document.body.innerText || '';
+          out.push({ label, want, ok: t.includes(want) });
+        } catch (e) {
+          out.push({ label, want, ok: false, err: e.message });
+        }
+      };
+      await check('memo', '喝水提醒XYZ', '提醒列表');
+      await check('record', 'RECXYZ', '录制列表');
+      return out;
+    });
   }
 
   const fired = await page.evaluate((payloads) => {
@@ -175,6 +194,12 @@ async function checkPage(browser, file, opts = {}) {
     console.log((problems.length ? 'FAIL' : 'PASS') + '  ' + p.file.padEnd(22) + ' api=' + (r.hasApi ? 'ok' : 'MISSING') + ' listeners=' + r.fired.names);
     for (const x of problems.slice(0, 8)) console.log('        ' + x);
     if (p.main && r.detail) console.log('        视图 ' + r.detail.views + ' 个 · 控件 ' + r.detail.clicked + ' 个');
+    if (p.main && r.detail && r.detail.renders) {
+      for (const x of r.detail.renders) {
+        console.log('        ' + (x.ok ? '渲染OK' : '渲染FAIL') + '  ' + x.label + ' 期望包含「' + x.want + '」' + (x.err ? ' · ' + x.err : ''));
+        if (!x.ok) failed++;
+      }
+    }
     if (p.main) for (const e of r.errs.slice(0, 6)) console.log('        [raw] ' + e);
   }
 

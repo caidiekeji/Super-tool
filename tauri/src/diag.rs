@@ -99,19 +99,25 @@ pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
         wmap.insert(p.to_string_lossy().to_string(), json!(writable(p)));
     }
 
-    // 抓一次屏：诊断页要回答的是「抓到的画面」和「屏幕物理尺寸」对不对得上
-    let capture_info = match screenshots::Screen::all() {
+    // 抓一次屏：诊断页要回答的是「抓到的画面」和「屏幕物理尺寸」对不对得上。
+    // xcap 的 scale_factor 与 capture_image 同源，所以这里同时给出 tao 的缩放做交叉校验。
+    let capture_info = match xcap::Monitor::all() {
         Ok(list) => match list.first() {
-            Some(s) => {
-                let info = &s.display_info;
-                // screenshots 自报的 scale_factor 在 Windows 上恒为 1，会误导成 @1x；用 tao 的实际缩放
-                let scale = capture::tao_scale(&app, info.x, info.y, info.width, info.height);
-                let want = json!({ "width": info.width, "height": info.height });
-                let display = json!({ "w": info.width, "h": info.height, "scale": scale });
-                match s.capture() {
+            Some(m) => {
+                let (x, y) = (m.x().unwrap_or(0), m.y().unwrap_or(0));
+                let (w, h) = (m.width().unwrap_or(0), m.height().unwrap_or(0));
+                let raw_scale = m.scale_factor().map(|v| v as f64).unwrap_or(1.0);
+                let scale = if raw_scale > 0.1 { raw_scale } else { 1.0 };
+                let tao_sf = capture::tao_scale(&app, x, y, w, h);
+                let want = json!({ "width": w, "height": h });
+                let display = json!({
+                    "w": w, "h": h, "scale": scale,
+                    "taoScale": tao_sf,
+                    "scaleMatch": (scale - tao_sf).abs() <= 0.01,
+                });
+                match m.capture_image() {
                     Ok(img) => {
-                        let expect_w = (info.width as f64 * scale).round() as u32;
-                        let full = img.width() + 2 >= expect_w;
+                        let full = img.width().min(w) as i64 + 2 >= w as i64;
                         json!({
                             "fullRes": full,
                             "got": { "width": img.width(), "height": img.height() },
@@ -199,7 +205,12 @@ pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
         },
         "compress": compress,
         "boot": Value::Null,
-        "versions": { "electron": "—", "chrome": "—", "node": "—" },
+        // 运行时版本：Tauri 版没有 Electron/Node，之前这里填的是原版占位符，
+        // 诊断页会显示「Electron — · Chromium — · Node —」，属于误导性信息
+        "versions": {
+            "tauri": tauri::VERSION,
+            "runtime": "WebView2（随系统更新，版本见 Windows 设置）"
+        },
         // ---- 旧字段保留，别的调用方还在用 ----
         "dataDir": data_dir.to_string_lossy(),
         "dataWritable": writable(&data_dir),

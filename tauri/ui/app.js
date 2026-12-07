@@ -3381,10 +3381,39 @@ async function runDiag() {
         ? `首帧 ${d.boot.firstPaint || '—'}ms · 页面加载完 ${d.boot.didFinishLoad || '—'}ms · 窗口创建 ${d.boot['window+tray'] || '—'}ms`
         : '无记录（本次是旧版本启动）'
     ),
+    diagRow(
+      '缩放一致性',
+      d.capture && d.capture.display ? !!d.capture.display.scaleMatch : null,
+      d.capture && d.capture.display
+        ? `抓屏所用缩放 ${d.capture.display.scale}x · 窗口侧 ${d.capture.display.taoScale}x${
+            d.capture.display.scaleMatch ? '' : '（两侧不一致，底图会错位，请把这条发给开发者）'
+          }`
+        : '未知'
+    ),
     diagRow('录制目录可写', d.writable[d.paths.recordings] === true, d.paths.recordings),
     diagRow('数据目录可写', d.writable[d.paths.appData] === true, d.paths.appData),
   ];
-  box.innerHTML = rows.join('') + `<p class="hint" style="margin-top:8px">Electron ${esc(d.versions.electron)} · Chromium ${esc(d.versions.chrome)} · Node ${esc(d.versions.node)}</p>`;
+  // 穿透是没有读回接口的，只能确认「设置调用是否成功」，所以单独一行、文案要说清楚
+  let caps = null;
+  try {
+    caps = await API.probeWindowCaps();
+  } catch (e) {
+    caps = { ok: false, error: e.message || String(e) };
+  }
+  rows.push(
+    diagRow(
+      '鼠标穿透能力',
+      caps && caps.ok && caps.through ? !!caps.through.setOk : null,
+      caps && caps.ok && caps.through
+        ? caps.through.setOk
+          ? '当前系统可以设置穿透（置顶/穿透状态无法回读，只能确认设置成功）'
+          : `设置穿透失败：${caps.through.error || '未知原因'}`
+        : (caps && caps.error) || '后端未返回穿透信息'
+    )
+  );
+  box.innerHTML =
+    rows.join('') +
+    `<p class="hint" style="margin-top:8px">Tauri ${esc(d.versions.tauri)} · ${esc(d.versions.runtime)} · ${esc(d.platform)}/${esc(d.arch)}</p>`;
 }
 
 if ($('#btnDiag')) $('#btnDiag').addEventListener('click', runDiag);
@@ -3712,42 +3741,12 @@ async function init() {
       switchView('record');
     }
   });
-  API.on('rec:selectRegion', async (p) => {
-    try {
-      await startRecording('region', null, { restore: !(p && p.restore === false) });
-    } catch (e) {
-      toast('无法打开区域选择：' + (e.message || e), 'err');
-      API.recAbort();
-    }
-  });
   API.on('rec:tick', (p) => {
     if (!p) return;
     rec.ms = Number(p.ms) || 0;
     rec.paused = !!p.paused;
     if (rec.paused) $('#recClock').textContent = '已暂停';
     else renderRecClock(rec.ms);
-  });
-  API.on('rec:pauseRequest', (p) => {
-    if (!rec.mediaRecorder) return;
-    const next = !!(p && p.paused);
-    try {
-      if (next && rec.mediaRecorder.state === 'recording') rec.mediaRecorder.pause();
-      if (!next && rec.mediaRecorder.state === 'paused') rec.mediaRecorder.resume();
-    } catch (_) {}
-    rec.paused = next;
-    $('#recBanner').classList.toggle('paused', next);
-    $('#recClock').textContent = next ? '已暂停' : fmtDur(rec.ms);
-    toast(next ? '录制已暂停' : '继续录制', 'info', 2200);
-  });
-  API.on('rec:cursor', (p) => {
-    rec.cursor = p;
-  });
-  API.on('rec:click', (p) => {
-    if (!p) return;
-    const now = Date.now();
-    rec.clicks.push({ x: p.x, y: p.y, dx: p.dx, dy: p.dy, dw: p.dw, dh: p.dh, button: p.button, t: p.t || now });
-    // 只保留 1.5s 内的点击，避免长录制时数组无限膨胀
-    while (rec.clicks.length && now - rec.clicks[0].t > 1500) rec.clicks.shift();
   });
   API.on('rec:stop', (p) => {
     if (p && Number(p.ms)) rec.ms = Number(p.ms);

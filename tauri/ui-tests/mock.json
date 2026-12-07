@@ -290,8 +290,38 @@
  },
  "rec_list": {
   "ok": true,
-  "recordings": [],
-  "items": []
+  "items": [
+   {
+    "id": "RECXYZ",
+    "file": "C:/Users/KYE/Videos/DeskFlow/RECXYZ.mp4",
+    "name": "RECXYZ.mp4",
+    "ms": 8500,
+    "bytes": 1048576,
+    "width": 2880,
+    "height": 1800,
+    "mime": "video/mp4",
+    "mode": "full",
+    "created_at": 1700000000000,
+    "exists": false,
+    "broken": false
+   }
+  ],
+  "recordings": [
+   {
+    "id": "RECXYZ",
+    "file": "C:/Users/KYE/Videos/DeskFlow/RECXYZ.mp4",
+    "name": "RECXYZ.mp4",
+    "ms": 8500,
+    "bytes": 1048576,
+    "width": 2880,
+    "height": 1800,
+    "mime": "video/mp4",
+    "mode": "full",
+    "created_at": 1700000000000,
+    "exists": false,
+    "broken": false
+   }
+  ]
  },
  "rec_remove": {
   "ok": true
@@ -434,8 +464,27 @@
  },
  "memo_list": {
   "ok": true,
-  "items": [],
-  "pending": 0
+  "pending": 2,
+  "items": [
+   {
+    "id": "m1",
+    "dueAt": 1700003600000,
+    "createdAt": 1700000000000,
+    "doneAt": null,
+    "firedAt": null,
+    "done": false,
+    "text": "喝水提醒XYZ"
+   },
+   {
+    "id": "m2",
+    "dueAt": 1700007200000,
+    "createdAt": 1700000000000,
+    "doneAt": null,
+    "firedAt": null,
+    "done": false,
+    "text": "周会同步"
+   }
+  ]
  },
  "memo_add": {
   "ok": true,
@@ -831,5 +880,17 @@
   "ok": true,
   "hotkeys": [],
   "status": {}
+ },
+ "probe_window_caps": {
+  "ok": true,
+  "through": {
+   "setOk": true,
+   "readable": false,
+   "error": null
+  },
+  "alwaysOnTop": {
+   "note": "不测"
+  },
+  "note": "mock"
  }
 }

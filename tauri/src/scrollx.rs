@@ -3,7 +3,6 @@
 //! 取平均差最小的位移当作重叠行数——这样不会因为每帧取整误差累积出重复条带。
 
 use image::{RgbaImage, ImageEncoder};
-use screenshots::Screen;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -246,7 +245,7 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
     let app2 = app.clone();
     let job2 = job.clone();
     std::thread::spawn(move || {
-        let screens = match Screen::all() {
+        let screens = match xcap::Monitor::all() {
             Ok(s) => s,
             Err(e) => {
                 log::error(&format!("scroll 枚举屏幕失败：{e}"));
@@ -257,9 +256,10 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
         let (px, py, _, _) = job2.rect;
         let screen = screens
             .iter()
-            .find(|s| {
-                let i = &s.display_info;
-                px >= i.x && px < i.x + i.width as i32 && py >= i.y && py < i.y + i.height as i32
+            .find(|m| {
+                let (mx, my) = (m.x().unwrap_or(0), m.y().unwrap_or(0));
+                let (mw, mh) = (m.width().unwrap_or(0) as i32, m.height().unwrap_or(0) as i32);
+                px >= mx && px < mx + mw && py >= my && py < my + mh
             })
             .or_else(|| screens.first());
         let screen = match screen {
@@ -269,12 +269,14 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
                 return;
             }
         };
-        let info = &screen.display_info;
-        let sf = if sc > 1.0 { sc } else { (info.scale_factor as f64).max(0.5) };
-        let lx = ((px - info.x) as f64 / sf).round() as i32;
-        let ly = ((py - info.y) as f64 / sf).round() as i32;
-        let lw = (job2.rect.2 as f64 / sf).round() as u32;
-        let lh = (job2.rect.3 as f64 / sf).round() as u32;
+        let mx = screen.x().unwrap_or(0);
+        let my = screen.y().unwrap_or(0);
+        let msf = screen.scale_factor().map(|v| v as f64).unwrap_or(1.0);
+        let sf = if sc > 1.0 { sc } else { msf.max(0.5) };
+        let lx = (((px - mx) as f64 / sf).round().max(0.0)) as u32;
+        let ly = (((py - my) as f64 / sf).round().max(0.0)) as u32;
+        let lw = (job2.rect.2 as f64 / sf).round().max(1.0) as u32;
+        let lh = (job2.rect.3 as f64 / sf).round().max(1.0) as u32;
 
         let mut fails = 0;
         while !job2.stopped.load(Ordering::Relaxed) && !job2.done.load(Ordering::Relaxed) {
@@ -282,7 +284,7 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
             if job2.stopped.load(Ordering::Relaxed) || job2.done.load(Ordering::Relaxed) {
                 break;
             }
-            let img = match screen.capture_area(lx, ly, lw, lh) {
+            let img = match screen.capture_region(lx, ly, lw, lh) {
                 Ok(i) => i,
                 Err(e) => {
                     fails += 1;
