@@ -170,7 +170,7 @@
   const $ = (s) => document.querySelector(s);
   const api = window.api || {};
   const asset = window.__assetUrl || ((p) => p);
-  const state = { raw: null, asset: null, png: null, mimes: null, capture: null, overlay: null, rec: null };
+  const state = { raw: null, asset: null, png: null, mimes: null, capture: null, overlay: null, rec: null, shot: null, log: '' };
   let started = false;
 
   function mimeMatrix() {
@@ -259,6 +259,18 @@
     const mm = state.mimes || {};
     for (const k of Object.keys(mm)) lines.push(`  ${k} = ${mm[k]}`);
     lines.push('');
+    if (state.shot) {
+      lines.push(
+        state.shot.ok
+          ? `截图链路: 成功 ${state.shot.width}×${state.shot.height} ${Math.round(state.shot.bytes / 1024)} KB 剪贴板=${state.shot.clipboard}\n  ${state.shot.path}`
+          : `截图链路: 失败 ${state.shot.error || ''}`
+      );
+    }
+    if (state.log) {
+      lines.push('');
+      lines.push('日志（最近 40 行）:');
+      for (const l of state.log.split('\n').slice(-40)) lines.push('  ' + l);
+    }
     if (state.rec) {
       lines.push(
         state.rec.ok
@@ -318,11 +330,46 @@
         mp4 ? ['支持 avc1 容器', 'ok'] : ['只出 webm', 'warn']
       )
     );
+    if (state.shot) {
+      lines.push(
+        state.shot.ok
+          ? `截图链路: 成功 ${state.shot.width}×${state.shot.height} ${Math.round(state.shot.bytes / 1024)} KB 剪贴板=${state.shot.clipboard}\n  ${state.shot.path}`
+          : `截图链路: 失败 ${state.shot.error || ''}`
+      );
+    }
+    if (state.log) {
+      lines.push('');
+      lines.push('日志（最近 40 行）:');
+      for (const l of state.log.split('\n').slice(-40)) lines.push('  ' + l);
+    }
     if (state.rec) {
       lines.push(
         state.rec.ok
           ? `录屏直出: 成功 ${state.rec.width}×${state.rec.height} ${state.rec.frames} 帧 / ${state.rec.seconds}s = ${state.rec.fps} fps · ${Math.round(state.rec.bytes / 1024)} KB\n  ${state.rec.path}`
           : `录屏直出: 失败 ${state.rec.error || ''}`
+      );
+    }
+    if (state.shot) {
+      lines.push(
+        state.shot.ok
+          ? `截图链路: 成功 ${state.shot.width}×${state.shot.height} ${Math.round(state.shot.bytes / 1024)} KB 剪贴板=${state.shot.clipboard}\n  ${state.shot.path}`
+          : `截图链路: 失败 ${state.shot.error || ''}`
+      );
+    }
+    if (state.log) {
+      lines.push('');
+      lines.push('日志（最近 40 行）:');
+      for (const l of state.log.split('\n').slice(-40)) lines.push('  ' + l);
+    }
+    if (state.shot) {
+      box.appendChild(
+        row(
+          '截图链路',
+          state.shot.ok
+            ? `${state.shot.width}×${state.shot.height} · ${Math.round(state.shot.bytes / 1024)} KB · 剪贴板=${state.shot.clipboard}\n${state.shot.path}`
+            : `失败：${state.shot.error || ''}`,
+          state.shot.ok ? ['抓屏存盘均可', 'ok'] : ['失败', 'bad']
+        )
       );
     }
     if (state.rec) {
@@ -364,7 +411,8 @@
   async function run() {
     const t0 = performance.now();
     state.mimes = mimeMatrix();
-    const [raw, probe] = await Promise.all([api.diagnose(), assetProbe()]);
+    const [raw, probe, log] = await Promise.all([api.diagnose(), assetProbe(), api.logTail(60)]);
+    state.log = (log && log.ok && log.text) || '';
     state.raw = raw && raw.ok ? raw : null;
     state.asset = probe;
     paint(Math.round(performance.now() - t0));
@@ -465,6 +513,18 @@
     paint(null);
   }
 
+  async function testShot() {
+    const btn = $('#diagShot');
+    btn.disabled = true;
+    btn.textContent = '抓屏中…';
+    const r = await api.shotSelftest();
+    btn.disabled = false;
+    btn.textContent = '截图链路自检';
+    state.shot = r && typeof r === 'object' ? r : { ok: false, error: '调用失败' };
+    paint(null);
+  }
+
+  $('#diagShot').addEventListener('click', testShot);
   $('#diagRec').addEventListener('click', testRec);
   $('#diagOverlay').addEventListener('click', testOverlay);
   $('#diagRun').addEventListener('click', run);

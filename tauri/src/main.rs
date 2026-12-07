@@ -4,6 +4,7 @@ mod capture;
 mod clipboard;
 mod diag;
 mod overlay;
+mod log;
 mod paths;
 mod rec;
 mod pin;
@@ -213,6 +214,12 @@ async fn record_probe(app: AppHandle, seconds: Option<u64>) -> Result<Value, Str
 }
 
 #[tauri::command]
+fn log_tail(lines: Option<usize>) -> Value {
+    let n = lines.unwrap_or(60).clamp(1, 500);
+    json!({ "ok": true, "text": log::tail(n) })
+}
+
+#[tauri::command]
 fn hide_main(app: AppHandle) -> Value {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -249,6 +256,12 @@ fn main() {
             };
             let shared = Arc::clone(&st.store);
             app.manage(st);
+            log::info(&format!(
+                "启动 v{} data={} 屏幕={}",
+                env!("CARGO_PKG_VERSION"),
+                paths::data_dir().to_string_lossy(),
+                capture::screens_info(app.handle()).len()
+            ));
             clipboard::start(app.handle().clone(), shared);
 
             // 托盘
@@ -293,6 +306,9 @@ fn main() {
                 Ok(_) => hotkey_log.push("Ctrl+Alt+V 注册成功".to_string()),
                 Err(e) => hotkey_log.push(format!("Ctrl+Alt+V 注册失败：{e}")),
             }
+            for line in &hotkey_log {
+                log::info(line);
+            }
             if let Some(st) = app.try_state::<AppState>() {
                 if let Ok(mut v) = st.hotkey.lock() {
                     *v = hotkey_log;
@@ -326,6 +342,7 @@ fn main() {
             shot_reveal,
             open_main,
             hide_main,
+            log_tail,
             record_probe,
             overlay::overlay_start,
             overlay::overlay_pull,
@@ -337,6 +354,7 @@ fn main() {
             overlay::overlay_ready,
             overlay::archive_targets,
             overlay::scroll_start,
+            overlay::shot_selftest,
             overlay::overlay_selftest,
             overlay::overlay_probe_report,
             pin::pin_zoom,

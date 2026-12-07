@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, Window};
 
 use crate::capture::{self, DisplayShot};
+use crate::log;
 use crate::paths;
 use crate::pin;
 use crate::store::{self, Shot};
@@ -28,6 +29,7 @@ pub async fn overlay_start(app: AppHandle, mode: Option<String>) -> Result<Value
         .await
         .map_err(|e| e.to_string())??;
     close_overlays(&app);
+    log::info(&format!("overlay_start mode={m} shots={}", shots.len()));
     {
         let st = app.state::<AppState>();
         let mut guard = st.shots.lock().map_err(|e| e.to_string())?;
@@ -52,9 +54,13 @@ pub async fn overlay_start(app: AppHandle, mode: Option<String>) -> Result<Value
             .build()
             .map_err(|e| format!("创建截图窗口失败：{e}"))?;
         // 物理像素直接钉：任何 DPI 下都不会偏，也不会被逻辑尺寸换算压小
-        let _ = win.set_position(tauri::PhysicalPosition::new(s.px, s.py));
-        let _ = win.set_size(tauri::PhysicalSize::new(s.width, s.height));
+        let pos_ok = win.set_position(tauri::PhysicalPosition::new(s.px, s.py)).is_ok();
+        let size_ok = win.set_size(tauri::PhysicalSize::new(s.width, s.height)).is_ok();
         let _ = win.set_focus();
+        log::info(&format!(
+            "overlay win {} phys={}x{} at ({}, {}) scale={} logical={:.1}x{:.1} pos_ok={} size_ok={}",
+            label, s.width, s.height, s.px, s.py, s.scale, s.logical_width, s.logical_height, pos_ok, size_ok
+        ));
     }
     // 主窗先藏起来，别挡住框选
     if let Some(main) = app.get_webview_window("main") {
@@ -72,7 +78,19 @@ fn shot_of(window: &Window, shots: &[DisplayShot]) -> Option<DisplayShot> {
 #[tauri::command]
 pub fn overlay_pull(window: Window, state: State<'_, AppState>) -> Value {
     let shots = state.shots.lock().map(|g| g.clone()).unwrap_or_default();
-    match shot_of(&window, &shots) {
+    let found = shot_of(&window, &shots);
+    match &found {
+        Some(s) => log::info(&format!(
+            "overlay_pull {} -> {} exists={} {}x{}",
+            window.label(),
+            s.path,
+            std::path::Path::new(&s.path).exists(),
+            s.width,
+            s.height
+        )),
+        None => log::error(&format!("overlay_pull {} 没有对应抓屏（shots={}）", window.label(), shots.len())),
+    }
+    match found {
         Some(s) => json!({
             "ok": true,
             "path": s.path,
@@ -114,7 +132,18 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
         return Ok(json!({ "ok": true }));
     }
     let data_url = payload.get("dataUrl").and_then(|v| v.as_str()).unwrap_or("");
-    let bytes = decode_data_url(data_url).ok_or("截图数据为空")?;
+    log::info(&format!(
+        "overlay_action action={action} dataUrl_len={} rect={:?}",
+        data_url.len(),
+        payload.get("rect")
+    ));
+    let bytes = match decode_data_url(data_url) {
+        Some(b) => b,
+        None => {
+            log::error("overlay_action 收到空的 dataUrl，放弃落盘");
+            return Err("截图数据为空".into());
+        }
+    };
     let width = payload.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let height = payload.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
 
@@ -182,6 +211,7 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn overlay_cancel(app: AppHandle) -> Value {
+    log::info("overlay_cancel");
     close_overlays(&app);
     if let Some(m) = app.get_webview_window("main") {
         let _ = m.show();
@@ -287,4 +317,68 @@ pub async fn overlay_selftest(app: AppHandle) -> Result<Value, String> {
         })
         .collect();
     Ok(json!({ "ok": true, "expected": expected, "actual": reports }))
+}
+
+/// 截图链路自检：抓屏 → 裁中心 60% → 存盘 → 写剪贴板 → 入库，全程不碰覆盖层页面。
+/// 目的：把「抓屏/存盘/剪贴板」和「覆盖层页面」两段故障彻底分开。
+#[tauri::command]
+pub async fn shot_selftest(app: AppHandle) -> Result<Value, String> {
+    let a = app.clone();
+    let shots = tauri::async_runtime::spawn_blocking(move || capture::capture_all(&a))
+        .await
+        .map_err(|e| e.to_string())??;
+    let first = shots.first().cloned().ok_or("枚举不到屏幕")?;
+    log::info(&format!("shot_selftest 抓屏 {}x{} -> {}", first.width, first.height, first.path));
+
+    let img = image::open(&first.path).map_err(|e| format!("读抓屏失败：{e}"))?;
+    let (w, h) = (img.width(), img.height());
+    let cw = ((w as f64) * 0.6) as u32;
+    let ch = ((h as f64) * 0.6) as u32;
+    let x = (w - cw) / 2;
+    let y = (h - ch) / 2;
+    let cropped = image::imageops::crop_imm(&img, x, y, cw, ch).to_image();
+
+    let id = store::shot_id();
+    let out = paths::shots_dir().join(format!("{id}.png"));
+    cropped.save(&out).map_err(|e| format!("保存失败：{e}"))?;
+
+    let rgba = cropped.to_rgba8();
+    let copied = match arboard::Clipboard::new() {
+        Ok(mut cb) => cb
+            .set_image(arboard::ImageData {
+                width: cw as usize,
+                height: ch as usize,
+                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+            })
+            .is_ok(),
+        Err(_) => false,
+    };
+
+    {
+        let st = app.state::<AppState>();
+        let added = st.store.lock().map(|mut s| {
+            s.add_shot(Shot {
+                id: id.clone(),
+                path: out.to_string_lossy().to_string(),
+                name: format!("{id}.png"),
+                width: cw,
+                height: ch,
+                at: paths::now_ms(),
+            })
+        });
+        let _ = added;
+    }
+    let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    log::info(&format!("shot_selftest 完成 {} {}x{} {}B clipboard={copied}", out.to_string_lossy(), cw, ch, bytes));
+    let _ = app.emit("shots:changed", ());
+    Ok(json!({
+        "ok": bytes > 0,
+        "path": out.to_string_lossy(),
+        "width": cw,
+        "height": ch,
+        "bytes": bytes,
+        "clipboard": copied,
+        "screenWidth": first.width,
+        "screenHeight": first.height,
+    }))
 }

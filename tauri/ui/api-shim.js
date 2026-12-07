@@ -45,6 +45,8 @@
     overlayProbeReport: (geo) => safe(() => invoke('overlay_probe_report', { payload: geo || {} })),
     overlaySelftest: () => safe(() => invoke('overlay_selftest')),
     recordProbe: (seconds) => safe(() => invoke('record_probe', { seconds: seconds || 5 })),
+    shotSelftest: () => safe(() => invoke('shot_selftest')),
+    logTail: (lines) => safe(() => invoke('log_tail', { lines: lines || 60 })),
     overlayWindows: () => safe(() => invoke('overlay_windows')),
     overlayElements: (at) => safe(() => invoke('overlay_elements', { at: at || {} })),
     archiveTargets: () => safe(() => invoke('archive_targets')),
