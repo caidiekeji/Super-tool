@@ -6,6 +6,7 @@ use screenshots::Screen;
 use serde::Serialize;
 use tauri::AppHandle;
 
+use crate::log;
 use crate::paths;
 
 #[derive(Serialize, Clone)]
@@ -48,7 +49,23 @@ pub fn capture_all(app: &AppHandle) -> Result<Vec<DisplayShot>, String> {
     for (i, screen) in screens.iter().enumerate() {
         let info = &screen.display_info;
         let scale = tao_scale(app, info.x, info.y, info.width, info.height);
-        let img = screen.capture().map_err(|e| format!("抓屏失败：{e}"))?;
+        let raw = screen.capture().map_err(|e| format!("抓屏失败：{e}"))?;
+        // 抓到的 buffer 不一定是这块屏的尺寸（实测出现过 2880×2850 而屏幕是 2880×1800），
+        // 以显示器上报的物理尺寸为准裁掉多余部分，否则底图会被压扁或显示错位。
+        let tw = info.width.min(raw.width());
+        let th = info.height.min(raw.height());
+        let img = if raw.width() != tw || raw.height() != th {
+            log::info(&format!(
+                "抓屏尺寸与显示器不一致：抓 {}×{} / 屏 {}×{}，按屏幕裁剪",
+                raw.width(),
+                raw.height(),
+                info.width,
+                info.height
+            ));
+            image::imageops::crop_imm(&raw, 0, 0, tw, th).to_image()
+        } else {
+            raw
+        };
         let path = paths::tmp_dir().join(format!("overlay-{i}.png"));
         img.save(&path).map_err(|e| format!("写入抓屏失败：{e}"))?;
         out.push(DisplayShot {

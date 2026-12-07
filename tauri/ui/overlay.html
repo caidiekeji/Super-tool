@@ -413,13 +413,19 @@
       function paintCapInfo() {
         if (!capInfo) return;
         const srcLabel = shotSrc === 'native' ? '物理像素' : '系统抓屏';
-        const vw = Math.round(window.innerWidth * dpr);
-        const vh = Math.round(window.innerHeight * dpr);
-        // 视口和抓到的图对不上，说明窗口没铺满屏幕（画面会被拉伸），直接标出来
-        const mismatch = shotW && shotH && (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3);
-        const why = mismatch ? ` · 窗口 ${vw}×${vh} 未铺满` : '';
-        capInfo.textContent = shotW && shotH ? `${shotW}×${shotH} · ${srcLabel} · 缩放 ${Math.round(dpr * 100)}%${why}` : '';
-        capInfo.style.color = mismatch ? '#ffb4b4' : '';
+        // 两边都必须是逻辑像素：shotW/shotH 是后端用 物理宽/缩放 算出来的逻辑值，
+        // 以前这里乘了 dpr 去比，量纲不同 → 判定永远"未铺满"，还把底图缩成一小块。
+        const vw = Math.round(window.innerWidth);
+        const vh = Math.round(window.innerHeight);
+        const mismatch = !!(shotW && shotH && (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3));
+        if (!mismatch) {
+          capInfo.textContent = '';
+          capInfo.style.color = '';
+          return;
+        }
+        capInfo.textContent = `抓屏 ${Math.round(shotW)}×${Math.round(shotH)} 与窗口 ${vw}×${vh} 不一致，画面会拉伸`;
+        capInfo.style.color = '#ffb4b4';
+        capInfo.dataset.src = srcLabel;
       }
       paintCapInfo();
       window.__paintCapInfo = paintCapInfo;
@@ -427,13 +433,13 @@
       const bg = document.getElementById('bg');
       // 窗口没铺满屏幕时，宁可把图按原始比例摆上、裁掉底部一点，也不要纵向压扁
       bg.addEventListener('load', () => {
-        const dpr0 = window.devicePixelRatio || 1;
-        const vw = Math.round(window.innerWidth * dpr0);
-        const vh = Math.round(window.innerHeight * dpr0);
         if (!shotW || !shotH) return;
+        // shotW/shotH 已经是逻辑像素，直接当 CSS px 用；再除一次 dpr 就会缩成一块小图
+        const vw = Math.round(window.innerWidth);
+        const vh = Math.round(window.innerHeight);
         if (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3) {
-          bg.style.width = shotW / dpr0 + 'px';
-          bg.style.height = shotH / dpr0 + 'px';
+          bg.style.width = shotW + 'px';
+          bg.style.height = shotH + 'px';
           bg.style.objectFit = 'fill';
         }
       });
