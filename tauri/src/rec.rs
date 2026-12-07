@@ -1,15 +1,14 @@
-//! 录屏探针：Windows Graphics Capture 抓帧 → Media Foundation 编 H.264 → 直接落 mp4。
-//! 这一版只验证「能不能出片、出多少帧」，竖切一条最小链路；正式录制还要接区域裁剪、暂停、音频。
+//! 录屏：Windows Graphics Capture 抓帧 → Media Foundation 硬件编 H.264 → 直接写 mp4。
+//! 全屏（主屏）这一版已通；区域录制要按矩形裁纹理，留到下一版。
 
 use serde_json::Value;
 
 #[cfg(target_os = "windows")]
 mod imp {
     use serde_json::{json, Value};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
-
-    static FRAMES: AtomicU64 = AtomicU64::new(0);
 
     use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
     use windows_capture::encoder::{
@@ -23,30 +22,39 @@ mod imp {
         MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
     };
 
+    struct Flags {
+        w: u32,
+        h: u32,
+        path: String,
+        stop: Arc<AtomicBool>,
+        frames: Arc<AtomicU64>,
+        done: Arc<AtomicBool>,
+    }
+
     struct Probe {
         enc: Option<VideoEncoder>,
-        start: Instant,
-        limit: Duration,
-        frames: u64,
+        stop: Arc<AtomicBool>,
+        frames: Arc<AtomicU64>,
+        done: Arc<AtomicBool>,
     }
 
     impl GraphicsCaptureApiHandler for Probe {
-        type Flags = (u32, u32, String, u64);
+        type Flags = Flags;
         type Error = Box<dyn std::error::Error + Send + Sync>;
 
         fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-            let (w, h, path, secs) = ctx.flags;
+            let f = ctx.flags;
             let enc = VideoEncoder::new(
-                VideoSettingsBuilder::new(w, h),
+                VideoSettingsBuilder::new(f.w, f.h),
                 AudioSettingsBuilder::default().disabled(true),
                 ContainerSettingsBuilder::default(),
-                path.as_str(),
+                f.path.as_str(),
             )?;
             Ok(Self {
                 enc: Some(enc),
-                start: Instant::now(),
-                limit: Duration::from_secs(secs),
-                frames: 0,
+                stop: f.stop,
+                frames: f.frames,
+                done: f.done,
             })
         }
 
@@ -55,30 +63,33 @@ mod imp {
             frame: &mut Frame,
             control: InternalCaptureControl,
         ) -> Result<(), Self::Error> {
-            self.frames += 1;
-            FRAMES.fetch_add(1, Ordering::Relaxed);
+            self.frames.fetch_add(1, Ordering::Relaxed);
             if let Some(enc) = self.enc.as_mut() {
                 enc.send_frame(frame)?;
             }
-            if self.start.elapsed() >= self.limit {
+            if self.stop.load(Ordering::Relaxed) {
                 if let Some(enc) = self.enc.take() {
                     enc.finish()?;
                 }
+                self.done.store(true, Ordering::SeqCst);
                 control.stop();
             }
             Ok(())
         }
     }
 
-    pub fn probe(app: &tauri::AppHandle, secs: u64) -> Result<Value, String> {
-        let monitor = Monitor::primary().map_err(|e| format!("拿不到主屏：{e}"))?;
-        let (w, h) = crate::capture::screens_info(app)
-            .first()
-            .map(|s| (s.width, s.height))
-            .ok_or_else(|| "枚举不到屏幕".to_string())?;
-        let path = crate::paths::tmp_dir().join(format!("rec-probe-{}.mp4", crate::paths::now_ms()));
-        let path_str = path.to_string_lossy().to_string();
+    pub struct Session {
+        pub path: String,
+        pub started: Instant,
+        pub started_at: i64,
+        pub stop: Arc<AtomicBool>,
+        pub frames: Arc<AtomicU64>,
+        pub done: Arc<AtomicBool>,
+    }
 
+    static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+    fn encode_thread(cfg: Flags, monitor: Monitor) {
         let settings = Settings::new(
             monitor,
             CursorCaptureSettings::Default,
@@ -87,27 +98,114 @@ mod imp {
             MinimumUpdateIntervalSettings::Default,
             DirtyRegionSettings::Default,
             ColorFormat::Rgba8,
-            (w, h, path_str.clone(), secs),
+            cfg,
         );
+        if let Err(e) = Probe::start(settings) {
+            crate::log::error(&format!("录屏线程退出：{e:?}"));
+        }
+    }
 
-        FRAMES.store(0, Ordering::Relaxed);
+    /// 开始录制主屏。返回 null 表示已有会话在跑。
+    pub fn start(app: &tauri::AppHandle) -> Result<Value, String> {
+        {
+            let guard = SESSION.lock().map_err(|e| e.to_string())?;
+            if guard.is_some() {
+                return Err("已经在录制中".into());
+            }
+        }
+        let (w, h) = crate::capture::screens_info(app)
+            .first()
+            .map(|s| (s.width, s.height))
+            .ok_or_else(|| "枚举不到屏幕".to_string())?;
+        let monitor = Monitor::primary().map_err(|e| format!("拿不到主屏：{e}"))?;
+        let path = crate::paths::records_dir()
+            .join(format!("DeskFlow-{}.mp4", crate::store::shot_id()));
+        let path_str = path.to_string_lossy().to_string();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let frames = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let cfg = Flags {
+            w,
+            h,
+            path: path_str.clone(),
+            stop: Arc::clone(&stop),
+            frames: Arc::clone(&frames),
+            done: Arc::clone(&done),
+        };
+        crate::log::info(&format!("rec_start {w}x{h} -> {path_str}"));
+        std::thread::spawn(move || encode_thread(cfg, monitor));
+
+        let mut guard = SESSION.lock().map_err(|e| e.to_string())?;
+        let started_at = crate::paths::now_ms();
+        *guard = Some(Session {
+            path: path_str.clone(),
+            started: Instant::now(),
+            started_at,
+            stop,
+            frames,
+            done,
+        });
+        Ok(json!({ "ok": true, "path": path_str, "width": w, "height": h, "startedAt": started_at }))
+    }
+
+    pub fn status() -> Value {
+        let guard = match SESSION.lock() {
+            Ok(g) => g,
+            Err(_) => return json!({ "ok": false }),
+        };
+        match guard.as_ref() {
+            Some(s) => json!({
+                "ok": true,
+                "running": !s.done.load(Ordering::Relaxed),
+                "path": s.path,
+                "seconds": (s.started.elapsed().as_millis() as f64 / 1000.0 * 10.0).round() / 10.0,
+                "frames": s.frames.load(Ordering::Relaxed),
+            }),
+            None => json!({ "ok": true, "running": false }),
+        }
+    }
+
+    /// 停止并等待封装收尾，最多等 20 秒
+    pub fn stop() -> Result<Value, String> {
+        let (path, seconds, frames, done) = {
+            let guard = SESSION.lock().map_err(|e| e.to_string())?;
+            match guard.as_ref() {
+                Some(s) => (
+                    s.path.clone(),
+                    s.started.elapsed().as_secs_f64(),
+                    Arc::clone(&s.frames),
+                    Arc::clone(&s.done),
+                ),
+                None => return Err("当前没有在录制".into()),
+            }
+        };
+        {
+            let guard = SESSION.lock().map_err(|e| e.to_string())?;
+            if let Some(s) = guard.as_ref() {
+                s.stop.store(true, Ordering::SeqCst);
+            }
+        }
         let t0 = Instant::now();
-        Probe::start(settings).map_err(|e| format!("采集启动失败：{e:?}"))?;
-        let elapsed = t0.elapsed().as_secs_f64().max(0.001);
-
+        while !done.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        {
+            let mut guard = SESSION.lock().map_err(|e| e.to_string())?;
+            *guard = None;
+        }
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let frames = FRAMES.load(Ordering::Relaxed);
-        let fps = (frames as f64 / elapsed * 10.0).round() / 10.0;
+        let n = frames.load(Ordering::Relaxed);
+        let secs = (seconds * 10.0).round() / 10.0;
+        let fps = if secs > 0.0 { (n as f64 / secs * 10.0).round() / 10.0 } else { 0.0 };
+        crate::log::info(&format!("rec_stop {path} {n}帧 {secs}s {bytes}B"));
         Ok(json!({
             "ok": bytes > 0,
-            "path": path_str,
+            "path": path,
             "bytes": bytes,
-            "seconds": (elapsed * 10.0).round() / 10.0,
-            "width": w,
-            "height": h,
+            "seconds": secs,
+            "frames": n,
             "fps": fps,
-            "frames": frames,
-            "error": if bytes > 0 { Value::Null } else { json!("文件为空，编码器没写出帧") },
         }))
     }
 }
@@ -115,9 +213,15 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use serde_json::Value;
-    pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
-        Err("录屏探针只支持 Windows".into())
+    pub fn start(_app: &tauri::AppHandle) -> Result<Value, String> {
+        Err("录屏只支持 Windows".into())
+    }
+    pub fn status() -> Value {
+        serde_json::json!({ "ok": true, "running": false })
+    }
+    pub fn stop() -> Result<Value, String> {
+        Err("当前没有在录制".into())
     }
 }
 
-pub use imp::probe;
+pub use imp::{start, status, stop};

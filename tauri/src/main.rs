@@ -206,6 +206,74 @@ fn open_main(app: AppHandle, view: Option<String>) -> Value {
 }
 
 #[tauri::command]
+fn rec_start(app: AppHandle) -> Result<Value, String> {
+    rec::start(&app)
+}
+
+#[tauri::command]
+fn rec_stop() -> Result<Value, String> {
+    rec::stop()
+}
+
+#[tauri::command]
+fn rec_status() -> Value {
+    rec::status()
+}
+
+#[tauri::command]
+fn rec_list() -> Value {
+    let dir = paths::records_dir();
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("mp4")) != Some(true) {
+                continue;
+            }
+            let meta = e.metadata().ok();
+            let bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let at = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            items.push(json!({
+                "name": p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string(),
+                "path": p.to_string_lossy(),
+                "bytes": bytes,
+                "at": at,
+            }));
+        }
+    }
+    items.sort_by(|a, b| b["at"].as_i64().unwrap_or(0).cmp(&a["at"].as_i64().unwrap_or(0)));
+    json!({ "ok": true, "items": items })
+}
+
+#[tauri::command]
+fn rec_remove(path: String) -> Value {
+    let _ = std::fs::remove_file(&path);
+    log::info(&format!("rec_remove {path}"));
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Value {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", &path]);
+        cmd.creation_flags(0x0800_0000);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+    }
+    json!({ "ok": true })
+}
+
+#[tauri::command]
 async fn record_probe(app: AppHandle, seconds: Option<u64>) -> Result<Value, String> {
     let secs = seconds.unwrap_or(5).clamp(2, 30);
     tauri::async_runtime::spawn_blocking(move || rec::probe(&app, secs))
@@ -343,6 +411,12 @@ fn main() {
             open_main,
             hide_main,
             log_tail,
+            rec_start,
+            rec_stop,
+            rec_status,
+            rec_list,
+            rec_remove,
+            open_path,
             record_probe,
             overlay::overlay_start,
             overlay::overlay_pull,

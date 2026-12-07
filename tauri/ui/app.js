@@ -36,6 +36,7 @@
     if (view === 'shots') loadShots();
     if (view === 'clips') loadClips();
     if (view === 'settings') loadConfig();
+    if (view === 'rec' && window.__recOpen) window.__recOpen();
     if (view === 'diag' && window.__diagOpen) window.__diagOpen();
   }
   document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
@@ -543,5 +544,113 @@
     if (started) return;
     started = true;
     run();
+  };
+})();
+
+/* ------------------------------ 录屏 ------------------------------ */
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const api = window.api || {};
+  let timer = null;
+  let recording = false;
+
+  function fmtSec(s) {
+    const n = Math.max(0, Math.floor(s));
+    const m = String(Math.floor(n / 60)).padStart(2, '0');
+    return `${m}:${String(n % 60).padStart(2, '0')}`;
+  }
+
+  function toastQuick(msg, err) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.toggle('err', !!err);
+    t.classList.add('on');
+    setTimeout(() => t.classList.remove('on'), 1800);
+  }
+
+  function paintState(st) {
+    const pill = $('#recState');
+    const btn = $('#recToggle');
+    if (st && st.running) {
+      pill.textContent = `录制中 ${fmtSec(st.seconds || 0)} · ${st.frames || 0} 帧`;
+      pill.className = 'pill bad';
+      btn.textContent = '停止并保存';
+      btn.classList.remove('primary');
+      btn.classList.add('ghost');
+    } else {
+      pill.textContent = '空闲';
+      pill.className = 'pill';
+      btn.textContent = '开始录制';
+      btn.classList.add('primary');
+      btn.classList.remove('ghost');
+    }
+  }
+
+  async function tick() {
+    const st = await api.recStatus();
+    if (st && st.ok) paintState(st);
+  }
+
+  async function loadList() {
+    const r = await api.recList();
+    const box = $('#recList');
+    const items = (r && r.ok && r.items) || [];
+    box.innerHTML = '';
+    $('#recEmpty').hidden = items.length > 0;
+    for (const it of items) {
+      const row = document.createElement('div');
+      row.className = 'clip';
+      row.innerHTML = `<div class="body"><p class="txt"></p><p class="sub">${(it.bytes / 1024 / 1024).toFixed(1)} MB · ${new Date(it.at).toLocaleString()}</p></div>
+        <div class="ops"><button class="play" title="播放">▶</button><button class="del" title="删除">✕</button></div>`;
+      row.querySelector('.txt').textContent = it.name;
+      row.addEventListener('click', () => api.openPath(it.path));
+      row.querySelector('.play').addEventListener('click', (e) => {
+        e.stopPropagation();
+        api.openPath(it.path);
+      });
+      row.querySelector('.del').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await api.recRemove(it.path);
+        loadList();
+      });
+      box.appendChild(row);
+    }
+  }
+
+  async function toggle() {
+    const btn = $('#recToggle');
+    btn.disabled = true;
+    if (!recording) {
+      const r = await api.recStart();
+      btn.disabled = false;
+      if (!r || !r.ok) {
+        toastQuick('开始失败：' + ((r && r.error) || '未知'), true);
+        return;
+      }
+      recording = true;
+      toastQuick('开始录制主屏');
+      tick();
+      clearInterval(timer);
+      timer = setInterval(tick, 1000);
+    } else {
+      const r = await api.recStop();
+      btn.disabled = false;
+      recording = false;
+      clearInterval(timer);
+      timer = null;
+      paintState(null);
+      if (r && r.ok) {
+        toastQuick(`已保存 ${(r.bytes / 1024 / 1024).toFixed(1)}MB · ${r.seconds}s · ${r.fps}fps`);
+        loadList();
+      } else {
+        toastQuick('停止失败：' + ((r && r.error) || '未知'), true);
+      }
+    }
+  }
+
+  $('#recToggle').addEventListener('click', toggle);
+  window.__recOpen = () => {
+    loadList();
+    tick();
   };
 })();

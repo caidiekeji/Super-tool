@@ -26,6 +26,9 @@
         <button class="nav" data-view="settings">
           <span class="ico">⚙</span><span>设置</span>
         </button>
+        <button class="nav" data-view="rec">
+          <span class="ico">●</span><span>录屏</span>
+        </button>
         <button class="nav" data-view="diag">
           <span class="ico">✓</span><span>自检</span>
         </button>
@@ -110,6 +113,19 @@
         </div>
       </section>
 
+
+      <section class="view" id="view-rec">
+        <header class="view-head">
+          <h1>录屏</h1>
+          <div class="tools">
+            <span class="pill" id="recState">空闲</span>
+            <button id="recToggle" class="primary">开始录制</button>
+          </div>
+        </header>
+        <p class="lead">主屏全屏录制，直接落 mp4（H.264 硬件编码，不经 ffmpeg）。区域录制与系统声音在下一步接入。</p>
+        <div class="list" id="recList"></div>
+        <p class="empty" id="recEmpty" hidden>还没有录制文件。点「开始录制」，再点一次停止即可。</p>
+      </section>
       <section class="view" id="view-diag">
         <header class="view-head">
           <h1>自检</h1>

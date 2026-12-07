@@ -23,6 +23,10 @@ pub fn clips_dir() -> PathBuf {
     ensure(data_dir().join("clips"))
 }
 
+pub fn records_dir() -> PathBuf {
+    ensure(data_dir().join("records"))
+}
+
 pub fn tmp_dir() -> PathBuf {
     ensure(data_dir().join("tmp"))
 }
