@@ -277,13 +277,15 @@ impl Store {
         out
     }
 
-    pub fn remove_shots(&mut self, ids: &[String]) {
+    pub fn remove_shots(&mut self, ids: &[String]) -> usize {
         let (dead, keep): (Vec<Shot>, Vec<Shot>) = self.db.shots.iter().cloned().partition(|s| ids.contains(&s.id));
+        let n = dead.len();
         self.db.shots = keep;
         for d in dead {
             let _ = std::fs::remove_file(&d.path);
         }
         self.save();
+        n
     }
 }
 

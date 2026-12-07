@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, Window};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Window};
 
 use crate::AppState;
 
@@ -148,8 +148,13 @@ pub fn pin_toggle_through(window: Window, payload: Value) -> Value {
         .and_then(|a| a.get(0))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let _ = window.set_ignore_cursor_events(flag);
-    json!({ "ok": true })
+    let r = window.set_ignore_cursor_events(flag);
+    // 主窗要提示「已开启/恢复穿透」，pin 窗自己发不了这个 toast
+    let _ = window.app_handle().emit_to("main", "pin:through", flag);
+    match r {
+        Ok(_) => json!({ "ok": true, "through": flag }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
 }
 
 #[tauri::command]

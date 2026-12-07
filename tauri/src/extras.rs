@@ -155,17 +155,20 @@ pub fn ctx_install(_payload: Value) -> Value {
 }
 
 #[cfg(windows)]
-fn ctx_installed() -> bool {
+fn ctx_installed_count() -> usize {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    hkcu.open_subkey(r"Software\Classes\*\shell\DeskFlowCompress").is_ok()
+    ctx_keys()
+        .iter()
+        .filter(|(p, _)| hkcu.open_subkey(format!(r"Software\Classes\{p}")).is_ok())
+        .count()
 }
 
 #[cfg(windows)]
 #[tauri::command]
 pub fn ctx_status() -> Value {
-    json!({ "ok": true, "supported": true, "installed": ctx_installed() })
+    json!({ "ok": true, "supported": true, "installed": ctx_installed_count(), "total": ctx_keys().len() })
 }
 
 #[cfg(not(windows))]

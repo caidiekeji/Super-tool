@@ -183,6 +183,7 @@
 
   const api = {
     info: call('app_info'),
+    takeStartupFile: () => call('take_startup_file')(),
     setConfig: call('config_set'),
     setTitleTheme: call('win_set_theme'),
     autoLaunch: call('autolaunch_set'),

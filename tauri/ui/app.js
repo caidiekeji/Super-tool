@@ -3944,6 +3944,17 @@ bindReminders();
 
 init();
 
+// 右键「用 DeskFlow 压缩」：启动参数带进来的文件，等界面起来后取一次并跳压缩页
+setTimeout(async () => {
+  try {
+    const r = await API.takeStartupFile();
+    const f = r && r.file;
+    if (!f) return;
+    switchView('compress');
+    if (typeof vfAdd === 'function') vfAdd([f]);
+  } catch (_) {}
+}, 500);
+
 /* ===================== 视频压缩（1.16.0 · 独立页，可压任意视频） ===================== */
 const VF_PRESETS = {
   high: { label: '高画质', desc: '保持原尺寸或 1080p，接近原片，适合交付、发客户。', maxHeight: 1080, crf: 22, audioKbps: 128 },

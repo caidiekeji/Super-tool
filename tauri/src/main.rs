@@ -47,6 +47,8 @@ pub struct AppState {
     pub desk_rects: Mutex<Vec<Value>>,
     /// 正在弹的提醒（reminder.html 靠它取内容）
     pub rem_current: Arc<Mutex<Option<Value>>>,
+    /// 启动参数 --compress 带来的文件，等前端就绪后一次性取走
+    pub startup_file: Mutex<Option<String>>,
 }
 
 /* ------------------------------ 基础信息 ------------------------------ */
@@ -216,8 +218,8 @@ fn shot_remove(state: State<'_, AppState>, payload: Value) -> Value {
         .unwrap_or_default();
     match state.store.lock() {
         Ok(mut s) => {
-            s.remove_shots(&ids);
-            json!({ "ok": true })
+            let removed = s.remove_shots(&ids);
+            json!({ "ok": true, "removed": removed })
         }
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
@@ -1282,6 +1284,15 @@ fn win_bounds(app: AppHandle) -> Value {
                 "y": (p.y as f64 / sf).round(),
                 "width": (s.width as f64 / sf).round(),
                 "height": (s.height as f64 / sf).round(),
+                // 前端要的是 { bounds:{x,y,width,height}, maximized, hidden }
+                "bounds": {
+                    "x": (p.x as f64 / sf).round() as i64,
+                    "y": (p.y as f64 / sf).round() as i64,
+                    "width": (s.width as f64 / sf).round() as i64,
+                    "height": (s.height as f64 / sf).round() as i64,
+                },
+                "maximized": w.is_maximized().unwrap_or(false),
+                "hidden": !w.is_visible().unwrap_or(true),
             })
         }
         None => json!({ "ok": false, "error": "找不到主窗口" }),
@@ -1478,9 +1489,17 @@ fn main() {
                 cap_tx: Mutex::new(None),
             desk_rects: Mutex::new(Vec::new()),
             rem_current: Arc::new(Mutex::new(None)),
+                startup_file: Mutex::new(startup_compress_arg()),
             };
             let shared = Arc::clone(&st.store);
             app.manage(st);
+
+            // 右键「用 DeskFlow 压缩」：--compress <文件>
+            // 后端只记住这个参数（记在 startup_file 里），主窗加载完会调 take_startup_file 取走，
+            // 因为 WebviewWindow 上没有 on_page_load 钩子，靠事件时机不可靠。
+            if let Some(f) = startup_compress_arg() {
+                log::info(&format!("启动参数 --compress {f}（等前端来取）"));
+            }
             // 本地媒体全靠 asset 协议（file:/// 被 WebView2 直接拒）。
             // tauri.conf.json 里的 $APPDATA 等变量展开后指向 %APPDATA%\<identifier>，
             // 而本应用数据在自建的 %APPDATA%\DeskFlow-Next，两者对不上，会 403。
@@ -1660,6 +1679,7 @@ fn main() {
             update_skip,
             seed_demo,
             boot_report,
+            take_startup_file,
             rec_abort,
             extras::ctx_install,
             extras::ctx_status,
@@ -1733,4 +1753,29 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("DeskFlow 启动失败");
+}
+
+/* ------------------------------ 启动参数 ------------------------------ */
+
+/// 前端就绪后一次性取走启动参数带来的文件，取完即清。
+#[tauri::command]
+fn take_startup_file(state: State<'_, AppState>) -> Value {
+    let file = state.startup_file.lock().ok().and_then(|mut s| s.take());
+    match file {
+        Some(f) => json!({ "ok": true, "file": f }),
+        None => json!({ "ok": true, "file": Value::Null }),
+    }
+}
+
+/// 解析 `--compress <path>`（Windows 右键菜单写入的就是这条命令）。
+fn startup_compress_arg() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--compress" {
+            return args.get(i + 1).cloned().filter(|s| !s.trim().is_empty());
+        }
+        i += 1;
+    }
+    None
 }
