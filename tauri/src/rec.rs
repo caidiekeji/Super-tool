@@ -116,6 +116,17 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 
     static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
+    /// 正在录制的目标文件。录制中的 MP4 还没写 moov atom，浏览器无法解码——
+    /// 列表里必须把它标成「不可播放」，否则一打开主界面就是一条资源加载失败。
+    pub fn active_path() -> Option<String> {
+        let guard = SESSION.lock().ok()?;
+        let s = guard.as_ref()?;
+        if s.done.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(s.path.clone())
+    }
+
     /// RGBA(top-down) → BGRA(bottom-up)。区域录制每帧都要做，行内一次交换、行间倒序拷贝。
     fn flip_rgba_to_bgra(src: &[u8], w: u32, h: u32) -> Vec<u8> {
         let stride = (w * 4) as usize;

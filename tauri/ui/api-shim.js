@@ -29,12 +29,32 @@
     console.error('[api] IPC 通道不可用', { hasInternals: !!IN, hasGlobal: !!G });
   }
 
+  /* 本地绝对路径 → 可加载 URL。WebView2 里 file:/// 一律被拦，只能用 asset 协议。
+     约定：宁可返回一个可能 403 的 asset URL，也绝不返回空串——调用方拿到空串就会退回
+     file:///，那才是必然失败（诊断面板那条红色报错就来自这种回退）。 */
   window.__assetUrl = function (p) {
-    try {
-      return convertFileSrc ? convertFileSrc(String(p)) : '';
-    } catch (_) {
-      return '';
+    let s = String(p == null ? '' : p).trim();
+    if (!s) return '';
+    // 已经是可直接加载的 URL
+    if (/^(data:|blob:|https?:|asset:)/i.test(s)) return s;
+    // 后端/旧代码可能给 file:///C:/x：先剥协议、解转义、去掉盘符前的斜杠，再交给 asset 协议
+    if (/^file:\/\//i.test(s)) {
+      s = s.replace(/^file:\/\/+?/i, '');
+      try { s = decodeURIComponent(s); } catch (_) {}
+      s = s.replace(/^\/([A-Za-z]:)/, '$1');
     }
+    if (/^[A-Za-z]:/.test(s)) s = s.replace(/\//g, '\\');
+    try {
+      const u = convertFileSrc ? convertFileSrc(s) : '';
+      if (u) return u;
+    } catch (_) {}
+    // convertFileSrc 缺失时按 Tauri 的约定手工拼：http://asset.localhost/<encodeURIComponent(绝对路径)>
+    if (/^[a-zA-Z]:[\\/]/.test(s) || s.startsWith('/')) {
+      try {
+        return 'http://asset.localhost/' + encodeURIComponent(s);
+      } catch (_) {}
+    }
+    return '';
   };
 
   const handlers = {};

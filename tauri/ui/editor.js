@@ -49,7 +49,10 @@ function toast(msg, type = 'info') {
 }
 
 function toFileUrl(p) {
-  return 'file:///' + encodeURI(String(p).replace(/\\/g, '/')).replace(/^\/+/, '');
+  // 富文本里的本地图：WebView2 拦 file:///，统一走 asset 协议。
+  // 拼不出来就返回空串，由调用处给出「图片无法显示」提示，而不是制造一条必然失败的请求。
+  if (!p) return '';
+  return window.__assetUrl ? (window.__assetUrl(p) || '') : '';
 }
 
 function setZoom(z) {

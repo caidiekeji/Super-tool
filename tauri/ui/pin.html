@@ -86,7 +86,15 @@
       const rawText = params.get('text') ? decodeURIComponent(params.get('text')) : '';
       if (kind === 'text') document.body.classList.add('kind-text');
       if (kind === 'text') textBox.textContent = rawText;
-      else img.src = (window.__assetUrl && window.__assetUrl(src)) ? window.__assetUrl(src) : ('file:///' + encodeURI(src.replace(/\\/g, '/')).replace(/^\/+/, ''));
+      else if (src) {
+        // 钉图只走 asset 协议；拼不出 URL 就留空占位，不再退 file:///（WebView2 必拦）
+        const u = window.__assetUrl ? window.__assetUrl(src) : '';
+        if (u) img.src = u;
+        else {
+          img.style.display = 'none';
+          badge.textContent = '图片地址无法解析';
+        }
+      }
 
       let through = false;
       let onTop = true;

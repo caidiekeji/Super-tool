@@ -122,6 +122,11 @@
       if (!src) return;
       if (src === location.href) return; // <img src=""> 会解析成当前页面，不是真失败
       if (/^(data|blob):/.test(src)) return;
+      // 图片坏掉只是缺个缩略图，不劫持红条；页面自己会用 onerror 兜底
+      if (tag === 'img' || tag === 'source') {
+        try { console.warn('[boot] 图片加载失败', src); } catch (_) {}
+        return;
+      }
       note('资源加载失败 <' + tag + '>', src || '(无地址)');
       return;
     }

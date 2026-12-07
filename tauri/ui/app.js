@@ -48,10 +48,13 @@ function fmtClock(ts) {
 }
 
 function toFileUrl(p) {
-  if (!p) return '';
-  // WebView2 会拦 file:///，走 Tauri 的 asset 协议
+  const s = String(p || '');
+  if (!s) return '';
+  // 已经是可加载的 URL（data:/blob:/http(s):/asset:）就直接用，别二次转换
+  if (/^(data:|blob:|https?:|asset:)/i.test(s)) return s;
+  // file:///C:/x 这类：剥掉协议交给 asset 协议，WebView2 不允许页面直接读 file:///
   if (window.__assetUrl) {
-    const u = window.__assetUrl(p);
+    const u = window.__assetUrl(s);
     if (u) return u;
   }
   return '';
@@ -504,7 +507,7 @@ async function loadClipboard() {
       <div class="clip-kind ${c.kind}">${c.kind === 'image' ? '图片' : '文字'}</div>
       <div class="clip-body">
         ${c.kind === 'image'
-          ? `<img class="clip-thumb" src="${c.thumb || toFileUrl(c.file || '')}" alt="" />`
+          ? `<img class="clip-thumb" src="${toFileUrl(c.thumb || c.file || '')}" alt="" onerror="this.style.visibility='hidden'" />`
           : `<div class="clip-text">${esc((c.text || '').slice(0, 300))}</div>`}
         <div class="clip-meta">${fmtClipTime(c.at)}${c.kind === 'image' && c.width ? ` · ${c.width}×${c.height}` : ''}</div>
       </div>
@@ -1972,7 +1975,7 @@ $('#capWindow').addEventListener('click', async () => {
       body: `<div class="win-list">${res.windows
         .map(
           (w) => `<button class="win-item" data-id="${esc(w.id)}">
-            ${w.thumb ? `<img src="${w.thumb}" alt="" />` : '<div class="win-item" style="height:90px"></div>'}
+            ${w.thumb ? `<img src="${toFileUrl(w.thumb)}" alt="" onerror="this.style.display='none'" />` : '<div class="win-item" style="height:90px"></div>'}
             <span title="${esc(w.name)}">${esc(w.name)}</span>
           </button>`
         )
@@ -2878,6 +2881,7 @@ async function loadRecordings() {
   box.innerHTML = list
     .map((r) => {
       const running = cmpRun.jobId && cmpRun.recId === r.id;
+      const vurl = r.exists && !r.broken ? toFileUrl(r.file) : '';
       const badge = r.broken
         ? '<span class="badge danger" title="录制没写完整，视频数据不完整，无法播放或压缩">文件损坏</span>'
         : r.derivedFrom
@@ -2886,7 +2890,7 @@ async function loadRecordings() {
         ? '<span class="badge">已压缩</span>'
         : '';
       return `<div class="rec-card">
-        ${r.exists && !r.broken ? `<video src="${toFileUrl(r.file)}" controls preload="metadata"></video>` : `<div class="rec-missing">${
+        ${vurl ? `<video src="${vurl}" controls preload="metadata"></video>` : `<div class="rec-missing">${
           r.broken ? esc(r.brokenReason || '录制没写完整，无法播放') : '文件已不在原位置'
         }</div>`}
         <div class="rec-meta">
@@ -4268,3 +4272,26 @@ function bindVideoCompress() {
 }
 
 bindVideoCompress();
+
+/* 本地媒体兜底：asset 协议被 scope 拒（403）或文件还在写入时，<video> 只会黑屏，
+   用户能看到的只有右下角一条诊断。这里就地换成说明文字，别让界面像是坏了。 */
+function bindMediaGuard() {
+  document.addEventListener('error', (ev) => {
+    const el = ev.target;
+    if (!el || !el.tagName || el.tagName !== 'VIDEO') return;
+    const src = el.currentSrc || el.src || '';
+    if (!src || /^(data|blob):/.test(src)) return;
+    const card = el.closest && el.closest('.rec-card');
+    const box = document.createElement('div');
+    box.className = 'rec-missing';
+    box.textContent = '这段视频读不出来：文件可能还在写入，或本地资源协议未授权';
+    el.replaceWith(box);
+    const b = card && card.querySelector('.badge');
+    if (b) {
+      b.className = 'badge danger';
+      b.textContent = '无法播放';
+    }
+  }, true);
+}
+
+bindMediaGuard();

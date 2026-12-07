@@ -368,8 +368,10 @@ fn rec_list() -> Value {
                 .unwrap_or(0);
             let file = p.to_string_lossy().to_string();
             let name = p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string();
-            // 小于 1KB 基本是写坏的（没写 moov）
-            let broken = bytes < 1024;
+            // 小于 1KB 基本是写坏的（没写 moov）；正在录制的那个同理：
+            // 还没收尾、没有 moov，浏览器解不了，列表里必须标成不可播放。
+            let recording = crate::rec::active_path().as_deref() == Some(file.as_str());
+            let broken = bytes < 1024 || recording;
             items.push(json!({
                 "id": name,
                 "name": name,
@@ -384,7 +386,8 @@ fn rec_list() -> Value {
                 "created_at": at,
                 "exists": true,
                 "broken": broken,
-                "brokenReason": if broken { "录制文件不完整" } else { "" },
+                "recording": recording,
+                "brokenReason": if recording { "正在录制，停止后才能播放" } else if broken { "录制文件不完整" } else { "" },
             }));
         }
     }
@@ -1478,6 +1481,25 @@ fn main() {
             };
             let shared = Arc::clone(&st.store);
             app.manage(st);
+            // 本地媒体全靠 asset 协议（file:/// 被 WebView2 直接拒）。
+            // tauri.conf.json 里的 $APPDATA 等变量展开后指向 %APPDATA%\<identifier>，
+            // 而本应用数据在自建的 %APPDATA%\DeskFlow-Next，两者对不上，会 403。
+            // 这里按真实路径补授权，配置里的 scope 只作为兜底。
+            {
+                let scope = app.asset_protocol_scope();
+                for dir in [
+                    paths::data_dir(),
+                    paths::shots_dir(),
+                    paths::clips_dir(),
+                    paths::records_dir(),
+                    paths::tmp_dir(),
+                    paths::pictures_dir(),
+                ] {
+                    if let Err(e) = scope.allow_directory(&dir, true) {
+                        log::error(&format!("asset scope 授权失败 {}: {e}", dir.to_string_lossy()));
+                    }
+                }
+            }
             log::info(&format!(
                 "启动 v{} data={} 屏幕={}",
                 env!("CARGO_PKG_VERSION"),
