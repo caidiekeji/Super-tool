@@ -1,0 +1,212 @@
+//! 截图覆盖层：先抓屏（每屏一张），再按屏建一个全屏窗口，把图推给 overlay.html。
+//! overlay.html 是 Electron 版原样搬过来的，交互（框选/标注/选区历史/元素吸附）全部复用，
+//! 这里只负责它需要的 10 个后端能力。
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, Window};
+
+use crate::capture::{self, DisplayShot};
+use crate::paths;
+use crate::pin;
+use crate::store::{self, Shot};
+use crate::AppState;
+
+pub fn close_overlays(app: &AppHandle) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("overlay-") {
+            let _ = w.close();
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn overlay_start(app: AppHandle, mode: Option<String>) -> Result<Value, String> {
+    let m = mode.unwrap_or_else(|| "capture".into());
+    let shots = tauri::async_runtime::spawn_blocking(capture::capture_all)
+        .await
+        .map_err(|e| e.to_string())??;
+    close_overlays(&app);
+    {
+        let st = app.state::<AppState>();
+        let mut guard = st.shots.lock().map_err(|e| e.to_string())?;
+        *guard = shots.clone();
+    }
+    for s in &shots {
+        let label = format!("overlay-{}", s.index);
+        let url = format!(
+            "overlay.html?mode={}&sw={}&sh={}&src=native",
+            if m == "select" { "select" } else { "capture" },
+            s.width,
+            s.height
+        );
+        let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+            .title("DeskFlow 截图")
+            .inner_size(s.logical_width, s.logical_height)
+            .position(s.x, s.y)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(true)
+            .build()
+            .map_err(|e| format!("创建截图窗口失败：{e}"))?;
+        let _ = win.set_focus();
+    }
+    // 主窗先藏起来，别挡住框选
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    Ok(json!({ "ok": true, "count": shots.len() }))
+}
+
+fn shot_of(window: &Window, shots: &[DisplayShot]) -> Option<DisplayShot> {
+    let label = window.label().to_string();
+    let idx: usize = label.strip_prefix("overlay-")?.parse().ok()?;
+    shots.get(idx).cloned()
+}
+
+#[tauri::command]
+pub fn overlay_pull(window: Window, state: State<'_, AppState>) -> Value {
+    let shots = state.shots.lock().map(|g| g.clone()).unwrap_or_default();
+    match shot_of(&window, &shots) {
+        Some(s) => json!({
+            "ok": true,
+            "path": s.path,
+            "sw": s.logical_width,
+            "sh": s.logical_height,
+            "width": s.width,
+            "height": s.height,
+        }),
+        None => json!({ "ok": false, "error": "这块屏幕没有抓屏数据" }),
+    }
+}
+
+#[tauri::command]
+pub fn overlay_image_data(window: Window, state: State<'_, AppState>) -> Value {
+    let shots = state.shots.lock().map(|g| g.clone()).unwrap_or_default();
+    let Some(s) = shot_of(&window, &shots) else {
+        return json!({ "ok": false });
+    };
+    match std::fs::read(&s.path) {
+        Ok(buf) => json!({ "ok": true, "dataUrl": format!("data:image/png;base64,{}", STANDARD.encode(buf)) }),
+        Err(_) => json!({ "ok": false }),
+    }
+}
+
+fn decode_data_url(s: &str) -> Option<Vec<u8>> {
+    let idx = s.find("base64,")?;
+    STANDARD.decode(&s[idx + 7..]).ok()
+}
+
+/// overlay.html 里所有"完成/保存/钉图/取消"都收敛到这一个入口
+#[tauri::command]
+pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
+    let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("done").to_string();
+    if action == "cancel" {
+        close_overlays(&app);
+        if let Some(m) = app.get_webview_window("main") {
+            let _ = m.show();
+        }
+        return Ok(json!({ "ok": true }));
+    }
+    let data_url = payload.get("dataUrl").and_then(|v| v.as_str()).unwrap_or("");
+    let bytes = decode_data_url(data_url).ok_or("截图数据为空")?;
+    let width = payload.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let height = payload.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+
+    let id = store::shot_id();
+    let file = paths::shots_dir().join(format!("{id}.png"));
+    std::fs::write(&file, &bytes).map_err(|e| format!("保存截图失败：{e}"))?;
+
+    // 统一先复制到系统剪贴板：截图完就能 Ctrl+V
+    let mut copied = false;
+    if let Ok(img) = image::load_from_memory(&bytes) {
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            copied = cb
+                .set_image(arboard::ImageData {
+                    width: w,
+                    height: h,
+                    bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                })
+                .is_ok();
+        }
+    }
+
+    {
+        let st = app.state::<AppState>();
+        if let Ok(mut s) = st.store.lock() {
+            s.add_shot(Shot {
+                id: id.clone(),
+                path: file.to_string_lossy().to_string(),
+                name: format!("{id}.png"),
+                width,
+                height,
+                at: paths::now_ms(),
+            });
+        }
+    }
+
+    let mut saved_to = String::new();
+    if action == "save" {
+        let target = paths::pictures_dir().join(format!("DeskFlow-{}.png", paths::now_ms()));
+        if std::fs::copy(&file, &target).is_ok() {
+            saved_to = target.to_string_lossy().to_string();
+        }
+    }
+    if action == "pin" {
+        let _ = pin::create_pin_window(&app, &file.to_string_lossy(), width as f64, height as f64);
+    }
+
+    close_overlays(&app);
+    if let Some(m) = app.get_webview_window("main") {
+        let _ = m.show();
+    }
+    let _ = app.emit("shots:changed", ());
+    Ok(json!({
+        "ok": true,
+        "shotId": id,
+        "path": file.to_string_lossy(),
+        "savedTo": saved_to,
+        "copied": copied,
+        "width": width,
+        "height": height,
+    }))
+}
+
+#[tauri::command]
+pub fn overlay_cancel(app: AppHandle) -> Value {
+    close_overlays(&app);
+    if let Some(m) = app.get_webview_window("main") {
+        let _ = m.show();
+    }
+    json!({ "ok": true })
+}
+
+/// 窗口吸附：Electron 版用 UIAutomation 枚举，这里先留空壳，后续接 PowerShell 同一个脚本
+#[tauri::command]
+pub fn overlay_windows() -> Value {
+    json!({ "ok": true, "windows": [] })
+}
+
+#[tauri::command]
+pub fn overlay_elements(_at: Option<Value>) -> Value {
+    json!({ "ok": true, "rects": [] })
+}
+
+#[tauri::command]
+pub fn overlay_ready() -> Value {
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+pub fn archive_targets() -> Value {
+    json!({ "ok": true, "categories": [], "boards": [] })
+}
+
+#[tauri::command]
+pub fn scroll_start(_opts: Option<Value>) -> Value {
+    json!({ "ok": false, "error": "滚动截图还没迁到这个内核" })
+}

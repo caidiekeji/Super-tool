@@ -2,42 +2,113 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <title>DeskFlow · Tauri 内核</title>
-    <style>
-      :root { color-scheme: dark; }
-      * { box-sizing: border-box; }
-      body {
-        margin: 0; min-height: 100vh; display: grid; place-items: center;
-        background: radial-gradient(1200px 600px at 20% -10%, #1b2740 0%, #0d1017 60%);
-        color: #e8eefb; font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif;
-      }
-      .card {
-        width: min(760px, 88vw); padding: 28px 30px; border-radius: 16px;
-        background: rgba(20, 26, 38, 0.86); border: 1px solid rgba(255,255,255,0.08);
-        box-shadow: 0 24px 60px -24px rgba(0,0,0,0.8);
-      }
-      h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: 0.01em; }
-      p.sub { margin: 0 0 20px; color: #8ea0bd; font-size: 13px; }
-      ul { margin: 0; padding-left: 18px; color: #c7d3e6; }
-      li { margin: 7px 0; }
-      .tag {
-        display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px;
-        font-size: 11px; background: rgba(47,124,255,0.16); color: #7fb0ff;
-      }
-      .foot { margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.07); color: #74849d; font-size: 12px; }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DeskFlow</title>
+    <link rel="stylesheet" href="home.css" />
+    <script src="api-shim.js"></script>
   </head>
   <body>
-    <div class="card">
-      <h1>DeskFlow · Tauri 内核<span class="tag">M1</span></h1>
-      <p class="sub">托盘 + 热键 + 区域截图（物理像素抓屏，无二次压缩）已经跑在 Tauri 里；录屏与文件整理在迁移中。</p>
-      <ul>
-        <li>托盘常驻：关闭窗口收进托盘，菜单可打开主界面 / 区域截图 / 退出<span class="tag">已通</span></li>
-        <li>全局热键 <b>Ctrl + Shift + A</b>：开区域截图（也能从托盘菜单开）<span class="tag">已通</span></li>
-        <li>区域截图：抓整屏物理像素 → 覆盖层框选 → 按原始像素裁切 → 写剪贴板 + 存到 图片\DeskFlow<span class="tag">已通</span></li>
-        <li>录屏 / 文件整理 / OCR：迁移中（Electron 1.3.1 继续可用）</li>
-      </ul>
-      <div class="foot">体积对比：这个内核的安装包通常在 3–8MB；Electron 版约 113MB。</div>
-    </div>
+    <aside class="rail">
+      <div class="brand">
+        <div class="logo">D</div>
+        <div class="brand-text">
+          <b>DeskFlow</b>
+          <span id="ver">—</span>
+        </div>
+      </div>
+      <nav>
+        <button class="nav on" data-view="shots">
+          <span class="ico">▣</span><span>截图</span><kbd>Ctrl+Alt+A</kbd>
+        </button>
+        <button class="nav" data-view="clips">
+          <span class="ico">❐</span><span>剪贴板</span><kbd>Ctrl+Alt+V</kbd>
+        </button>
+        <button class="nav" data-view="settings">
+          <span class="ico">⚙</span><span>设置</span>
+        </button>
+      </nav>
+      <div class="rail-foot">
+        <button id="btnShot" class="primary">立即截图</button>
+        <p class="hint">关闭窗口不会退出，仍从托盘常驻。</p>
+      </div>
+    </aside>
+
+    <main>
+      <section class="view on" id="view-shots">
+        <header class="view-head">
+          <h1>截图</h1>
+          <div class="tools">
+            <input id="shotSearch" type="search" placeholder="按文件名 / 尺寸搜" />
+            <button id="shotRefresh" class="ghost">刷新</button>
+          </div>
+        </header>
+        <div class="grid" id="shotGrid"></div>
+        <p class="empty" id="shotEmpty" hidden>还没有截图。按 Ctrl+Alt+A，或点左下角「立即截图」。</p>
+      </section>
+
+      <section class="view" id="view-clips">
+        <header class="view-head">
+          <h1>剪贴板历史</h1>
+          <div class="tools">
+            <input id="clipSearch" type="search" placeholder="搜文字内容" />
+            <button id="clipClear" class="ghost danger">清空</button>
+          </div>
+        </header>
+        <div class="list" id="clipList"></div>
+        <p class="empty" id="clipEmpty" hidden>暂无记录。复制点文字或图片就会出现在这里。</p>
+      </section>
+
+      <section class="view" id="view-settings">
+        <header class="view-head"><h1>设置</h1></header>
+        <div class="card">
+          <div class="row">
+            <div>
+              <b>监听剪贴板</b>
+              <p>复制的内容自动入库，重复内容只留一条。</p>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfgWatch" /><span></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <b>保留天数</b>
+              <p>超过天数的记录在下次启动时清掉。</p>
+            </div>
+            <select id="cfgRetention">
+              <option value="1">1 天</option>
+              <option value="3">3 天</option>
+              <option value="7">7 天</option>
+              <option value="30">30 天</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row">
+            <div>
+              <b>全局热键</b>
+              <p>截图 <code>Ctrl + Alt + A</code> · 剪贴板 <code>Ctrl + Alt + V</code></p>
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <b>数据目录</b>
+              <p id="dataDir" class="mono">—</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card muted">
+          <div class="row">
+            <div>
+              <b>当前内核</b>
+              <p>Tauri 2 + WebView2 · <span id="ver2">—</span></p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast"></div>
+    <script src="app.js"></script>
   </body>
 </html>

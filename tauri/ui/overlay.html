@@ -2,140 +2,1980 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <title>DeskFlow 截图</title>
+    <title>截图 · DeskFlow</title>
     <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #000; cursor: crosshair; user-select: none; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
-      #shot { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
-      canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
-      #tip {
-        position: fixed; display: none; padding: 3px 7px; border-radius: 5px;
-        background: rgba(12,16,24,0.9); color: #fff; font: 12px/1.4 Consolas, monospace;
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        cursor: crosshair;
+        user-select: none;
+        background: #000;
+        font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      }
+      /* 载入态：底色放在 body 上。绝对不能放 canvas —— canvas 叠在 img 之上，
+         一旦它有不透明背景，图就永远看不见，表现为"整屏黑"。 */
+      body.loading { background: #0b0e14; }
+      #bg {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: fill;
         pointer-events: none;
       }
-      #bar {
-        position: fixed; display: none; align-items: center; gap: 6px; padding: 5px 7px;
-        border-radius: 8px; background: #fff; box-shadow: 0 8px 26px -8px rgba(0,0,0,0.5);
+      canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
       }
-      #bar button {
-        height: 30px; min-width: 34px; padding: 0 10px; border: 0; border-radius: 6px;
-        background: transparent; color: #2b2f36; font-size: 12px; cursor: pointer;
+
+      /* ---------- 工具栏：贴住选区下方，白底深字（与系统截图工具一致） ----------
+         尺寸是固定的：按钮一律 flex: 0 0 auto，窗口再窄也不许把图标压小；
+         放不下时宁可整体挪位置，也不靠"收缩"来省宽度。 */
+      #toolbar {
+        position: fixed;
+        display: flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: 3px;
+        padding: 5px 7px;
+        border-radius: 10px;
+        background: #ffffff;
+        box-shadow: 0 8px 26px -8px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.08);
+        pointer-events: auto;
+        cursor: default;
+        z-index: 10;
+        white-space: nowrap;
       }
-      #bar button:hover { background: #eef1f5; }
-      #bar #ok { background: #2f7cff; color: #fff; }
-      #bar #ok:hover { background: #1f6cf0; }
-      #bar #cancel { color: #b42318; }
+      #toolbar.hide { display: none; }
+
+      #capInfo {
+        position: fixed; left: 14px; top: 12px; padding: 4px 10px; border-radius: 999px;
+        background: rgba(12, 16, 24, 0.72); color: rgba(232, 240, 252, 0.72);
+        font: 11px/1.4 "Cascadia Mono", Consolas, monospace; letter-spacing: 0.02em;
+        pointer-events: none;
+      }
+      #capInfo:empty { display: none; }
+
+      /* ---------- 提取文字面板：点一下就地出结果，不再关窗+弹窗二次提示 ---------- */
+      #ocrPanel {
+        position: fixed;
+        width: 360px;
+        max-height: 62vh;
+        display: flex;
+        flex-direction: column;
+        border-radius: 10px;
+        background: rgba(18, 22, 30, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 18px 44px -14px rgba(0, 0, 0, 0.75);
+        color: #e8eefb;
+        z-index: 12;
+        overflow: hidden;
+        cursor: default;
+      }
+      #ocrPanel.hide { display: none; }
+      #ocrPanel header {
+        display: flex; align-items: center; gap: 8px;
+        padding: 9px 8px 9px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 12.5px; font-weight: 600;
+      }
+      #ocrPanel header .spacer { flex: 1; }
+      #ocrPanel header button {
+        width: 24px; height: 24px; border: 0; border-radius: 6px;
+        background: transparent; color: #9aa7bd; cursor: pointer; font-size: 13px;
+      }
+      #ocrPanel header button:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+      #ocrText {
+        flex: 1;
+        min-height: 120px;
+        margin: 0;
+        padding: 12px;
+        border: 0;
+        outline: none;
+        resize: none;
+        background: transparent;
+        color: #e8eefb;
+        font: 13px/1.65 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        user-select: text;
+      }
+      #ocrPanel footer {
+        display: flex; align-items: center; gap: 8px;
+        padding: 8px 10px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      #ocrMeta { flex: 1; font-size: 11px; color: #8494ad; }
+      #ocrCopy {
+        height: 28px; padding: 0 12px; border: 0; border-radius: 7px; cursor: pointer;
+        background: #2f7cff; color: #fff; font-size: 12px; font-weight: 600;
+      }
+      #ocrCopy:hover { background: #1f6cf0; }
+      .tb-btn {
+        flex: 0 0 auto;
+        width: 34px;
+        height: 34px;
+        display: grid;
+        place-items: center;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: #2b2f36;
+        cursor: pointer;
+        transition: background 120ms ease, color 120ms ease;
+      }
+      .tb-btn:hover { background: #eef1f5; }
+      .tb-btn:active { background: #e4e9f0; }
+      .tb-btn.active { background: #e9edf6; color: #33496f; }
+      /* 线宽写在 symbol 上（1.7 / 24 格），缩到 20px 后约 1.42px，比全局 1.7 更匀 */
+      .tb-btn svg { flex: 0 0 auto; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+      .tb-btn.rec { color: #f0605f; }
+    .tb-btn.rec:hover { background: rgba(240, 96, 95, .18); }
+    .tb-sep { flex: 0 0 auto; width: 1px; height: 18px; background: #e4e7ec; margin: 0 3px; }
+    #tbMoreMenu {
+      display: none;
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 6px);
+      min-width: 178px;
+      max-width: 262px;
+      padding: 4px;
+      border-radius: 8px;
+      background: #fff;
+      box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(0, 0, 0, 0.08);
+      z-index: 11;
+    }
+    #tbMoreMenu.open { display: block; }
+    #archiveList { display: none; max-height: 268px; overflow-y: auto; overflow-x: hidden; margin-top: 3px; padding-top: 3px; border-top: 1px solid #eef0f4; }
+    #archiveList.open { display: block; }
+    .tb-mi .n { margin-left: auto; padding-left: 10px; color: #8a93a3; font-size: 11px; }
+    .tb-mi > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tb-mi.dim { color: #98a1b0; cursor: default; }
+    .tb-mi {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      height: 30px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: #2a3140;
+      font: 12px/1 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      text-align: left;
+      cursor: pointer;
+    }
+    .tb-mi:hover { background: #eef1f5; }
+    .tb-mi svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .tb-mi .mi-key { margin-left: auto; color: #8b95a6; font: 10px Consolas, monospace; }
+
+    /* 标注的"颜色 + 粗细"条：选中任一绘图工具时出现在工具栏上方 */
+    /* 颜色/粗细是工具栏的第二行：同一块面板往下接一截，而不是另起一张卡片 */
+    #annoBar {
+      position: fixed; z-index: 46; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      height: 38px; padding: 0 12px; box-sizing: border-box;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid #e4e7ec; border-top: 0;
+      border-radius: 0 0 10px 10px;
+      box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18);
+      backdrop-filter: blur(12px);
+    }
+    #annoBar.above {
+      border-top: 1px solid #e4e7ec; border-bottom: 0;
+      border-radius: 10px 10px 0 0;
+    }
+    #annoBar.hide { display: none; }
+    .sw-row { display: flex; align-items: center; gap: 6px; }
+    .sw {
+      width: 18px; height: 18px; padding: 0; border-radius: 50%;
+      border: 1px solid rgba(16, 24, 40, 0.14); background: var(--c); cursor: pointer;
+      transition: transform 120ms ease, box-shadow 120ms ease;
+    }
+    .sw:hover { transform: scale(1.12); }
+    .sw.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--c); }
+    .wd {
+      width: 26px; height: 26px; display: grid; place-items: center; padding: 0;
+      border: 0; border-radius: 6px; background: transparent; cursor: pointer;
+    }
+    .wd i { display: block; width: var(--s); height: var(--s); border-radius: 50%; background: #344054; }
+    .wd.on { background: #eef2f7; }
+    .wd.on i { background: #1677ff; }
+    .ab-sep { width: 1px; height: 18px; background: #e4e7ec; }
+      .tb-btn.close { color: #e5484d; }
+      .tb-btn.ok { color: #12a150; }
+      .tb-btn:disabled { opacity: 0.3; cursor: default; background: transparent; }
+
+      #sizeTip {
+        position: fixed;
+        padding: 2px 7px;
+        border-radius: 4px;
+        background: rgba(24, 28, 36, 0.86);
+        color: #fff;
+        font: 11px Consolas, monospace;
+        pointer-events: none;
+        display: none;
+        z-index: 11;
+      }
       #hint {
-        position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
-        padding: 7px 14px; border-radius: 999px; background: rgba(12,16,24,0.86);
-        color: #dbe4f3; font-size: 12.5px;
+        position: fixed;
+        bottom: 22px;
+        left: 50%;
+        transform: translateX(-50%);
+        color: rgba(255, 255, 255, 0.82);
+        font-size: 12px;
+        background: rgba(15, 19, 26, 0.72);
+        padding: 6px 14px;
+        border-radius: 999px;
+        pointer-events: none;
       }
+      #textInput {
+        position: fixed;
+        min-width: 90px;
+        padding: 2px 4px;
+        border: 1px dashed #4c6bf5;
+        outline: none;
+        background: rgba(255, 255, 255, 0.06);
+        color: #f5222d;
+        font: 500 20px/1.3 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        z-index: 12;
+        display: none;
+      }
+
+      /* 微信式放大镜：取色 + 像素网格 + 坐标，框选时始终跟着指针 */
+      #loupe {
+        position: fixed;
+        z-index: 47;
+        width: 150px;
+        height: 120px;
+        border-radius: 10px;
+        overflow: hidden;
+        pointer-events: none;
+        background: #0b0e14;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.4);
+      }
+      #loupe.hide { display: none; }
+      #loupe canvas {
+        position: static;
+        inset: auto;
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      /* 微信式右键菜单：只保留截图当场最常用的动作 */
+      #ctxMenu {
+        position: fixed;
+        z-index: 60;
+        min-width: 148px;
+        padding: 5px;
+        border-radius: 9px;
+        background: rgba(28, 32, 40, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+        backdrop-filter: blur(10px);
+      }
+      #ctxMenu.hide { display: none; }
+      #ctxMenu button {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        height: 30px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: #f2f4f7;
+        font-size: 12.5px;
+        text-align: left;
+        cursor: pointer;
+      }
+      #ctxMenu button:hover { background: rgba(255, 255, 255, 0.1); }
+      #ctxMenu button kbd {
+        color: rgba(255, 255, 255, 0.42);
+        font: 11px Consolas, monospace;
+      }
+      #ctxMenu .ctx-sep { display: block; height: 1px; margin: 4px 6px; background: rgba(255, 255, 255, 0.12); }
     </style>
-  </head>
+    <script src="api-shim.js"></script>
+</head>
   <body>
-    <img id="shot" />
+    <script src="sprite.js"></script>
+    <img id="bg" alt="" />
     <canvas id="cv"></canvas>
-    <div id="tip"></div>
-    <div id="bar"><button id="ok">完成</button><button id="cancel">取消</button></div>
-    <div id="hint">拖动框选 · Enter 完成 · Esc 取消</div>
+    <div id="hint">拖动框选区域 · Enter 完成 · , / . 回看上一个选区 · Esc 取消</div>
+    <div id="capInfo"></div>
+    <div id="sizeTip"></div>
+    <div id="loupe" class="hide"><canvas id="loupeCv"></canvas></div>
+    <div id="ctxMenu" class="hide">
+      <button data-act="done">复制 <kbd>Enter</kbd></button>
+      <button data-act="save">另存为 <kbd>Ctrl+S</kbd></button>
+      <button data-act="pin">钉在桌面</button>
+      <button data-act="scroll">滚动截图</button>
+      <button data-act="ocr">提取文字 <kbd>Ctrl+T</kbd></button>
+      <button data-act="edit">在编辑器中打开</button>
+      <span class="ctx-sep"></span>
+      <button data-act="cancel">取消截图 <kbd>Esc</kbd></button>
+    </div>
+    <input id="textInput" spellcheck="false" />
+
+    <div id="annoBar" class="hide">
+      <div class="sw-row" id="colorRow">
+        <button class="sw on" data-color="#f5222d" style="--c:#f5222d" title="红"></button>
+        <button class="sw" data-color="#fa8c16" style="--c:#fa8c16" title="橙"></button>
+        <button class="sw" data-color="#fadb14" style="--c:#fadb14" title="黄"></button>
+        <button class="sw" data-color="#4c6bf5" style="--c:#4c6bf5" title="绿"></button>
+        <button class="sw" data-color="#1677ff" style="--c:#1677ff" title="蓝"></button>
+        <button class="sw" data-color="#722ed1" style="--c:#722ed1" title="紫"></button>
+        <button class="sw" data-color="#101828" style="--c:#101828" title="黑"></button>
+        <button class="sw" data-color="#ffffff" style="--c:#ffffff;border-color:rgba(16,24,40,.28)" title="白"></button>
+      </div>
+      <span class="ab-sep"></span>
+      <div class="sw-row" id="widthRow">
+        <button class="wd" data-width="2" title="细"><i style="--s:4px"></i></button>
+        <button class="wd on" data-width="3" title="常规"><i style="--s:7px"></i></button>
+        <button class="wd" data-width="6" title="粗"><i style="--s:10px"></i></button>
+        <button class="wd" data-width="10" title="很粗"><i style="--s:13px"></i></button>
+      </div>
+    </div>
+
+    <!-- 截图工具栏图标：除矩形/椭圆/画笔/图钉/滚动截图这 5 个库里没有的形状外，
+         其余直接取自 https://icon.lequ.pw 的 Sprite 定义（24 网格 / stroke-width 2）。
+         这是"内联 Sprite"：一个隐藏 svg 放一遍，按钮用 <use href="#t-xxx"> 引用，
+         零 JS、零 CORS，颜色跟随 currentColor。 -->
+    <svg id="tbSprite" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+      <symbol id="t-rect" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></symbol>
+      <symbol id="t-ellipse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></symbol>
+      <symbol id="t-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(1.28) translate(-12 -12)"><path d="M7 17 17 7M7 7h10v10"/></g></symbol>
+      <symbol id="t-pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 19.4h3.4L19.2 8.2a2.4 2.4 0 0 0-3.4-3.4L4.6 16v3.4Z"/></symbol>
+      <symbol id="t-mosaic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+      <symbol id="t-type" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></symbol>
+      <symbol id="t-seq" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M10.5 10.2 12.4 8.9v6.2"/><path d="M10 15.2h4.6"/></symbol>
+      <symbol id="t-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
+      <symbol id="t-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16.8V21"/><path d="M9.2 3.6h5.6l-.9 5.1 3.4 3.4H6.7l3.4-3.4-.9-5.1Z"/></symbol>
+      <symbol id="t-scroll" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4.6" y="2.8" width="14.8" height="18.4" rx="2.8"/><path d="M12 6.6v6.6"/><path d="m9.3 10.6 2.7 2.8 2.7-2.8"/></symbol>
+      <symbol id="t-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+      <symbol id="t-record" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m23 7-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></symbol>
+      <symbol id="t-ocr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M8.6 9.2h6.8"/><path d="M12 9.2v6"/></symbol>
+      <symbol id="t-more" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+      <symbol id="t-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/></symbol>
+      <symbol id="t-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="t-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+    </svg>
+
+    <div id="toolbar" class="hide">
+      <button class="tb-btn" data-tool="rect" title="矩形 (R)"><svg viewBox="0 0 24 24"><use href="#t-rect" /></svg></button>
+      <button class="tb-btn" data-tool="ellipse" title="椭圆 (E)"><svg viewBox="0 0 24 24"><use href="#t-ellipse" /></svg></button>
+      <button class="tb-btn" data-tool="arrow" title="箭头 (A)"><svg viewBox="0 0 24 24"><use href="#t-arrow" /></svg></button>
+      <button class="tb-btn" data-tool="pen" title="画笔 (P)"><svg viewBox="0 0 24 24"><use href="#t-pen" /></svg></button>
+      <button class="tb-btn" data-tool="mosaic" title="马赛克 (M)"><svg viewBox="0 0 24 24"><use href="#t-mosaic" /></svg></button>
+      <button class="tb-btn" data-tool="text" title="文字 (T)"><svg viewBox="0 0 24 24"><use href="#t-type" /></svg></button>
+      <button class="tb-btn" data-tool="num" title="序号 (N)"><svg viewBox="0 0 24 24"><use href="#t-seq" /></svg></button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn" id="tbUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><use href="#t-undo" /></svg></button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn" id="tbPin" data-more="pin" title="钉在桌面 (Ctrl+P)"><svg viewBox="0 0 24 24"><use href="#t-pin" /></svg></button>
+      <button class="tb-btn" id="tbScroll" title="滚动截图：框选后向下滚动，自动拼长图"><svg viewBox="0 0 24 24"><use href="#t-scroll" /></svg></button>
+      <button class="tb-btn" id="tbSave" data-more="save" title="另存为 (Ctrl+S)"><svg viewBox="0 0 24 24"><use href="#t-save" /></svg></button>
+      <button class="tb-btn" id="tbRecord" data-more="record" title="录这块区域 (Ctrl+R)"><svg viewBox="0 0 24 24"><use href="#t-record" /></svg></button>
+      <button class="tb-btn" id="tbOcr" data-more="ocr" title="提取文字 (Ctrl+T)"><svg viewBox="0 0 24 24"><use href="#t-ocr" /></svg></button>
+      <button class="tb-btn" id="tbMore" title="更多操作"><svg viewBox="0 0 24 24"><use href="#t-more" /></svg></button>
+      <div id="tbMoreMenu">
+        <button class="tb-mi" id="tbEdit" data-more="edit"><svg viewBox="0 0 24 24"><use href="#t-edit" /></svg>在编辑器继续标注</button>
+        <button class="tb-mi" id="tbArchive">归档到分类 / 格子</button>
+        <div id="archiveList"></div>
+      </div>
+      <span class="tb-sep"></span>
+      <button class="tb-btn close" id="tbCancel" title="取消 (Esc)"><svg viewBox="0 0 24 24"><use href="#t-close" /></svg></button>
+      <button class="tb-btn ok" id="tbDone" title="完成并复制 (Enter)"><svg viewBox="0 0 24 24"><use href="#t-check" /></svg></button>
+    </div>
+
+    <div id="ocrPanel" class="hide">
+      <header><span id="ocrStatus">识别中…</span><span class="spacer"></span><button id="ocrClose" title="关闭 (Esc)">✕</button></header>
+      <textarea id="ocrText" spellcheck="false" readonly placeholder="识别结果会出现在这里"></textarea>
+      <footer><span id="ocrMeta"></span><button id="ocrCopy">复制文字</button></footer>
+    </div>
+
     <script>
-      const invoke = window.__TAURI__.core.invoke;
-      const img = document.getElementById('shot');
+      const params = new URLSearchParams(location.search);
+      const imgPath = params.get('img');
+      const mode = params.get('mode') === 'select' ? 'select' : 'capture';
+
+      // 抓屏来源自检：物理像素直取时这里会显示真实像素，便于核对"抓到的到底是不是这块屏"
+      const capInfo = document.getElementById('capInfo');
+      let shotW = Number(params.get('sw')) || 0;
+      let shotH = Number(params.get('sh')) || 0;
+      let shotSrc = params.get('src') || '';
+      const dpr = window.devicePixelRatio || 1;
+      function paintCapInfo() {
+        if (!capInfo) return;
+        const srcLabel = shotSrc === 'native' ? '物理像素' : '系统抓屏';
+        const vw = Math.round(window.innerWidth * dpr);
+        const vh = Math.round(window.innerHeight * dpr);
+        // 视口和抓到的图对不上，说明窗口没铺满屏幕（画面会被拉伸），直接标出来
+        const mismatch = shotW && shotH && (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3);
+        const why = mismatch ? ` · 窗口 ${vw}×${vh} 未铺满` : '';
+        capInfo.textContent = shotW && shotH ? `${shotW}×${shotH} · ${srcLabel} · 缩放 ${Math.round(dpr * 100)}%${why}` : '';
+        capInfo.style.color = mismatch ? '#ffb4b4' : '';
+      }
+      paintCapInfo();
+      window.__paintCapInfo = paintCapInfo;
+
+      const bg = document.getElementById('bg');
+      // 窗口没铺满屏幕时，宁可把图按原始比例摆上、裁掉底部一点，也不要纵向压扁
+      bg.addEventListener('load', () => {
+        const dpr0 = window.devicePixelRatio || 1;
+        const vw = Math.round(window.innerWidth * dpr0);
+        const vh = Math.round(window.innerHeight * dpr0);
+        if (!shotW || !shotH) return;
+        if (Math.abs(vw - shotW) > 3 || Math.abs(vh - shotH) > 3) {
+          bg.style.width = shotW / dpr0 + 'px';
+          bg.style.height = shotH / dpr0 + 'px';
+          bg.style.objectFit = 'fill';
+        }
+      });
       const cv = document.getElementById('cv');
       const ctx = cv.getContext('2d');
-      const tip = document.getElementById('tip');
-      const bar = document.getElementById('bar');
+      const toolbar = document.getElementById('toolbar');
+      const sizeTip = document.getElementById('sizeTip');
       const hint = document.getElementById('hint');
-      let sel = null, drag = null, ready = false;
+      const textInput = document.getElementById('textInput');
+      const loupeEl = document.getElementById('loupe');
+      const loupeCv = document.getElementById('loupeCv');
+      const loupeCtx = loupeCv.getContext('2d');
+      const ctxMenu = document.getElementById('ctxMenu');
+      const LOUPE_W = 150;
+      const LOUPE_H = 120;
+      const LOUPE_ZOOM = 6;
+      let probeCv = null;
+      let probeCtx = null;
+      let probeX = -1;
+      let probeY = -1;
+      let probeHex = '#000000';
+      let probeAt = 0;
+      let loupeRaf = 0;
+      let loupePending = null;
 
-      function fit() {
+      function clampNum(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+      function setupLoupe() {
+        const ratio = window.devicePixelRatio || 1;
+        loupeCv.width = Math.round(LOUPE_W * ratio);
+        loupeCv.height = Math.round(LOUPE_H * ratio);
+        loupeCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        loupeCtx.imageSmoothingEnabled = false;
+      }
+      setupLoupe();
+
+      const COLOR = '#f5222d';
+      let textOpen = false;
+      let editing = -1;
+      const annoStyle = { color: COLOR, width: 3 };
+      const state = {
+        sel: null,
+        tool: null,
+        annos: [],
+        redo: [],
+        drag: null,
+        preview: null,
+        hoverWin: null,
+        active: -1,
+      };
+      let winRects = [];
+      /* 元素级识别：窗口内部再细一层的控件矩形（按钮/输入框/表格）。
+         指针停稳 180ms 才去问主进程，避免拖动时每个 move 都起一次 PowerShell。 */
+      let hoverEl = null;
+      let elTimer = 0;
+      let elPoint = null;
+
+      // 用"实际显示的宽高"换算，而不是 innerWidth：万一窗口被系统压缩，
+      // 我们把图按 1:1 摆上去裁掉多余部分，这里仍然是准确的像素换算
+      function dispW() { const r = bg.getBoundingClientRect(); return r.width || window.innerWidth; }
+      function dispH() { const r = bg.getBoundingClientRect(); return r.height || window.innerHeight; }
+      function sx() { return bg.naturalWidth ? bg.naturalWidth / dispW() : 1; }
+      function sy() { return bg.naturalHeight ? bg.naturalHeight / dispH() : 1; }
+
+      function fitCanvas() {
         const dpr = window.devicePixelRatio || 1;
-        cv.width = Math.round(innerWidth * dpr);
-        cv.height = Math.round(innerHeight * dpr);
+        cv.width = Math.round(window.innerWidth * dpr);
+        cv.height = Math.round(window.innerHeight * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        draw();
+        render();
       }
 
-      function draw() {
-        ctx.clearRect(0, 0, innerWidth, innerHeight);
-        if (!sel) return;
+      function drawAnno(c, a) {
+        c.save();
+        c.strokeStyle = a.color || COLOR;
+        c.fillStyle = a.color || COLOR;
+        c.lineWidth = a.width || 3;
+        c.lineJoin = 'round';
+        c.lineCap = 'round';
+        if (a.type === 'rect') {
+          c.strokeRect(a.x, a.y, a.w, a.h);
+        } else if (a.type === 'ellipse') {
+          c.beginPath();
+          c.ellipse(a.x + a.w / 2, a.y + a.h / 2, Math.abs(a.w / 2), Math.abs(a.h / 2), 0, 0, Math.PI * 2);
+          c.stroke();
+        } else if (a.type === 'arrow') {
+          const ang = Math.atan2(a.y2 - a.y1, a.x2 - a.x1);
+          const len = Math.max(10, (a.width || 3) * 4);
+          c.beginPath();
+          c.moveTo(a.x1, a.y1);
+          c.lineTo(a.x2, a.y2);
+          c.stroke();
+          c.beginPath();
+          c.moveTo(a.x2, a.y2);
+          c.lineTo(a.x2 - len * Math.cos(ang - 0.42), a.y2 - len * Math.sin(ang - 0.42));
+          c.lineTo(a.x2 - len * Math.cos(ang + 0.42), a.y2 - len * Math.sin(ang + 0.42));
+          c.closePath();
+          c.fill();
+        } else if (a.type === 'pen') {
+          c.beginPath();
+          a.points.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)));
+          c.stroke();
+        } else if (a.type === 'mosaic') {
+          if (a.canvas) {
+            c.drawImage(a.canvas, a.x, a.y, a.w, a.h);
+          } else {
+            // 还没提交的预览：先铺一层淡淡的马赛克感，让范围看得见
+            c.save();
+            c.globalAlpha = 0.16;
+            c.fillStyle = '#5b6b7f';
+            c.fillRect(a.x, a.y, a.w, a.h);
+            c.restore();
+          }
+        } else if (a.type === 'num') {
+          const r = 11;
+          c.beginPath();
+          c.arc(a.x, a.y, r, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = '#fff';
+          c.font = '600 13px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(String(a.n), a.x, a.y + 0.5);
+        } else if (a.type === 'text') {
+          c.font = '500 ' + (a.size || 20) + 'px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+          c.textBaseline = 'top';
+          c.fillText(a.text, a.x, a.y);
+        }
+        c.restore();
+      }
+
+      function handlePoints(sel) {
+        const s = 9;
+        const cx = sel.x + sel.w / 2;
+        const cy = sel.y + sel.h / 2;
+        return [
+          { id: 'nw', x: sel.x, y: sel.y },
+          { id: 'n', x: cx, y: sel.y },
+          { id: 'ne', x: sel.x + sel.w, y: sel.y },
+          { id: 'e', x: sel.x + sel.w, y: cy },
+          { id: 'se', x: sel.x + sel.w, y: sel.y + sel.h },
+          { id: 's', x: cx, y: sel.y + sel.h },
+          { id: 'sw', x: sel.x, y: sel.y + sel.h },
+          { id: 'w', x: sel.x, y: cy },
+        ].map((p) => Object.assign(p, { s }));
+      }
+
+      function render() {
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        ctx.clearRect(0, 0, W, H);
+        const sel = state.sel;
+
+        if (!sel) {
+          if (bg.style.display !== 'none') {
+            ctx.fillStyle = 'rgba(4,7,12,0.45)';
+            ctx.fillRect(0, 0, W, H);
+          }
+          const hw = state.hoverWin;
+          if (hw && !shotFailed) {
+            // 微信式窗口识别：把窗口内部还原成原图，只留 2px 蓝框和标题
+            ctx.clearRect(hw.x, hw.y, hw.w, hw.h);
+            ctx.save();
+            ctx.strokeStyle = '#4c6bf5';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(hw.x + 1, hw.y + 1, Math.max(1, hw.w - 2), Math.max(1, hw.h - 2));
+            const label = String(hw.title || '').slice(0, 30);
+            if (label) {
+              ctx.font = '12px "Microsoft YaHei", system-ui, sans-serif';
+              const tw = Math.min(W - 16, ctx.measureText(label).width + 16);
+              let lx = Math.max(4, Math.min(W - tw - 4, hw.x));
+              let ly = hw.y - 26;
+              if (ly < 4) ly = Math.max(4, Math.min(H - 26, hw.y + 6));
+              ctx.fillStyle = 'rgba(76,107,245,0.94)';
+              ctx.fillRect(lx, ly, tw, 24);
+              ctx.fillStyle = '#fff';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(label, lx + 8, ly + 12, tw - 16);
+            }
+            ctx.restore();
+          }
+          const he = hoverEl;
+          if (he && !shotFailed) {
+            // 元素级：细一档的框 + 类型名，和窗口的 2px 蓝框区分开
+            ctx.clearRect(he.x, he.y, he.w, he.h);
+            ctx.save();
+            ctx.strokeStyle = '#4c6bf5';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 2]);
+            ctx.strokeRect(he.x + 0.5, he.y + 0.5, Math.max(1, he.w - 1), Math.max(1, he.h - 1));
+            ctx.setLineDash([]);
+            const tag = String(he.name || he.type || '').slice(0, 24);
+            if (tag) {
+              ctx.font = '11px "Microsoft YaHei", system-ui, sans-serif';
+              const tw = Math.min(W - 12, ctx.measureText(tag).width + 12);
+              let lx = Math.max(2, Math.min(W - tw - 2, he.x));
+              let ly = he.y + he.h + 4;
+              if (ly + 18 > H - 2) ly = Math.max(2, he.y - 22);
+              ctx.fillStyle = 'rgba(76,107,245,0.92)';
+              ctx.fillRect(lx, ly, tw, 18);
+              ctx.fillStyle = '#fff';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(tag, lx + 6, ly + 9, tw - 12);
+            }
+            ctx.restore();
+          }
+          return;
+        }
+
         ctx.fillStyle = 'rgba(4,7,12,0.45)';
-        ctx.fillRect(0, 0, innerWidth, sel.y);
-        ctx.fillRect(0, sel.y + sel.h, innerWidth, innerHeight - sel.y - sel.h);
+        ctx.fillRect(0, 0, W, sel.y);
+        ctx.fillRect(0, sel.y + sel.h, W, H - sel.y - sel.h);
         ctx.fillRect(0, sel.y, sel.x, sel.h);
-        ctx.fillRect(sel.x + sel.w, sel.y, innerWidth - sel.x - sel.w, sel.h);
-        ctx.strokeStyle = '#12b76a';
+        ctx.fillRect(sel.x + sel.w, sel.y, W - sel.x - sel.w, sel.h);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(sel.x, sel.y, sel.w, sel.h);
+        ctx.clip();
+        ctx.translate(sel.x, sel.y);
+        state.annos.forEach((a) => drawAnno(ctx, a));
+        if (state.preview) drawAnno(ctx, state.preview);
+
+        // 马赛克：永远给一条虚线范围，不然不知道盖到哪了
+        state.annos.forEach((a, i) => {
+          if (a.type !== 'mosaic') return;
+          const on = state.tool === 'mosaic' || state.active === i;
+          if (!on) return;
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = state.active === i ? '#4c6bf5' : 'rgba(76,107,245,0.55)';
+          ctx.strokeRect(a.x + 0.5, a.y + 0.5, Math.max(1, a.w - 1), Math.max(1, a.h - 1));
+          ctx.restore();
+        });
+
+        // 选中的标注：一圈虚线 + 四角点，表示"可以拖、可以删"
+        const act = state.annos[state.active];
+        if (act) {
+          const b = annoBounds(act);
+          ctx.save();
+          ctx.strokeStyle = '#4c6bf5';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#fff';
+          ctx.strokeStyle = '#4c6bf5';
+          [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]].forEach(([hx, hy]) => {
+            ctx.beginPath();
+            ctx.rect(hx - 3.5, hy - 3.5, 7, 7);
+            ctx.fill();
+            ctx.stroke();
+          });
+          ctx.restore();
+        }
+        ctx.restore();
+
+        ctx.save();
+        ctx.strokeStyle = '#4c6bf5';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(sel.x + 0.5, sel.y + 0.5, sel.w - 1, sel.h - 1);
+        if (mode === 'capture') {
+          ctx.fillStyle = '#4c6bf5';
+          handlePoints(sel).forEach((p) => ctx.fillRect(p.x - p.s / 2, p.y - p.s / 2, p.s, p.s));
+        }
+        ctx.restore();
       }
 
-      function placeBar() {
-        if (!sel) return;
-        const bw = 120, bh = 42, gap = 8;
-        let left = Math.min(Math.max(8, sel.x), innerWidth - bw - 8);
+      function placeToolbar() {
+        const sel = state.sel;
+        if (!sel || mode !== 'capture') {
+          toolbar.classList.add('hide');
+          return;
+        }
+        toolbar.classList.remove('hide');
+        const tw = toolbar.offsetWidth || 330;
+        const th = toolbar.offsetHeight || 40;
+        const gap = 8;
+        let left = sel.x + sel.w / 2 - tw / 2;
+        left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
         let top = sel.y + sel.h + gap;
-        if (top + bh > innerHeight - 8) top = Math.max(8, sel.y - bh - gap);
-        bar.style.left = Math.round(left) + 'px';
-        bar.style.top = Math.round(top) + 'px';
-        bar.style.display = 'flex';
-        tip.style.display = 'block';
-        tip.textContent = Math.round(sel.w) + ' × ' + Math.round(sel.h);
-        tip.style.left = Math.round(sel.x) + 'px';
-        tip.style.top = Math.max(2, Math.round(sel.y) - 22) + 'px';
+        if (top + th > window.innerHeight - 8) top = sel.y - th - gap;
+        if (top < 8) top = Math.min(window.innerHeight - th - 8, sel.y + sel.h + gap);
+        toolbar.style.left = Math.round(left) + 'px';
+        toolbar.style.top = Math.round(top) + 'px';
+        syncAnnoBar();
+      }
+
+      const annoBar = document.getElementById('annoBar');
+      const DRAW_TOOLS = ['rect', 'ellipse', 'arrow', 'pen', 'mosaic', 'text', 'num'];
+
+      function syncAnnoBar() {
+        const show = !!state.tool && DRAW_TOOLS.includes(state.tool);
+        annoBar.classList.toggle('hide', !show || mode !== 'capture');
+        if (!show) return;
+        const bw = annoBar.offsetWidth || 320;
+        const bh = annoBar.offsetHeight || 40;
+        const tw = toolbar.offsetWidth || 330;
+        const th = toolbar.offsetHeight || 40;
+        const tl = parseFloat(toolbar.style.left) || 0;
+        const tt = parseFloat(toolbar.style.top) || 0;
+        const sel = state.sel;
+
+        // 色板/粗细放在工具栏"背离选区"的那一侧：
+        // 工具栏在选区下方，色板就再往下；在选区上方，色板就再往上。
+        // 这样两块都不会压到正在截的画面里。
+        const toolbarBelow = !sel || tt >= sel.y + sel.h - 1;
+        let top = toolbarBelow ? tt + th : tt - bh;
+        annoBar.classList.toggle('above', !toolbarBelow);
+        if (top + bh > window.innerHeight - 4) top = tt - bh;
+        if (top < 4) top = tt + th;
+        top = Math.max(4, Math.min(window.innerHeight - bh - 4, top));
+
+        // 用工具栏的实际外框对齐，避免和上一行差几像素
+        const tr = toolbar.getBoundingClientRect();
+        annoBar.style.width = Math.round(tr.width) + 'px';
+        annoBar.style.left = Math.round(tr.left) + 'px';
+        annoBar.style.top = Math.round(top) + 'px';
+      }
+
+      document.getElementById('colorRow').addEventListener('click', (e) => {
+        const b = e.target.closest('.sw');
+        if (!b) return;
+        annoStyle.color = b.dataset.color;
+        document.querySelectorAll('#colorRow .sw').forEach((x) => x.classList.toggle('on', x === b));
+      });
+      document.getElementById('widthRow').addEventListener('click', (e) => {
+        const b = e.target.closest('.wd');
+        if (!b) return;
+        annoStyle.width = Number(b.dataset.width) || 3;
+        document.querySelectorAll('#widthRow .wd').forEach((x) => x.classList.toggle('on', x === b));
+      });
+
+      function placeSizeTip() {
+        const sel = state.sel;
+        if (!sel) {
+          sizeTip.style.display = 'none';
+          return;
+        }
+        sizeTip.style.display = 'block';
+        sizeTip.textContent = Math.round(sel.w * sx()) + ' × ' + Math.round(sel.h * sy());
+        // 尺寸提示不能压在工具栏上：工具栏翻到选区上方时会正好撞在这个位置，
+        // 表现为"工具栏图标缺一角"。按 上方 → 框内顶部 → 框底 依次找空位。
+        const tipW = sizeTip.offsetWidth || 96;
+        const tipH = sizeTip.offsetHeight || 20;
+        const tb = toolbar.classList.contains('hide') ? null : toolbar.getBoundingClientRect();
+        const hitsToolbar = (l, t) => !!tb && l < tb.right && l + tipW > tb.left && t < tb.bottom && t + tipH > tb.top;
+        const left = clampNum(sel.x, 4, Math.max(4, window.innerWidth - tipW - 4));
+        const spots = [sel.y - tipH - 4, sel.y + 6, sel.y + sel.h - tipH - 6];
+        let top = spots[0];
+        for (const t of spots) {
+          if (t >= 4 && t + tipH <= window.innerHeight - 4 && !hitsToolbar(left, t)) { top = t; break; }
+        }
+        sizeTip.style.left = Math.round(left) + 'px';
+        sizeTip.style.top = Math.round(top) + 'px';
         hint.style.display = 'none';
       }
 
-      cv.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
-        drag = { x: e.clientX, y: e.clientY };
-        sel = { x: e.clientX, y: e.clientY, w: 0, h: 0 };
-        draw();
-      });
-      cv.addEventListener('pointermove', (e) => {
-        if (!drag) return;
-        sel = {
-          x: Math.min(drag.x, e.clientX),
-          y: Math.min(drag.y, e.clientY),
-          w: Math.abs(e.clientX - drag.x),
-          h: Math.abs(e.clientY - drag.y),
-        };
-        draw();
-      });
-      cv.addEventListener('pointerup', () => {
-        drag = null;
-        if (sel && (sel.w < 6 || sel.h < 6)) { sel = null; bar.style.display = 'none'; tip.style.display = 'none'; hint.style.display = 'block'; draw(); return; }
-        if (sel) placeBar();
-      });
+      function pointOf(e) { return { x: e.clientX, y: e.clientY }; }
 
-      async function confirm() {
-        if (!sel) return;
-        bar.style.display = 'none';
-        try {
-          await invoke('crop_save', { x: sel.x, y: sel.y, w: sel.w, h: sel.h, save: true });
-        } catch (e) {
-          alert('保存失败：' + e);
-        }
-        await invoke('close_overlay');
+      function hideLoupe() {
+        loupeEl.classList.add('hide');
+        loupePending = null;
       }
 
-      document.getElementById('ok').addEventListener('click', confirm);
-      document.getElementById('cancel').addEventListener('click', () => invoke('close_overlay'));
+      function canShowLoupe() {
+        return !!bg.naturalWidth && !shotFailed && !textOpen &&
+          ocrPanel.classList.contains('hide') && ((!state.sel && !state.hoverWin) || !!state.drag);
+      }
+
+      // 指针移动很密，合到一帧里画，4K 图上也不会拖慢框选
+      function queueLoupe(p) {
+        if (!canShowLoupe()) { hideLoupe(); return; }
+        loupePending = p;
+        if (loupeRaf) return;
+        loupeRaf = requestAnimationFrame(() => {
+          loupeRaf = 0;
+          if (loupePending) drawLoupe(loupePending);
+        });
+      }
+
+      function drawLoupe(p) {
+        const iw = bg.naturalWidth;
+        const ih = bg.naturalHeight;
+        if (!iw || !ih) { hideLoupe(); return; }
+        const px = clampNum(p.x * sx(), 0, iw - 1);
+        const py = clampNum(p.y * sy(), 0, ih - 1);
+        const sw = LOUPE_W / LOUPE_ZOOM;
+        const sh = LOUPE_H / LOUPE_ZOOM;
+        const sx0 = clampNum(px - sw / 2, 0, Math.max(0, iw - sw));
+        const sy0 = clampNum(py - sh / 2, 0, Math.max(0, ih - sh));
+
+        loupeCtx.clearRect(0, 0, LOUPE_W, LOUPE_H);
+        loupeCtx.imageSmoothingEnabled = false;
+        loupeCtx.drawImage(bg, sx0, sy0, sw, sh, 0, 0, LOUPE_W, LOUPE_H);
+
+        // 1 像素网格：对齐真实像素边界，方便看清"选到了哪一格"
+        loupeCtx.strokeStyle = 'rgba(255,255,255,0.13)';
+        loupeCtx.lineWidth = 0.5;
+        loupeCtx.beginPath();
+        for (let gx = Math.ceil(sx0); gx < sx0 + sw; gx++) {
+          const x = (gx - sx0) * LOUPE_ZOOM;
+          loupeCtx.moveTo(x, 0);
+          loupeCtx.lineTo(x, LOUPE_H);
+        }
+        for (let gy = Math.ceil(sy0); gy < sy0 + sh; gy++) {
+          const y = (gy - sy0) * LOUPE_ZOOM;
+          loupeCtx.moveTo(0, y);
+          loupeCtx.lineTo(LOUPE_W, y);
+        }
+        loupeCtx.stroke();
+
+        // 中心像素框 + 十字线
+        const cx = LOUPE_W / 2;
+        const cy = LOUPE_H / 2;
+        loupeCtx.strokeStyle = 'rgba(76,107,245,0.95)';
+        loupeCtx.lineWidth = 1.2;
+        loupeCtx.strokeRect(cx - LOUPE_ZOOM / 2, cy - LOUPE_ZOOM / 2, LOUPE_ZOOM, LOUPE_ZOOM);
+        loupeCtx.beginPath();
+        loupeCtx.moveTo(cx - 16, cy); loupeCtx.lineTo(cx - 7, cy);
+        loupeCtx.moveTo(cx + 7, cy); loupeCtx.lineTo(cx + 16, cy);
+        loupeCtx.moveTo(cx, cy - 16); loupeCtx.lineTo(cx, cy - 7);
+        loupeCtx.moveTo(cx, cy + 7); loupeCtx.lineTo(cx, cy + 16);
+        loupeCtx.stroke();
+
+        // 取色：从原图取 1px，避免把十字线颜色算进去
+        if (!probeCv) {
+          probeCv = document.createElement('canvas');
+          probeCv.width = 1;
+          probeCv.height = 1;
+          probeCtx = probeCv.getContext('2d', { willReadFrequently: true });
+          probeCtx.imageSmoothingEnabled = false;
+        }
+        // 取色要 GPU→CPU 回读，逐帧做会让集显机器框选发涩：
+        // 同一像素不重复读、最多 8 帧/秒更新一次色值（肉眼看不出来，开销降一个数量级）
+        const ix = Math.floor(px);
+        const iy = Math.floor(py);
+        const nowTs = performance.now();
+        if (ix !== probeX || iy !== probeY || nowTs - probeAt > 120) {
+          try {
+            probeCtx.clearRect(0, 0, 1, 1);
+            probeCtx.drawImage(bg, ix, iy, 1, 1, 0, 0, 1, 1);
+            const d = probeCtx.getImageData(0, 0, 1, 1).data;
+            probeHex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+          } catch (_) { /* 取色失败不影响放大镜 */ }
+          probeX = ix;
+          probeY = iy;
+          probeAt = nowTs;
+        }
+        const hex = probeHex;
+
+        const barH = 18;
+        loupeCtx.fillStyle = 'rgba(8,11,16,0.74)';
+        loupeCtx.fillRect(0, LOUPE_H - barH, LOUPE_W, barH);
+        loupeCtx.fillStyle = '#f2f4f7';
+        loupeCtx.font = '10px Consolas, "Microsoft YaHei UI", monospace';
+        loupeCtx.textBaseline = 'middle';
+        loupeCtx.fillText(`${Math.round(px)}, ${Math.round(py)}   ${hex}`, 6, LOUPE_H - barH / 2 + 0.5);
+        loupeCtx.fillStyle = hex;
+        loupeCtx.fillRect(LOUPE_W - 14, LOUPE_H - barH + 5, 8, 8);
+        loupeCtx.strokeStyle = 'rgba(255,255,255,0.55)';
+        loupeCtx.lineWidth = 0.8;
+        loupeCtx.strokeRect(LOUPE_W - 14, LOUPE_H - barH + 5, 8, 8);
+
+        const gap = 16;
+        let left = p.x + gap;
+        let top = p.y + gap;
+        if (left + LOUPE_W > window.innerWidth - 6) left = p.x - LOUPE_W - gap;
+        if (top + LOUPE_H > window.innerHeight - 6) top = p.y - LOUPE_H - gap;
+        left = clampNum(left, 6, window.innerWidth - LOUPE_W - 6);
+        top = clampNum(top, 6, window.innerHeight - LOUPE_H - 6);
+        loupeEl.style.left = Math.round(left) + 'px';
+        loupeEl.style.top = Math.round(top) + 'px';
+        loupeEl.classList.remove('hide');
+      }
+
+      function hideCtxMenu() {
+        ctxMenu.classList.add('hide');
+      }
+
+      function showCtxMenu(p) {
+        if (!state.sel || shotFailed) return;
+        const mw = ctxMenu.offsetWidth || 160;
+        const mh = ctxMenu.offsetHeight || 246;
+        let left = p.x;
+        let top = p.y;
+        if (left + mw > window.innerWidth - 8) left = p.x - mw;
+        if (top + mh > window.innerHeight - 8) top = p.y - mh;
+        left = clampNum(left, 8, window.innerWidth - mw - 8);
+        top = clampNum(top, 8, window.innerHeight - mh - 8);
+        ctxMenu.style.left = Math.round(left) + 'px';
+        ctxMenu.style.top = Math.round(top) + 'px';
+        ctxMenu.classList.remove('hide');
+      }
+
+      cv.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        if (shotFailed) return;
+        if (!state.sel) { cancel(); return; }
+        showCtxMenu(pointOf(e));
+      });
+
+      ctxMenu.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-act]');
+        if (!b) return;
+        const kind = b.dataset.act;
+        hideCtxMenu();
+        if (kind === 'cancel') return cancel();
+        if (kind === 'ocr') return runOcrPanel();
+        if (kind === 'scroll') return startScroll();
+        act(kind);
+      });
+
+      document.addEventListener('pointerdown', (e) => {
+        if (!ctxMenu.classList.contains('hide') && !ctxMenu.contains(e.target)) hideCtxMenu();
+      }, true);
+
+      function hitHandle(p) {
+        if (!state.sel || mode !== 'capture') return null;
+        return handlePoints(state.sel).find((h) => Math.abs(p.x - h.x) <= 7 && Math.abs(p.y - h.y) <= 7) || null;
+      }
+
+      function inside(p) {
+        const s = state.sel;
+        return s && p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h;
+      }
+
+      // ---- 指针语义 ----
+      // 之前光标散在 6 处各写一遍，且 pointermove 在没有绘图工具时直接 return，
+      // 于是选区内部一直沿用 body 的 crosshair（就是那个"+")。
+      // 现在统一由 cursorFor 推导：把手=方向箭头、框内=移动、框外=十字。
+      const HANDLE_CURSOR = {
+        nw: 'nwse-resize', se: 'nwse-resize',
+        ne: 'nesw-resize', sw: 'nesw-resize',
+        n: 'ns-resize', s: 'ns-resize',
+        e: 'ew-resize', w: 'ew-resize',
+      };
+      let lastCursor = '';
+      let lastPtr = null;
+
+      function cursorFor(p) {
+        if (shotFailed) return 'default';
+        const d = state.drag;
+        if (d) {
+          if (d.kind === 'resize') return HANDLE_CURSOR[d.handle] || 'default';
+          if (d.kind === 'move') return 'grabbing';
+          if (d.kind === 'new') return 'crosshair';
+          if (d.kind === 'annoMove') return 'grabbing';
+          return 'crosshair';
+        }
+        if (!state.sel) return hoverEl || state.hoverWin ? 'pointer' : 'crosshair';
+        if (mode !== 'capture') return 'default';
+        if (!p) return 'move';
+        const h = hitHandle(p);
+        if (h) return HANDLE_CURSOR[h.id] || 'crosshair';
+        if (inside(p)) {
+          if (!state.tool) return 'move';
+          return hitAnno(p) >= 0 ? 'move' : 'crosshair';
+        }
+        return 'crosshair';
+      }
+
+      function syncCursor(p) {
+        if (p) lastPtr = p;
+        const c = cursorFor(p || lastPtr);
+        if (c !== lastCursor) { cv.style.cursor = c; lastCursor = c; }
+      }
+
+      // ---- 已画标注的包围盒 / 命中 / 平移 ----
+      // 坐标全部是"选区内的相对坐标"，和 anno 自身坐标系一致
+      function textWidth(a) {
+        ctx.save();
+        ctx.font = '500 ' + (a.size || 20) + 'px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+        const w = ctx.measureText(a.text || '').width;
+        ctx.restore();
+        return w;
+      }
+
+      function annoBounds(a) {
+        let x1; let y1; let x2; let y2;
+        if (a.type === 'arrow') {
+          x1 = Math.min(a.x1, a.x2); x2 = Math.max(a.x1, a.x2);
+          y1 = Math.min(a.y1, a.y2); y2 = Math.max(a.y1, a.y2);
+        } else if (a.type === 'pen') {
+          const xs = a.points.map((q) => q.x);
+          const ys = a.points.map((q) => q.y);
+          x1 = Math.min(...xs); x2 = Math.max(...xs);
+          y1 = Math.min(...ys); y2 = Math.max(...ys);
+        } else if (a.type === 'num') {
+          x1 = a.x - 12; x2 = a.x + 12; y1 = a.y - 12; y2 = a.y + 12;
+        } else if (a.type === 'text') {
+          x1 = a.x; y1 = a.y;
+          x2 = a.x + textWidth(a);
+          y2 = a.y + (a.size || 20) * 1.25;
+        } else {
+          x1 = Math.min(a.x, a.x + a.w); x2 = Math.max(a.x, a.x + a.w);
+          y1 = Math.min(a.y, a.y + a.h); y2 = Math.max(a.y, a.y + a.h);
+        }
+        // 细线条不好点，四周留 6px 手感
+        const pad = 6;
+        return { x: x1 - pad, y: y1 - pad, w: x2 - x1 + pad * 2, h: y2 - y1 + pad * 2 };
+      }
+
+      function hitAnno(p) {
+        if (!state.sel) return -1;
+        const r = { x: p.x - state.sel.x, y: p.y - state.sel.y };
+        for (let i = state.annos.length - 1; i >= 0; i--) {
+          const b = annoBounds(state.annos[i]);
+          if (r.x >= b.x && r.x <= b.x + b.w && r.y >= b.y && r.y <= b.y + b.h) return i;
+        }
+        return -1;
+      }
+
+      function shiftAnno(a, dx, dy) {
+        if (a.type === 'arrow') {
+          a.x1 += dx; a.y1 += dy; a.x2 += dx; a.y2 += dy;
+        } else if (a.type === 'pen') {
+          a.points.forEach((q) => { q.x += dx; q.y += dy; });
+        } else if (a.type === 'num' || a.type === 'text') {
+          a.x += dx; a.y += dy;
+        } else {
+          a.x += dx; a.y += dy;
+        }
+      }
+
+      cv.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || shotFailed) return;
+        const p = pointOf(e);
+        lastPtr = p;
+        if (!state.sel) {
+          // 停在控件上时优先选控件：这是元素级吸附的"点击即选"
+          const el = hoverEl;
+          if (el && p.x >= el.x && p.x <= el.x + el.w && p.y >= el.y && p.y <= el.y + el.h) {
+            state.sel = { x: el.x, y: el.y, w: el.w, h: el.h };
+            rememberSel(state.sel);
+            state.drag = { kind: 'move', start: p, orig: { x: el.x, y: el.y, w: el.w, h: el.h } };
+            hoverEl = null;
+            hint.style.display = 'none';
+            placeToolbar();
+            placeSizeTip();
+            render();
+            return;
+          }
+          // 悬停在窗口上时先不建 0×0 选区：没拖动就整窗选中，拖了再切自由框选
+          const win = state.hoverWin;
+          state.drag = { kind: 'new', start: p, win };
+          if (!win) state.sel = { x: p.x, y: p.y, w: 0, h: 0 };
+          render();
+          return;
+        }
+        if (state.tool && inside(p)) {
+          // 点到已画的标注：选中并准备拖动，而不是盖一个新的上去
+          const idx = hitAnno(p);
+          if (idx >= 0) {
+            const a = state.annos[idx];
+            state.active = idx;
+            state.drag = { kind: 'annoMove', idx, start: selRel(p), snapshot: JSON.stringify(a) };
+            render();
+            return;
+          }
+          state.active = -1;
+          startAnno(p);
+          return;
+        }
+        const h = hitHandle(p);
+        if (h) {
+          state.drag = { kind: 'resize', handle: h.id, start: p, orig: Object.assign({}, state.sel) };
+          return;
+        }
+        if (inside(p)) {
+          state.drag = { kind: 'move', start: p, orig: Object.assign({}, state.sel) };
+          return;
+        }
+        state.drag = { kind: 'new', start: p };
+        state.sel = { x: p.x, y: p.y, w: 0, h: 0 };
+        state.annos = [];
+        state.redo = [];
+        render();
+      });
+
+      cv.addEventListener('pointermove', (e) => {
+        const p = pointOf(e);
+        const d = state.drag;
+        if (!d && !state.sel) { updateHover(p); queueElement(p); }
+        syncCursor(p);
+        queueLoupe(p);
+        if (!d) return;
+        if (d.kind === 'new') {
+          let dx = p.x - d.start.x;
+          let dy = p.y - d.start.y;
+          if (d.win && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return;
+          if (d.win) d.win = null;
+          if (e.shiftKey) {
+            const side = Math.max(Math.abs(dx), Math.abs(dy));
+            dx = dx < 0 ? -side : side;
+            dy = dy < 0 ? -side : side;
+          }
+          const px = d.start.x + dx;
+          const py = d.start.y + dy;
+          state.sel = {
+            x: Math.min(d.start.x, px),
+            y: Math.min(d.start.y, py),
+            w: Math.abs(dx),
+            h: Math.abs(dy),
+          };
+          placeSizeTip();
+          render();
+        } else if (d.kind === 'move') {
+          const nx = Math.max(0, Math.min(window.innerWidth - d.orig.w, d.orig.x + (p.x - d.start.x)));
+          const ny = Math.max(0, Math.min(window.innerHeight - d.orig.h, d.orig.y + (p.y - d.start.y)));
+          state.sel = { x: nx, y: ny, w: d.orig.w, h: d.orig.h };
+          placeToolbar();
+          placeSizeTip();
+          render();
+        } else if (d.kind === 'resize') {
+          const dx = p.x - d.start.x;
+          const dy = p.y - d.start.y;
+          let x1 = d.orig.x;
+          let y1 = d.orig.y;
+          let x2 = d.orig.x + d.orig.w;
+          let y2 = d.orig.y + d.orig.h;
+          // 四条边各自夹在视口内，避免从左边/上边拖出屏幕后产生负坐标选区
+          if (d.handle.indexOf('w') >= 0) x1 = clampNum(x1 + dx, 0, x2 - 8);
+          if (d.handle.indexOf('e') >= 0) x2 = clampNum(x2 + dx, x1 + 8, window.innerWidth);
+          if (d.handle.indexOf('n') >= 0) y1 = clampNum(y1 + dy, 0, y2 - 8);
+          if (d.handle.indexOf('s') >= 0) y2 = clampNum(y2 + dy, y1 + 8, window.innerHeight);
+          if (x2 - x1 < 8 || y2 - y1 < 8) return;
+          state.sel = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+          placeToolbar();
+          placeSizeTip();
+          render();
+        } else if (d.kind === 'anno') {
+          updateAnno(p);
+        } else if (d.kind === 'annoMove') {
+          const a = state.annos[d.idx];
+          if (!a) return;
+          const r = selRel(p);
+          const base = JSON.parse(d.snapshot);
+          const b = annoBounds(base);
+          const dx = clampNum(r.x - d.start.x, -b.x, state.sel.w - (b.x + b.w));
+          const dy = clampNum(r.y - d.start.y, -b.y, state.sel.h - (b.y + b.h));
+          state.annos[d.idx] = JSON.parse(d.snapshot);
+          shiftAnno(state.annos[d.idx], dx, dy);
+          render();
+        }
+      });
+
+      // 双击文字：原地改字（pointerdown 的 detail 在 Chromium 里恒为 0，得单独听 dblclick）
+      cv.addEventListener('dblclick', (e) => {
+        if (mode !== 'capture' || !state.sel) return;
+        const idx = hitAnno(pointOf(e));
+        if (idx < 0) return;
+        const a = state.annos[idx];
+        if (a.type !== 'text') return;
+        state.active = idx;
+        openTextInput(pointOf(e), idx);
+        e.preventDefault();
+      });
+
+      cv.addEventListener('pointerleave', () => {
+        hideLoupe();
+        clearTimeout(elTimer);
+        if (hoverEl) { hoverEl = null; render(); }
+        if (!state.drag && state.hoverWin) {
+          state.hoverWin = null;
+          syncCursor();
+          render();
+        }
+      });
+      cv.addEventListener('pointercancel', hideLoupe);
+
+      cv.addEventListener('pointerup', () => {
+        hideLoupe();
+        const d = state.drag;
+        state.drag = null;
+        setTimeout(() => syncCursor(lastPtr), 0);
+        if (!d) return;
+        if (d.kind === 'new') {
+          if (d.win && (!state.sel || state.sel.w < 6 || state.sel.h < 6)) {
+            selectWindow(d.win);
+            return;
+          }
+          if (state.sel && (state.sel.w < 6 || state.sel.h < 6)) state.sel = null;
+          if (state.sel) {
+            if (state.sel.w >= 6 && state.sel.h >= 6) rememberSel(state.sel);
+            hint.style.display = 'none';
+            placeToolbar();
+            placeSizeTip();
+          }
+          render();
+        } else if (d.kind === 'anno') {
+          commitAnno();
+        } else if (d.kind === 'annoMove') {
+          state.redo = [];
+          updateUndoState();
+          render();
+        }
+      });
+
+      function selRel(p) { return { x: p.x - state.sel.x, y: p.y - state.sel.y }; }
+
+      function startAnno(p) {
+        const r = selRel(p);
+        const base = { color: annoStyle.color, width: annoStyle.width };
+        if (state.tool === 'rect' || state.tool === 'ellipse' || state.tool === 'mosaic') {
+          state.preview = Object.assign({ type: state.tool, x: r.x, y: r.y, w: 0, h: 0 }, base);
+          state.drag = { kind: 'anno', start: r };
+        } else if (state.tool === 'arrow') {
+          state.preview = Object.assign({ type: 'arrow', x1: r.x, y1: r.y, x2: r.x, y2: r.y }, base);
+          state.drag = { kind: 'anno', start: r };
+        } else if (state.tool === 'pen') {
+          state.preview = Object.assign({ type: 'pen', points: [r] }, base);
+          state.drag = { kind: 'anno', start: r };
+        } else if (state.tool === 'text') {
+          openTextInput(p);
+        } else if (state.tool === 'num') {
+          const n = state.annos.filter((a) => a.type === 'num').length + 1;
+          state.annos.push({ type: 'num', x: r.x, y: r.y, n, color: annoStyle.color, width: annoStyle.width });
+          state.redo = [];
+          render();
+          updateUndoState();
+        }
+        render();
+      }
+
+      function updateAnno(p) {
+        const r = selRel(p);
+        const a = state.preview;
+        if (!a) return;
+        if (a.type === 'rect' || a.type === 'ellipse' || a.type === 'mosaic') {
+          a.x = Math.min(state.drag.start.x, r.x);
+          a.y = Math.min(state.drag.start.y, r.y);
+          a.w = Math.abs(r.x - state.drag.start.x);
+          a.h = Math.abs(r.y - state.drag.start.y);
+        } else if (a.type === 'arrow') {
+          a.x2 = r.x;
+          a.y2 = r.y;
+        } else if (a.type === 'pen') {
+          a.points.push(r);
+        }
+        render();
+      }
+
+      function pixelate(rect) {
+        const w = Math.max(1, Math.round(rect.w));
+        const h = Math.max(1, Math.round(rect.h));
+        const block = 10;
+        const small = document.createElement('canvas');
+        small.width = Math.max(1, Math.round(w / block));
+        small.height = Math.max(1, Math.round(h / block));
+        const sc = small.getContext('2d');
+        if (bg.naturalWidth) {
+          sc.drawImage(bg, (state.sel.x + rect.x) * sx(), (state.sel.y + rect.y) * sy(), rect.w * sx(), rect.h * sy(), 0, 0, small.width, small.height);
+        }
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const cc = c.getContext('2d');
+        cc.imageSmoothingEnabled = false;
+        cc.drawImage(small, 0, 0, w, h);
+        return c;
+      }
+
+      function commitAnno() {
+        const a = state.preview;
+        state.preview = null;
+        if (!a) return;
+        if ((a.type === 'rect' || a.type === 'ellipse' || a.type === 'mosaic') && (a.w < 4 || a.h < 4)) {
+          render();
+          return;
+        }
+        if (a.type === 'mosaic') a.canvas = pixelate(a);
+        state.annos.push(a);
+        state.redo = [];
+        render();
+        updateUndoState();
+      }
+
+      function openTextInput(p, editIdx) {
+        textOpen = true;
+        editing = (editIdx === undefined || editIdx === null) ? -1 : editIdx;
+        textInput.style.display = 'block';
+        textInput.style.left = Math.round(p.x - 2) + 'px';
+        textInput.style.top = Math.round(p.y - 4) + 'px';
+        textInput.style.width = Math.min(360, Math.max(120, window.innerWidth - p.x - 24)) + 'px';
+        textInput.value = editing >= 0 ? (state.annos[editing].text || '') : '';
+        if (editing >= 0) {
+          textInput.dataset.px = String(state.annos[editing].x);
+          textInput.dataset.py = String(state.annos[editing].y);
+        } else {
+          textInput.dataset.px = String(p.x - state.sel.x);
+          textInput.dataset.py = String(p.y - state.sel.y);
+        }
+        setTimeout(() => {
+          textInput.focus();
+          if (editing >= 0) textInput.select();
+        }, 20);
+      }
+
+      function commitText() {
+        const v = textInput.value.trim();
+        const px = Number(textInput.dataset.px || 0);
+        const py = Number(textInput.dataset.py || 0);
+        textInput.style.display = 'none';
+        textInput.value = '';
+        textOpen = false;
+        if (!v) {
+          // 编辑时清空 = 删掉这条文字
+          if (editing >= 0) {
+            state.annos.splice(editing, 1);
+            state.active = -1;
+            state.redo = [];
+            updateUndoState();
+          }
+          editing = -1;
+          render();
+          return;
+        }
+        if (editing >= 0 && state.annos[editing]) {
+          state.annos[editing].text = v;
+          state.annos[editing].x = px;
+          state.annos[editing].y = py;
+        } else {
+          state.annos.push({ type: 'text', text: v, x: px, y: py, color: annoStyle.color, size: 16 + annoStyle.width * 2 });
+        }
+        editing = -1;
+        state.redo = [];
+        render();
+        updateUndoState();
+      }
+
+      textInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') commitText();
+        if (e.key === 'Escape') {
+          textInput.style.display = 'none';
+          textInput.value = '';
+          textOpen = false;
+          editing = -1;
+        }
+      });
+      textInput.addEventListener('blur', () => {
+        if (textOpen) commitText();
+      });
+      textInput.addEventListener('focus', hideLoupe);
+
+      function updateUndoState() {
+        document.getElementById('tbUndo').disabled = !state.annos.length;
+      }
+
+      document.addEventListener('mousedown', (e) => {
+        const menu = document.getElementById('tbMoreMenu');
+        if (!menu || !menu.classList.contains('open')) return;
+        if (e.target.closest('#tbMoreMenu') || e.target.closest('#tbMore')) return;
+        menu.classList.remove('open');
+      });
+
+      function closeTextInput() {
+        if (textOpen) commitText();
+      }
+
+      toolbar.addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        if (btn.id === 'tbMore') {
+          const menu = document.getElementById('tbMoreMenu');
+          if (menu) menu.classList.toggle('open');
+          return;
+        }
+        if (btn.id === 'tbArchive') {
+          openArchiveList();
+          return;
+        }
+        if (btn.dataset.arch) {
+          const menu = document.getElementById('tbMoreMenu');
+          if (menu) menu.classList.remove('open');
+          act('archive', { archive: { kind: btn.dataset.arch, id: btn.dataset.id } });
+          return;
+        }
+        if (btn.dataset.more) {
+          const menu = document.getElementById('tbMoreMenu');
+          if (menu) menu.classList.remove('open');
+          const a = btn.dataset.more;
+          if (a === 'save') act('save');
+          else if (a === 'pin') act('pin');
+          else if (a === 'ocr') runOcrPanel();
+          else if (a === 'record') act('record');
+          else if (a === 'edit') act('edit');
+          return;
+        }
+        if (btn.dataset.tool) {
+          const t = btn.dataset.tool;
+          state.tool = state.tool === t ? null : t;
+          state.active = -1;
+          toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+          syncCursor();
+          if (state.tool) closeTextInput();
+          syncAnnoBar();
+          return;
+        }
+        const id = btn.id;
+        if (id === 'tbUndo') {
+          if (!state.annos.length) return;
+          state.active = -1;
+          state.redo.push(state.annos.pop());
+          render();
+          updateUndoState();
+        } else if (id === 'tbScroll') startScroll();
+        else if (id === 'tbCancel') cancel();
+        else if (id === 'tbDone') act('done');
+      });
+
+      /* 指针停稳后才问一次元素矩形；移动就重置计时，拖动时完全不问 */
+      function queueElement(p) {
+        if (mode !== 'capture' || shotFailed) return;
+        if (state.sel || state.drag) return;
+        if (!window.api || !window.api.overlayElements) return;
+        elPoint = p;
+        clearTimeout(elTimer);
+        elTimer = setTimeout(async () => {
+          const at = elPoint;
+          if (!at || state.sel || state.drag) return;
+          let rects = [];
+          try {
+            const r = await window.api.overlayElements({ x: Math.round(at.x), y: Math.round(at.y) });
+            rects = (r && r.ok && r.rects) || [];
+          } catch (_) {
+            rects = [];
+          }
+          if (state.sel || state.drag) return;
+          // 里面到外：取第一个真的能贴住的小元素
+          const next = rects.find((q) => q.w >= 8 && q.h >= 8) || null;
+          const same = next && hoverEl && Math.abs(next.x - hoverEl.x) < 0.6 &&
+            Math.abs(next.y - hoverEl.y) < 0.6 && Math.abs(next.w - hoverEl.w) < 0.6 && Math.abs(next.h - hoverEl.h) < 0.6;
+          if (same || (!next && !hoverEl)) return;
+          hoverEl = next;
+          syncCursor(at);
+          render();
+        }, 180);
+      }
+
+      function updateHover(p) {
+        if (state.sel || state.drag) return;
+        let hit = null;
+        for (const w of winRects) {
+          if (p.x >= w.x && p.x <= w.x + w.w && p.y >= w.y && p.y <= w.y + w.h) { hit = w; break; }
+        }
+        if (hit === state.hoverWin) return;
+        state.hoverWin = hit;
+        syncCursor(p);
+        render();
+      }
+
+      function selectWindow(w) {
+        if (!w) return;
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        const x = Math.max(0, Math.min(W - 8, w.x));
+        const y = Math.max(0, Math.min(H - 8, w.y));
+        const x2 = Math.max(x + 8, Math.min(W, w.x + w.w));
+        const y2 = Math.max(y + 8, Math.min(H, w.y + w.h));
+        state.sel = { x, y, w: x2 - x, h: y2 - y };
+        rememberSel(state.sel);
+        state.hoverWin = null;
+        state.annos = [];
+        state.redo = [];
+        state.preview = null;
+        state.drag = null;
+        hint.style.display = 'none';
+        placeToolbar();
+        placeSizeTip();
+        render();
+      }
+
+      async function loadWindowRects() {
+        if (mode !== 'capture' && mode !== 'select') return;
+        if (!window.api || !window.api.overlayWindows) return;
+        try {
+          const r = await window.api.overlayWindows();
+          winRects = (r && r.windows) || [];
+        } catch (_) {
+          winRects = [];
+        }
+        if (winRects.length && !state.sel) {
+          hint.textContent = mode === 'select'
+            ? '点击窗口选中 · 拖动框选录制区域 · , / . 回看 · Enter 确认'
+            : '点击窗口选中 · 拖动框选区域 · , / . 回看 · Enter 完成';
+        }
+      }
+
+      async function startScroll() {
+        if (!state.sel || mode !== 'capture' || shotFailed) return;
+        const sel = state.sel;
+        if (sel.w < 40 || sel.h < 30) return;
+        closeTextInput();
+        hideCtxMenu();
+        hideLoupe();
+        hint.style.display = 'block';
+        hint.textContent = '正在准备滚动截图…';
+        try {
+          const r = await window.api.scrollStart({
+            rect: {
+              nx: sel.x / window.innerWidth,
+              ny: sel.y / window.innerHeight,
+              nw: sel.w / window.innerWidth,
+              nh: sel.h / window.innerHeight,
+            },
+          });
+          if (r && r.ok === false) hint.textContent = '滚动截图启动失败：' + (r.error || '未知错误');
+        } catch (e) {
+          hint.textContent = '滚动截图启动失败：' + ((e && e.message) || e);
+        }
+      }
+
+      function buildOutput() {
+        const sel = state.sel;
+        const kx = sx();
+        const ky = sy();
+        const sw = Math.max(1, Math.round(sel.w * kx));
+        const sh = Math.max(1, Math.round(sel.h * ky));
+        const out = document.createElement('canvas');
+        out.width = sw;
+        out.height = sh;
+        const c = out.getContext('2d');
+        if (bg.naturalWidth) c.drawImage(bg, sel.x * kx, sel.y * ky, sel.w * kx, sel.h * ky, 0, 0, sw, sh);
+        c.save();
+        c.scale(kx, ky);
+        state.annos.forEach((a) => drawAnno(c, a));
+        c.restore();
+        return { dataUrl: out.toDataURL('image/png'), width: sw, height: sh };
+      }
+
+      /* 归档：在“更多”里展开目标列表，点一下直接把当前截图挂到分类或桌面格子里 */
+      async function openArchiveList() {
+        const box = document.getElementById('archiveList');
+        box.classList.add('open');
+        while (box.firstChild) box.removeChild(box.firstChild);
+        const line = (txt) => {
+          const d = document.createElement('div');
+          d.className = 'tb-mi dim';
+          d.textContent = txt;
+          box.appendChild(d);
+        };
+        line('读取分类…');
+        let data = { categories: [], boards: [] };
+        try {
+          const r = await window.api.archiveTargets();
+          if (r && r.ok) data = r;
+          else if (r && r.error) return (box.textContent = '读取失败：' + r.error);
+        } catch (e) {
+          return (box.textContent = '读取失败：' + ((e && e.message) || e));
+        }
+        while (box.firstChild) box.removeChild(box.firstChild);
+        const item = (kind, id, label, count) => {
+          const b = document.createElement('button');
+          b.className = 'tb-mi';
+          b.dataset.arch = kind;
+          b.dataset.id = String(id);
+          const t = document.createElement('span');
+          t.textContent = label;
+          b.appendChild(t);
+          if (count != null) {
+            const n = document.createElement('span');
+            n.className = 'n';
+            n.textContent = String(count);
+            b.appendChild(n);
+          }
+          box.appendChild(b);
+        };
+        const cats = (data.categories || []).slice(0, 10);
+        const brds = (data.boards || []).slice(0, 10);
+        if (!cats.length && !brds.length) return line('还没有分类或格子，先去主界面建一个');
+        if (cats.length) {
+          line('分类');
+          cats.forEach((c) => item('cat', c.id, c.path || c.name, c.count));
+        }
+        if (brds.length) {
+          line('桌面格子');
+          brds.forEach((b) => item('board', b.id, b.name, b.count));
+        }
+      }
+
+      function act(kind, extra) {
+        if (!state.sel || shotFailed) return;
+        closeTextInput();
+        const payload = buildOutput();
+        payload.rect = {
+          nx: state.sel.x / window.innerWidth,
+          ny: state.sel.y / window.innerHeight,
+          nw: state.sel.w / window.innerWidth,
+          nh: state.sel.h / window.innerHeight,
+          w: state.sel.w,
+          h: state.sel.h,
+        };
+        payload.action = kind;
+        if (extra) Object.assign(payload, extra);
+        window.api.overlayAction(payload).catch((e) => console.error('ACT_FAIL', e && e.message));
+      }
+
+      const ocrPanel = document.getElementById('ocrPanel');
+      const ocrText = document.getElementById('ocrText');
+      const ocrStatus = document.getElementById('ocrStatus');
+      const ocrMeta = document.getElementById('ocrMeta');
+
+      function placeOcrPanel() {
+        const sel = state.sel;
+        const w = 360;
+        const gap = 12;
+        const right = sel ? sel.x + sel.w + gap : window.innerWidth - w - 24;
+        const left = right + w + 24 > window.innerWidth ? (sel ? Math.max(12, sel.x - w - gap) : 24) : right;
+        ocrPanel.style.left = Math.round(left) + 'px';
+        ocrPanel.style.top = Math.round(sel ? Math.max(12, sel.y) : 80) + 'px';
+      }
+
+      async function runOcrPanel() {
+        if (!state.sel) return;
+        closeTextInput();
+        hideLoupe();
+        hideCtxMenu();
+        placeOcrPanel();
+        ocrPanel.classList.remove('hide');
+        ocrStatus.textContent = '识别中…';
+        ocrMeta.textContent = '';
+        ocrText.value = '';
+        const payload = buildOutput();
+        payload.action = 'ocr';
+        payload.rect = {
+          nx: state.sel.x / window.innerWidth,
+          ny: state.sel.y / window.innerHeight,
+          nw: state.sel.w / window.innerWidth,
+          nh: state.sel.h / window.innerHeight,
+          w: state.sel.w,
+          h: state.sel.h,
+        };
+        try {
+          const r = await window.api.overlayAction(payload);
+          if (r && r.ok && r.text) {
+            ocrText.value = r.text;
+            ocrStatus.textContent = '识别完成';
+            ocrMeta.textContent = `${r.text.length} 个字符 · ${r.ms || 0} ms`;
+          } else {
+            ocrStatus.textContent = '没有识别到文字';
+            ocrMeta.textContent = (r && (r.error || r.detail)) || '换一块文字更清晰的区域再试';
+          }
+        } catch (e) {
+          ocrStatus.textContent = '识别失败';
+          ocrMeta.textContent = (e && e.message) || String(e);
+        }
+      }
+
+      document.getElementById('ocrClose').addEventListener('click', () => {
+        ocrPanel.classList.add('hide');
+      });
+      document.getElementById('ocrCopy').addEventListener('click', async () => {
+        const txt = ocrText.value || '';
+        if (!txt) return;
+        try {
+          await navigator.clipboard.writeText(txt);
+          ocrMeta.textContent = '已复制到剪贴板';
+        } catch (_) {
+          ocrText.select();
+          document.execCommand('copy');
+          ocrMeta.textContent = '已复制到剪贴板';
+        }
+      });
+
+      // 只是"框选录制范围"的模式下，不该出现"录这块区域"按钮
+      if (mode === 'select') {
+        const rb = document.getElementById('tbRecord');
+        if (rb) rb.style.display = 'none';
+        const sb = document.getElementById('tbScroll');
+        if (sb) sb.style.display = 'none';
+        const mi = document.querySelector('#ctxMenu [data-act="scroll"]');
+        if (mi) mi.style.display = 'none';
+      }
+
+      function recordSel() {
+        if (!state.sel || state.sel.w < 40 || state.sel.h < 30) return;
+        act('record');
+      }
+
+      function cancel() {
+        window.api.overlayCancel();
+      }
+
+      function toggleTool(t) { return state.tool === t ? null : t; }
+
+      /* ---------------- 选区历史：手滑了不用重截 ----------------
+         Snipaste 用 , / . 在历史选区之间来回翻。这里同样保留最近 12 个，
+         切换时清掉标注——标注坐标是相对选区的，跨选区搬过去只会错位。 */
+      const SEL_HISTORY_MAX = 12;
+      const selHistory = [];
+      let selHistoryAt = -1;
+
+      function rememberSel(sel) {
+        if (!sel || sel.w < 6 || sel.h < 6) return;
+        const last = selHistory[selHistory.length - 1];
+        const same = last && Math.abs(last.x - sel.x) < 1 && Math.abs(last.y - sel.y) < 1 &&
+          Math.abs(last.w - sel.w) < 1 && Math.abs(last.h - sel.h) < 1;
+        if (!same) {
+          selHistory.push({ x: sel.x, y: sel.y, w: sel.w, h: sel.h });
+          if (selHistory.length > SEL_HISTORY_MAX) selHistory.shift();
+        }
+        selHistoryAt = selHistory.length - 1;
+      }
+
+      function cycleSel(dir) {
+        if (!selHistory.length) return false;
+        const next = Math.max(0, Math.min(selHistory.length - 1, selHistoryAt + dir));
+        if (next === selHistoryAt) return false;
+        selHistoryAt = next;
+        const h = selHistory[next];
+        state.sel = { x: h.x, y: h.y, w: h.w, h: h.h };
+        state.annos = [];
+        state.redo = [];
+        state.preview = null;
+        state.active = -1;
+        hint.style.display = 'block';
+        hint.textContent = `选区历史 ${next + 1}/${selHistory.length} · , 上一个 · . 下一个`;
+        placeToolbar();
+        placeSizeTip();
+        render();
+        updateUndoState();
+        return true;
+      }
 
       window.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') invoke('close_overlay');
-        if (e.key === 'Enter') confirm();
-      });
-      window.addEventListener('resize', fit);
-
-      (async () => {
-        try {
-          const r = await invoke('grab_screen');
-          img.src = r.data_url;
-          ready = true;
-        } catch (e) {
-          hint.textContent = '抓屏失败：' + e;
+        if (textOpen) return;
+        if (mode === 'capture' && (e.key === ',' || e.key === '<' || e.key === '.' || e.key === '>')) {
+          const dir = e.key === ',' || e.key === '<' ? -1 : 1;
+          if (cycleSel(dir)) { e.preventDefault(); return; }
         }
-        fit();
-      })();
+        if (e.key === 'Escape' && !ctxMenu.classList.contains('hide')) {
+          hideCtxMenu();
+          return;
+        }
+        if (e.key === 'Escape') {
+          if (!ocrPanel.classList.contains('hide')) {
+            ocrPanel.classList.add('hide');
+            return;
+          }
+          if (state.sel) {
+            state.sel = null;
+            state.annos = [];
+            state.preview = null;
+            toolbar.classList.add('hide');
+            sizeTip.style.display = 'none';
+            hint.style.display = 'block';
+            render();
+          } else {
+            cancel();
+          }
+          return;
+        }
+        if ((e.key === 'Delete' || e.key === 'Backspace') && state.active >= 0 && mode === 'capture') {
+          state.annos.splice(state.active, 1);
+          state.active = -1;
+          state.redo = [];
+          render();
+          updateUndoState();
+          e.preventDefault();
+          return;
+        }
+        if (e.key === 'Enter') {
+          if (mode === 'select') {
+            if (state.sel) act('select');
+          } else if (state.sel) act('done');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+          if (state.annos.length) {
+            state.redo.push(state.annos.pop());
+            render();
+            updateUndoState();
+          }
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
+          if (state.sel) runOcrPanel();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          if (state.sel) act('save');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+          if (state.sel) act('done');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+          if (state.sel && mode !== 'select') recordSel();
+          return;
+        }
+        const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+        if (arrows[e.key] && state.sel) {
+          const step = e.shiftKey ? 10 : 1;
+          state.sel.x += arrows[e.key][0] * step;
+          state.sel.y += arrows[e.key][1] * step;
+          render();
+          placeToolbar();
+          placeSizeTip();
+          return;
+        }
+        const map = { r: 'rect', e: 'ellipse', a: 'arrow', p: 'pen', m: 'mosaic', t: 'text', n: 'num' };
+        const key = e.key.toLowerCase();
+        if (map[key] && !e.ctrlKey && !e.metaKey) {
+          state.tool = toggleTool(map[key]);
+          state.active = -1;
+          toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+          syncCursor();
+          if (state.tool) closeTextInput();
+          syncAnnoBar();
+        }
+      });
+
+      function showShotError(msg) {
+        shotFailed = true;
+        document.body.classList.remove('loading');
+        // 底图都没有，框选出来的只会是透明图：把选区、标注和工具栏一起收掉
+        state.sel = null;
+        state.annos = [];
+        state.preview = null;
+        toolbar.classList.add('hide');
+        sizeTip.style.display = 'none';
+        hint.style.display = 'block';
+        hint.textContent = '底图没有取到，按 Esc 退出后重新截图';
+        cv.style.cursor = 'default';
+        render();
+        let box = document.getElementById('shotErr');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'shotErr';
+          box.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-width:70%;padding:14px 18px;border-radius:12px;background:rgba(20,24,32,.92);color:#ffd7d7;font:13px/1.6 "Microsoft YaHei UI",sans-serif;border:1px solid rgba(255,120,120,.35);z-index:99';
+          document.body.appendChild(box);
+        }
+        box.textContent = '底图没能显示：' + msg;
+      }
+
+      let shotTried = 0;
+      let shotFailed = false;
+      let shotApplied = false;
+      function applyShot(payload) {
+        const p = (payload && payload.path) || '';
+        const url = (payload && payload.url) || '';
+        const errMsg = (payload && payload.error) || '';
+        if (!p && !url) {
+          // 抓屏失败：明确告诉用户，而不是留一块可以继续框选的黑屏
+          if (errMsg && !shotApplied) showShotError(errMsg);
+          if (window.api && window.api.overlayReady) window.api.overlayReady();
+          return;
+        }
+        shotApplied = true;
+        shotFailed = false;
+        // 图到了：撤掉载入态、恢复显示、把 canvas 背景清成透明（它是叠在 img 上面的那一层）
+        document.body.classList.remove('loading');
+        cv.style.background = 'transparent';
+        cv.style.cursor = 'crosshair';
+        bg.style.display = 'block';
+        shotW = Number(payload.sw || payload.shotW) || 0;
+        shotH = Number(payload.sh || payload.shotH) || 0;
+        shotSrc = payload.src || 'native';
+        if (window.__paintCapInfo) window.__paintCapInfo();
+
+        bg.onload = () => {
+          fitCanvas();
+          placeSizeTip();
+          hint.textContent = mode === 'select'
+            ? '点击窗口选中 · 拖动框选录制区域 · Enter 确认 · Esc 取消'
+            : '点击窗口选中 · 拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消';
+          hint.style.display = 'block';
+          loadWindowRects();
+          const err = document.getElementById('shotErr');
+          if (err) err.remove();
+          if (window.api && window.api.overlayReady) window.api.overlayReady();
+        };
+        // 走自定义协议；协议失败再退 base64 data URL；两步都失败就把错误画在屏幕上，不再静默黑屏
+        bg.onerror = async () => {
+          shotTried += 1;
+          if (shotTried === 1 && window.api && window.api.overlayImageData) {
+            try {
+              const r = await window.api.overlayImageData();
+              if (r && r.ok && r.dataUrl) {
+                bg.src = r.dataUrl;
+                return;
+              }
+            } catch (_) {}
+          }
+          showShotError(`协议与 data URL 都失败（src=${bg.currentSrc || bg.src}）`);
+          if (window.api && window.api.overlayReady) window.api.overlayReady();
+        };
+        if (payload.dataUrl) {
+          bg.src = payload.dataUrl;
+          return;
+        }
+        bg.src = url || ('file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/^\/+/, ''));
+      }
+
+      // 主进程先把窗口建好并加载本页，抓屏完成后通过 IPC 把图推过来（省掉"抓完再建窗"的等待）
+      if (window.api && window.api.on) window.api.on('overlay:image', applyShot);
+      // 推送有可能早于本页监听（Windows 抓屏比建窗快），所以再主动拉一次，谁先到算谁
+      if (window.api && window.api.overlayPull) {
+        window.api.overlayPull().then((r) => {
+          if (r && r.ok) applyShot({ path: r.path, sh: r.sh, sw: r.sw, src: r.src, url: r.url, dataUrl: r.dataUrl });
+          else if (r && r.error) applyShot({ error: r.error });
+        }).catch(() => {});
+      }
+
+      function boot() {
+        if (imgPath) {
+          applyShot({ path: imgPath, sw: shotW, sh: shotH, src: shotSrc });
+        } else {
+          // 等图推过来的这段时间只显示底色；图到了由 applyShot 撤掉。
+          // 不要再"40ms 就先 show"——那会在慢抓屏时先亮一块黑底，正是偶发黑屏的来源。
+          document.body.classList.add('loading');
+          bg.style.display = 'none';
+          setTimeout(() => {
+            if (!shotApplied && !shotFailed) {
+              showShotError('抓屏超时：6 秒内没有收到屏幕画面，请重试');
+            }
+            if (window.api && window.api.overlayReady) window.api.overlayReady();
+          }, 6000);
+        }
+        if (mode === 'select') {
+          hint.textContent = '拖动框选录制区域 · Enter 确认 · Esc 取消';
+          toolbar.querySelectorAll('[data-tool]').forEach((b) => (b.style.display = 'none'));
+        }
+        fitCanvas();
+        updateUndoState();
+      }
+
+      // 捕获模式下双击留给"改文字"；选区域模式（录屏）双击仍然是确认
+      cv.addEventListener('dblclick', () => {
+        if (mode === 'select' && state.sel) act('select');
+      });
+
+      window.addEventListener('resize', () => {
+        fitCanvas();
+        placeToolbar();
+        placeSizeTip();
+      });
+
+      boot();
     </script>
   </body>
 </html>

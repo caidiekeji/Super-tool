@@ -1,177 +1,248 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use image::RgbaImage;
-use std::sync::Mutex;
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    Manager, WebviewUrl, WebviewWindowBuilder,
-};
+mod capture;
+mod clipboard;
+mod overlay;
+mod paths;
+mod pin;
+mod store;
+
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-/// 最近一次抓屏的原始像素（物理像素）。裁切都基于它，绝不重新抓屏，避免"二次截图"糊掉。
-struct Capture {
-    img: RgbaImage,
-    logical_w: f64,
-    logical_h: f64,
+use capture::DisplayShot;
+use store::{Config, Store};
+
+pub struct AppState {
+    pub store: Arc<Mutex<Store>>,
+    pub shots: Mutex<Vec<DisplayShot>>,
+    pub pin_seq: AtomicUsize,
 }
 
-struct AppState(Mutex<Option<Capture>>);
+/* ------------------------------ 基础信息 ------------------------------ */
 
-fn show_main(app: &tauri::AppHandle) {
+#[tauri::command]
+fn app_info() -> Value {
+    json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "runtime": "tauri",
+        "dataDir": paths::data_dir().to_string_lossy(),
+    })
+}
+
+#[tauri::command]
+fn config_get(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(s) => json!({ "ok": true, "config": s.config() }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn config_set(state: State<'_, AppState>, config: Config) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => {
+            s.set_config(config);
+            json!({ "ok": true })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/* ------------------------------ 剪贴板 ------------------------------ */
+
+#[tauri::command]
+fn clip_list(state: State<'_, AppState>, query: Option<String>, limit: Option<usize>) -> Value {
+    let q = query.unwrap_or_default();
+    let n = limit.unwrap_or(200);
+    match state.store.lock() {
+        Ok(s) => json!({ "ok": true, "items": s.clips(&q, n) }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn clip_copy(state: State<'_, AppState>, id: u64) -> Value {
+    let clip = state.store.lock().ok().and_then(|s| s.clip_by_id(id));
+    match clip {
+        Some(c) => match clipboard::restore(&c) {
+            Ok(_) => json!({ "ok": true }),
+            Err(e) => json!({ "ok": false, "error": e }),
+        },
+        None => json!({ "ok": false, "error": "记录不存在" }),
+    }
+}
+
+#[tauri::command]
+fn clip_remove(state: State<'_, AppState>, ids: Vec<u64>) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => {
+            s.remove_clips(&ids);
+            json!({ "ok": true })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn clip_clear(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => {
+            let removed = s.clear_clips();
+            json!({ "ok": true, "removed": removed })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn clip_status(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(s) => json!({
+            "ok": true,
+            "status": {
+                "watching": s.db.config.clip_watch,
+                "count": s.db.clips.len(),
+                "retentionDays": s.db.config.retention_days,
+            }
+        }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/* ------------------------------ 截图 ------------------------------ */
+
+#[tauri::command]
+fn shot_list(state: State<'_, AppState>, query: Option<String>, limit: Option<usize>) -> Value {
+    let q = query.unwrap_or_default();
+    let n = limit.unwrap_or(120);
+    match state.store.lock() {
+        Ok(s) => json!({ "ok": true, "items": s.shots(&q, n) }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn shot_remove(state: State<'_, AppState>, ids: Vec<String>) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => {
+            s.remove_shots(&ids);
+            json!({ "ok": true })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn shot_copy(state: State<'_, AppState>, id: String) -> Value {
+    let shot = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.db.shots.iter().find(|x| x.id == id).cloned());
+    let Some(shot) = shot else {
+        return json!({ "ok": false, "error": "截图不存在" });
+    };
+    match image::open(&shot.path) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+            match arboard::Clipboard::new().and_then(|mut cb| {
+                cb.set_image(arboard::ImageData {
+                    width: w,
+                    height: h,
+                    bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                })
+            }) {
+                Ok(_) => json!({ "ok": true }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn shot_reveal(path: String) -> Value {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        cmd.arg(format!("/select,{}", path));
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+    }
+    json!({ "ok": true })
+}
+
+/* ------------------------------ 窗口/导航 ------------------------------ */
+
+#[tauri::command]
+fn open_main(app: AppHandle, view: Option<String>) -> Value {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
-}
-
-#[derive(serde::Serialize)]
-struct GrabResult {
-    data_url: String,
-    width: u32,
-    height: u32,
-    logical_width: f64,
-    logical_height: f64,
+    if let Some(v) = view {
+        let _ = app.emit("nav:go", v);
+    }
+    json!({ "ok": true })
 }
 
 #[tauri::command]
-async fn grab_screen(state: tauri::State<'_, AppState>) -> Result<GrabResult, String> {
-    let (img, logical_w, logical_h) = tauri::async_runtime::spawn_blocking(|| {
-        let screens = screenshots::Screen::all().map_err(|e| format!("枚举屏幕失败: {e}"))?;
-        let screen = screens.into_iter().next().ok_or("没有找到可捕获的屏幕")?;
-        let lw = screen.display_info.width as f64 / screen.display_info.scale_factor as f64;
-        let lh = screen.display_info.height as f64 / screen.display_info.scale_factor as f64;
-        let img = screen.capture().map_err(|e| format!("抓屏失败: {e}"))?;
-        Ok::<_, String>((img, lw, lh))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    let mut buf: Vec<u8> = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
-    let data_url = format!("data:image/png;base64,{}", STANDARD.encode(&buf));
-    let (w, h) = (img.width(), img.height());
-
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    *guard = Some(Capture { img, logical_w, logical_h });
-
-    Ok(GrabResult { data_url, width: w, height: h, logical_width: logical_w, logical_height: logical_h })
-}
-
-#[derive(serde::Serialize)]
-struct SaveResult {
-    path: String,
-    width: u32,
-    height: u32,
-}
-
-#[tauri::command]
-async fn crop_save(
-    state: tauri::State<'_, AppState>,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    save: bool,
-) -> Result<SaveResult, String> {
-    let (cropped, _) = {
-        let guard = state.0.lock().map_err(|e| e.to_string())?;
-        let cap = guard.as_ref().ok_or("没有可用的抓屏数据")?;
-        let sx = (cap.img.width() as f64 / cap.logical_w).max(0.0001);
-        let sy = (cap.img.height() as f64 / cap.logical_h).max(0.0001);
-        let px = ((x * sx).round() as u32).min(cap.img.width().saturating_sub(1));
-        let py = ((y * sy).round() as u32).min(cap.img.height().saturating_sub(1));
-        let pw = ((w * sx).round() as u32).max(1).min(cap.img.width() - px);
-        let ph = ((h * sy).round() as u32).max(1).min(cap.img.height() - py);
-        let sub = image::imageops::crop_imm(&cap.img, px, py, pw, ph).to_image();
-        (sub, ())
-    };
-
-    // 写剪贴板
-    if let Ok(mut cb) = arboard::Clipboard::new() {
-        let _ = cb.set_image(arboard::ImageData {
-            width: cropped.width() as usize,
-            height: cropped.height() as usize,
-            bytes: std::borrow::Cow::Borrowed(cropped.as_raw()),
-        });
+fn hide_main(app: AppHandle) -> Value {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
     }
-
-    let mut path = String::new();
-    if save {
-        let dir = dirs_pictures().join("DeskFlow");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let file = dir.join(format!("Shot-{stamp}.png"));
-        cropped.save(&file).map_err(|e| e.to_string())?;
-        path = file.to_string_lossy().to_string();
-    }
-
-    Ok(SaveResult { path, width: cropped.width(), height: cropped.height() })
-}
-
-fn dirs_pictures() -> std::path::PathBuf {
-    std::env::var("USERPROFILE")
-        .map(|p| std::path::PathBuf::from(p).join("Pictures"))
-        .unwrap_or_else(|_| std::env::temp_dir())
-}
-
-fn open_overlay(app: &tauri::AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("overlay") {
-        let _ = w.close();
-    }
-    let (w, h) = {
-        let screens = screenshots::Screen::all().map_err(|e| format!("枚举屏幕失败: {e}"))?;
-        let s = screens.into_iter().next().ok_or("没有可捕获的屏幕")?;
-        (
-            s.display_info.width as f64 / s.display_info.scale_factor as f64,
-            s.display_info.height as f64 / s.display_info.scale_factor as f64,
-        )
-    };
-    WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
-        .title("DeskFlow 截图")
-        .inner_size(w, h)
-        .position(0.0, 0.0)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
-async fn close_overlay(app: tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("overlay") {
-        let _ = w.close();
-    }
+    json!({ "ok": true })
 }
 
 fn main() {
     tauri::Builder::default()
-        .manage(AppState(Mutex::new(None)))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        let _ = open_overlay(app);
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if shortcut.key == Code::KeyA && shortcut.mods.contains(Modifiers::CONTROL) && shortcut.mods.contains(Modifiers::ALT) {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = overlay::overlay_start(app, None).await;
+                        });
+                    } else if shortcut.key == Code::KeyV && shortcut.mods.contains(Modifiers::CONTROL) && shortcut.mods.contains(Modifiers::ALT) {
+                        let _ = open_main(app.clone(), Some("clipboard".into()));
                     }
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![grab_screen, crop_save, close_overlay])
         .setup(|app| {
-            let open_item = MenuItem::with_id(app, "open", "打开 DeskFlow", true, None::<&str>)?;
-            let shot_item = MenuItem::with_id(app, "shot", "区域截图（Ctrl+Shift+A）", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &shot_item, &quit_item])?;
+            let st = AppState {
+                store: Arc::new(Mutex::new(Store::load())),
+                shots: Mutex::new(Vec::new()),
+                pin_seq: AtomicUsize::new(0),
+            };
+            let shared = Arc::clone(&st.store);
+            app.manage(st);
+            clipboard::start(app.handle().clone(), shared);
 
+            // 托盘
+            let open_item = MenuItem::with_id(app, "open", "打开 DeskFlow", true, None::<&str>)?;
+            let shot_item = MenuItem::with_id(app, "shot", "区域截图（Ctrl+Alt+A）", true, None::<&str>)?;
+            let clip_item = MenuItem::with_id(app, "clipboard", "剪贴板历史", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item, &shot_item, &clip_item, &quit_item])?;
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             TrayIconBuilder::new()
                 .icon(icon)
@@ -179,18 +250,28 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => show_main(app),
+                    "open" => {
+                        let _ = open_main(app.clone(), None);
+                    }
+                    "clipboard" => {
+                        let _ = open_main(app.clone(), Some("clipboard".into()));
+                    }
                     "shot" => {
-                        let _ = open_overlay(app);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = overlay::overlay_start(app, None).await;
+                        });
                     }
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
 
-            let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyA);
-            app.global_shortcut().register(shortcut)?;
-
+            // 全局热键
+            let sc_shot = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyA);
+            let sc_clip = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
+            let _ = app.global_shortcut().register(sc_shot);
+            let _ = app.global_shortcut().register(sc_clip);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -201,6 +282,38 @@ fn main() {
                 }
             }
         })
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            config_get,
+            config_set,
+            clip_list,
+            clip_copy,
+            clip_remove,
+            clip_clear,
+            clip_status,
+            shot_list,
+            shot_remove,
+            shot_copy,
+            shot_reveal,
+            open_main,
+            hide_main,
+            overlay::overlay_start,
+            overlay::overlay_pull,
+            overlay::overlay_image_data,
+            overlay::overlay_action,
+            overlay::overlay_cancel,
+            overlay::overlay_windows,
+            overlay::overlay_elements,
+            overlay::overlay_ready,
+            overlay::archive_targets,
+            overlay::scroll_start,
+            pin::pin_zoom,
+            pin::pin_close,
+            pin::pin_copy,
+            pin::pin_copy_text,
+            pin::pin_toggle_through,
+            pin::pin_set_always_on_top,
+        ])
         .run(tauri::generate_context!())
-        .expect("error while running DeskFlow");
+        .expect("DeskFlow 启动失败");
 }

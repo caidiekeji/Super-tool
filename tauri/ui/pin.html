@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <title>钉图 · DeskFlow</title>
+    <style>
+      :root {
+        --ink: #eef3fb;
+        --ink-dim: rgba(238, 243, 251, 0.66);
+        --surface: rgba(16, 21, 30, 0.86);
+        --line: rgba(255, 255, 255, 0.14);
+        --accent: #3b82f6;
+        --radius: 10px;
+        --fast: 120ms;
+      }
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+      body { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; }
+      #wrap {
+        position: relative; width: 100%; height: 100%; border-radius: var(--radius); overflow: hidden;
+        box-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.10);
+        background: transparent;
+      }
+      #img { width: 100%; height: 100%; object-fit: fill; display: block; -webkit-user-drag: none; }
+      .drag { position: absolute; inset: 0; -webkit-app-region: drag; cursor: move; }
+      .tools {
+        position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; opacity: 0;
+        transform: translateY(-2px);
+        transition: opacity var(--fast) ease, transform var(--fast) ease;
+        -webkit-app-region: no-drag;
+      }
+      body:hover .tools { opacity: 1; transform: translateY(0); }
+      .tools button {
+        height: 26px; padding: 0 9px; font-size: 11.5px; color: var(--ink); cursor: pointer;
+        background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
+        backdrop-filter: blur(8px); transition: background var(--fast) ease, border-color var(--fast) ease;
+      }
+      .tools button:hover { background: rgba(59, 130, 246, 0.92); border-color: transparent; }
+      .tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      #text {
+        display: none; position: absolute; inset: 0; padding: 10px 12px 26px;
+        font-size: 13.5px; line-height: 1.65; color: #eef3fb; overflow: auto;
+        white-space: pre-wrap; word-break: break-word; background: rgba(16, 21, 30, 0.94);
+        box-sizing: border-box; user-select: text;
+      }
+      body.kind-text #img, body.kind-text .drag { display: none; }
+      body.kind-text #text { display: block; }
+      /* 文字贴图预留顶部一条给工具栏，避免悬停时挡住第一行 */
+      body.kind-text #text { padding-top: 34px; }
+      body.kind-text #wrap { box-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.14); }
+      #badge {
+        position: absolute; left: 6px; bottom: 6px; font: 11px/1.2 "Cascadia Mono", Consolas, monospace;
+        color: var(--ink-dim); background: var(--surface); padding: 3px 8px; border-radius: 999px;
+        border: 1px solid var(--line); opacity: 0; transition: opacity var(--fast) ease;
+      }
+      body:hover #badge { opacity: 1; }
+      @media (prefers-reduced-motion: reduce) { .tools, #badge { transition: none; } }
+    </style>
+    <script src="api-shim.js"></script>
+</head>
+  <body>
+    <div id="wrap">
+      <img id="img" alt="钉图" />
+      <div id="text"></div>
+      <div class="drag"></div>
+      <div class="tools">
+        <button id="btnRotate" title="旋转 90°（快捷键 2）">旋转</button>
+        <button id="btnFlip" title="水平翻转（快捷键 3）">翻转</button>
+        <button id="btnThrough" title="开启后鼠标点击会穿透到下面的窗口">穿透</button>
+        <button id="btnTop" title="切换窗口层级">置顶</button>
+        <button id="btnCopy" title="把这张图放回剪贴板">复制</button>
+        <button id="btnClose" title="关闭（Esc）">关闭</button>
+      </div>
+      <span id="badge"></span>
+    </div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const src = params.get('src') || '';
+      let baseW = Number(params.get('w')) || 0;
+      let baseH = Number(params.get('h')) || 0;
+      const PIN_HK = params.get('hk') || document.body.dataset.pinHk || 'Alt+W';
+      const img = document.getElementById('img');
+      const badge = document.getElementById('badge');
+      const textBox = document.getElementById('text');
+      const kind = params.get('kind') === 'text' ? 'text' : 'image';
+      const rawText = params.get('text') ? decodeURIComponent(params.get('text')) : '';
+      if (kind === 'text') document.body.classList.add('kind-text');
+      if (kind === 'text') textBox.textContent = rawText;
+      else img.src = (window.__assetUrl && window.__assetUrl(src)) ? window.__assetUrl(src) : ('file:///' + encodeURI(src.replace(/\\/g, '/')).replace(/^\/+/, ''));
+
+      let through = false;
+      let onTop = true;
+      let zoom = 1;
+      let flipX = 0;
+
+      function paintBadge() {
+        const extra = through ? ` · 已穿透（点顶部按钮或按 ${PIN_HK} 取消）` : '';
+        if (kind === 'text') {
+          badge.textContent = '文字 · ' + rawText.length + ' 字' + extra;
+          return;
+        }
+        badge.textContent = Math.round(zoom * 100) + '% · ' + baseW + '×' + baseH + extra;
+      }
+
+      document.getElementById('btnThrough').addEventListener('click', async () => {
+        through = !through;
+        await window.api.pinToggleThrough(through);
+        paintBadge();
+      });
+      document.getElementById('btnTop').addEventListener('click', async () => {
+        onTop = !onTop;
+        await window.api.pinSetAlwaysOnTop(onTop);
+        document.getElementById('btnTop').textContent = onTop ? '置顶' : '浮层';
+      });
+      document.getElementById('btnCopy').addEventListener('click', () => {
+        if (kind === 'text') return window.api.pinCopyText(rawText);
+        return window.api.pinCopy(src);
+      });
+
+      /* 旋转：把像素真的转过去再换窗口尺寸，而不是 CSS 转一下把画面裁掉 */
+      async function rotate90() {
+        if (kind === 'text') return;
+        const nw = img.naturalWidth;
+        const nh = img.naturalHeight;
+        if (!nw || !nh) return;
+        /* 按原始像素转，避免"每转一次掉一档清晰度"；转完只调窗口，保持屏幕上大小不跳 */
+        const dispW = window.innerWidth;
+        const dispH = window.innerHeight;
+        const c = document.createElement('canvas');
+        c.width = nh;
+        c.height = nw;
+        const g = c.getContext('2d');
+        g.translate(c.width / 2, c.height / 2);
+        g.rotate(Math.PI / 2);
+        g.drawImage(img, -nw / 2, -nh / 2);
+        baseW = c.width;
+        baseH = c.height;
+        flipX = 0;
+        img.style.transform = '';
+        img.src = c.toDataURL('image/png');
+        await new Promise((r) => { if (img.complete) r(); else img.addEventListener('load', r, { once: true }); });
+        zoom = Math.min(4, Math.max(0.25, Math.round((dispH / baseW) * 100) / 100));
+        await window.api.pinZoom({ zoom, baseW, baseH });
+        paintBadge();
+      }
+
+      function flipH() {
+        if (kind === 'text') return;
+        flipX = flipX ? 0 : 1;
+        img.style.transform = flipX ? 'scaleX(-1)' : '';
+      }
+
+      document.getElementById('btnRotate').addEventListener('click', rotate90);
+      document.getElementById('btnFlip').addEventListener('click', flipH);
+      document.getElementById('btnClose').addEventListener('click', () => window.api.pinClose());
+      // 主进程切的穿透状态要回显，否则用户不知道现在点不动是正常的
+      if (window.api && window.api.on) {
+        window.api.on('pin:through', (v) => {
+          through = !!v;
+          paintBadge();
+        });
+      }
+
+      /* 滚轮缩放：改窗口大小而不是拉伸画面，保持 1:1 像素，放大后不糊 */
+      window.addEventListener('wheel', async (e) => {
+        if (!baseW || !baseH) return;
+        e.preventDefault();
+        const step = e.deltaY > 0 ? 0.9 : 1.1;
+        const next = Math.min(4, Math.max(0.25, Math.round(zoom * step * 100) / 100));
+        if (next === zoom) return;
+        zoom = next;
+        await window.api.pinZoom({ zoom, baseW, baseH });
+        paintBadge();
+      }, { passive: false });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.api.pinClose();
+        // 和 Snipaste 的习惯对齐：数字键 2 旋转、3 翻转
+        if (e.key === '2') rotate90();
+        if (e.key === '3') flipH();
+      });
+
+      /* 文字贴图按内容自适应高度：渲染完量一次，再让主进程把窗口调到位 */
+      if (kind === 'text') {
+        requestAnimationFrame(() => {
+          const h = Math.min(560, Math.max(90, textBox.scrollHeight + 8));
+          window.api.pinZoom({ zoom: 1, baseW: baseW || 320, baseH: h });
+          paintBadge();
+        });
+      }
+      img.addEventListener('load', paintBadge);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,42 @@
+//! 路径约定：全部落在 %APPDATA%\DeskFlow 下，和 Electron 版保持同一套目录语义。
+
+use std::path::PathBuf;
+
+fn ensure(p: PathBuf) -> PathBuf {
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    ensure(base.join("DeskFlow"))
+}
+
+pub fn shots_dir() -> PathBuf {
+    ensure(data_dir().join("shots"))
+}
+
+pub fn clips_dir() -> PathBuf {
+    ensure(data_dir().join("clips"))
+}
+
+pub fn tmp_dir() -> PathBuf {
+    ensure(data_dir().join("tmp"))
+}
+
+pub fn pictures_dir() -> PathBuf {
+    let base = std::env::var("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    ensure(base.join("Pictures").join("DeskFlow"))
+}
+
+/// 毫秒时间戳（本地展示用得到，存库统一 UTC ms）
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
