@@ -3,7 +3,7 @@
 //!       asset 协议、存储条数、数据目录可写性。
 
 use serde_json::{json, Value};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::capture;
 use crate::paths;
@@ -67,7 +67,7 @@ fn h264_probe() -> Value {
 }
 
 #[tauri::command]
-pub fn diagnose(state: State<'_, AppState>) -> Value {
+pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
     let data_dir = paths::data_dir();
     let writable = {
         let probe = data_dir.join(".write-probe");
@@ -93,7 +93,7 @@ pub fn diagnose(state: State<'_, AppState>) -> Value {
         "dataWritable": writable,
         "os": os_info(),
         "media": h264_probe(),
-        "screens": capture::screens_info(),
+        "screens": capture::screens_info(&app),
         "hotkeys": hotkeys,
         "store": { "shots": shots, "clips": clips, "retentionDays": retention },
     })

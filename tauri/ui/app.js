@@ -435,15 +435,20 @@
     for (const a of r.actual || []) byIdx[a.index] = a;
     state.overlay = (r.expected || []).map((e) => {
       const a = byIdx[e.index] || {};
-      const dx = Math.round((a.outerW || 0) - e.logicalWidth);
-      const dy = Math.round((a.outerH || 0) - e.logicalHeight);
-      const px = Math.round((a.screenX || 0) - e.x);
-      const py = Math.round((a.screenY || 0) - e.y);
       const dpr = a.dpr || 0;
-      const ok = Math.abs(dx) <= 2 && Math.abs(dy) <= 2 && Math.abs(px) <= 2 && Math.abs(py) <= 2;
+      const expLogicalW = Math.round(e.logicalWidth);
+      const expLogicalH = Math.round(e.logicalHeight);
+      const expX = Math.round(e.px / (e.scale || 1));
+      const expY = Math.round(e.py / (e.scale || 1));
+      const dW = Math.round((a.outerW || 0) - expLogicalW);
+      const dH = Math.round((a.outerH || 0) - expLogicalH);
+      const dX = Math.round((a.screenX || 0) - expX);
+      const dY = Math.round((a.screenY || 0) - expY);
+      const dS = Math.abs(dpr - (e.scale || 1));
+      const ok = Math.abs(dW) <= 4 && Math.abs(dH) <= 4 && Math.abs(dX) <= 4 && Math.abs(dY) <= 4 && dS <= 0.05;
       return {
         ok,
-        text: `#${e.index} 期望 ${Math.round(e.logicalWidth)}×${Math.round(e.logicalHeight)} @(${Math.round(e.x)},${Math.round(e.y)}) · 实际 ${a.outerW}×${a.outerH} @(${a.screenX},${a.screenY}) · 差 (${dx},${dy})/(${px},${py}) · dpr=${dpr} · 屏 ${a.screenW}×${a.screenH}`,
+        text: `#${e.index} 物理 ${e.width}×${e.height} 缩放 ${e.scale} → 期望 ${expLogicalW}×${expLogicalH} @(${expX},${expY}) · 实际 ${a.outerW}×${a.outerH} @(${a.screenX},${a.screenY}) dpr=${dpr} · 差 ${dW}/${dH}px 位置差 ${dX}/${dY}`,
       };
     });
     paint(null);

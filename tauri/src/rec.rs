@@ -70,9 +70,9 @@ mod imp {
         }
     }
 
-    pub fn probe(secs: u64) -> Result<Value, String> {
+    pub fn probe(app: &tauri::AppHandle, secs: u64) -> Result<Value, String> {
         let monitor = Monitor::primary().map_err(|e| format!("拿不到主屏：{e}"))?;
-        let (w, h) = crate::capture::screens_info()
+        let (w, h) = crate::capture::screens_info(app)
             .first()
             .map(|s| (s.width, s.height))
             .ok_or_else(|| "枚举不到屏幕".to_string())?;
@@ -115,7 +115,7 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use serde_json::Value;
-    pub fn probe(_secs: u64) -> Result<Value, String> {
+    pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
         Err("录屏探针只支持 Windows".into())
     }
 }

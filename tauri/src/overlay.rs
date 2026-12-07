@@ -23,7 +23,8 @@ pub fn close_overlays(app: &AppHandle) {
 #[tauri::command]
 pub async fn overlay_start(app: AppHandle, mode: Option<String>) -> Result<Value, String> {
     let m = mode.unwrap_or_else(|| "capture".into());
-    let shots = tauri::async_runtime::spawn_blocking(capture::capture_all)
+    let app_for_cap = app.clone();
+    let shots = tauri::async_runtime::spawn_blocking(move || capture::capture_all(&app_for_cap))
         .await
         .map_err(|e| e.to_string())??;
     close_overlays(&app);
@@ -42,15 +43,17 @@ pub async fn overlay_start(app: AppHandle, mode: Option<String>) -> Result<Value
         );
         let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
             .title("DeskFlow 截图")
-            .inner_size(s.logical_width, s.logical_height)
-            .position(s.x, s.y)
             .decorations(false)
+            .shadow(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
             .focused(true)
             .build()
             .map_err(|e| format!("创建截图窗口失败：{e}"))?;
+        // 物理像素直接钉：任何 DPI 下都不会偏，也不会被逻辑尺寸换算压小
+        let _ = win.set_position(tauri::PhysicalPosition::new(s.px, s.py));
+        let _ = win.set_size(tauri::PhysicalSize::new(s.width, s.height));
         let _ = win.set_focus();
     }
     // 主窗先藏起来，别挡住框选
@@ -228,7 +231,8 @@ pub fn overlay_probe_report(app: AppHandle, state: State<'_, AppState>, payload:
 
 #[tauri::command]
 pub async fn overlay_selftest(app: AppHandle) -> Result<Value, String> {
-    let shots = tauri::async_runtime::spawn_blocking(capture::capture_all)
+    let app_for_cap = app.clone();
+    let shots = tauri::async_runtime::spawn_blocking(move || capture::capture_all(&app_for_cap))
         .await
         .map_err(|e| e.to_string())??;
     {
@@ -243,15 +247,16 @@ pub async fn overlay_selftest(app: AppHandle) -> Result<Value, String> {
         let url = format!("overlay-probe.html?i={}&sw={}&sh={}", s.index, s.width, s.height);
         let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
             .title("overlay probe")
-            .inner_size(s.logical_width, s.logical_height)
-            .position(s.x, s.y)
             .decorations(false)
+            .shadow(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
             .visible(true)
             .build();
         if let Ok(w) = built {
+            let _ = w.set_position(tauri::PhysicalPosition::new(s.px, s.py));
+            let _ = w.set_size(tauri::PhysicalSize::new(s.width, s.height));
             let _ = w.set_focus();
         }
     }
@@ -273,9 +278,11 @@ pub async fn overlay_selftest(app: AppHandle) -> Result<Value, String> {
         .map(|s| {
             json!({
                 "index": s.index,
-                "x": s.x, "y": s.y,
+                "px": s.px, "py": s.py,
+                "x": s.logical_width, "y": s.logical_height,
                 "logicalWidth": s.logical_width, "logicalHeight": s.logical_height,
                 "width": s.width, "height": s.height,
+                "scale": s.scale,
             })
         })
         .collect();

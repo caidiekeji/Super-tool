@@ -205,9 +205,9 @@ fn open_main(app: AppHandle, view: Option<String>) -> Value {
 }
 
 #[tauri::command]
-async fn record_probe(seconds: Option<u64>) -> Result<Value, String> {
+async fn record_probe(app: AppHandle, seconds: Option<u64>) -> Result<Value, String> {
     let secs = seconds.unwrap_or(5).clamp(2, 30);
-    tauri::async_runtime::spawn_blocking(move || rec::probe(secs))
+    tauri::async_runtime::spawn_blocking(move || rec::probe(&app, secs))
         .await
         .map_err(|e| e.to_string())?
 }
