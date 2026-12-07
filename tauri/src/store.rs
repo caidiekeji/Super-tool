@@ -14,6 +14,8 @@ pub struct Config {
     pub hotkey_shot: String,
     #[serde(default = "default_clip_hotkey")]
     pub hotkey_clip: String,
+    #[serde(default)]
+    pub rec_sys_audio: bool,
 }
 
 fn default_shot_hotkey() -> String {
@@ -30,6 +32,7 @@ impl Default for Config {
             retention_days: 7,
             hotkey_shot: default_shot_hotkey(),
             hotkey_clip: default_clip_hotkey(),
+            rec_sys_audio: false,
         }
     }
 }

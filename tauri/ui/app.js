@@ -621,7 +621,7 @@
     const btn = $('#recToggle');
     btn.disabled = true;
     if (!recording) {
-      const r = await api.recStart();
+      const r = await api.recStart(!!($('#recAudio') && $('#recAudio').checked));
       btn.disabled = false;
       if (!r || !r.ok) {
         toastQuick('开始失败：' + ((r && r.error) || '未知'), true);
@@ -649,6 +649,29 @@
   }
 
   $('#recToggle').addEventListener('click', toggle);
+  // 托盘/热键触发的录制状态也要反映到这里
+  if (api.on) {
+    api.on('rec:state', (p) => {
+      if (!p) return;
+      if (p.running) {
+        recording = true;
+        tick();
+        clearInterval(timer);
+        timer = setInterval(tick, 1000);
+      } else {
+        recording = false;
+        clearInterval(timer);
+        timer = null;
+        paintState(null);
+        if (p.result && p.result.ok) {
+          toastQuick(`已保存 ${(p.result.bytes / 1024 / 1024).toFixed(1)}MB · ${p.result.seconds}s`);
+          loadList();
+        } else if (p.error) {
+          toastQuick('录制失败：' + p.error, true);
+        }
+      }
+    });
+  }
   window.__recOpen = () => {
     loadList();
     tick();

@@ -46,7 +46,7 @@
     overlaySelftest: () => safe(() => invoke('overlay_selftest')),
     recordProbe: (seconds) => safe(() => invoke('record_probe', { seconds: seconds || 5 })),
     shotSelftest: () => safe(() => invoke('shot_selftest')),
-    recStart: () => safe(() => invoke('rec_start')),
+    recStart: (audio) => safe(() => invoke('rec_start', { audio: typeof audio === 'boolean' ? audio : null })),
     recStop: () => safe(() => invoke('rec_stop')),
     recStatus: () => safe(() => invoke('rec_status')),
     recList: () => safe(() => invoke('rec_list')),

@@ -23,6 +23,7 @@ mod imp {
     struct Flags {
         w: u32,
         h: u32,
+        audio: bool,
         path: String,
         stop: Arc<AtomicBool>,
         frames: Arc<AtomicU64>,
@@ -44,7 +45,7 @@ mod imp {
             let f = ctx.flags;
             let enc = VideoEncoder::new(
                 VideoSettingsBuilder::new(f.w, f.h),
-                AudioSettingsBuilder::default().disabled(true),
+                AudioSettingsBuilder::default().disabled(!f.audio),
                 ContainerSettingsBuilder::default(),
                 f.path.as_str(),
             )?;
@@ -104,7 +105,7 @@ mod imp {
     }
 
     /// 开始录制主屏。返回 null 表示已有会话在跑。
-    pub fn start(app: &tauri::AppHandle) -> Result<Value, String> {
+    pub fn start_with(app: &tauri::AppHandle, audio: bool) -> Result<Value, String> {
         {
             let guard = SESSION.lock().map_err(|e| e.to_string())?;
             if guard.is_some() {
@@ -126,12 +127,13 @@ mod imp {
         let cfg = Flags {
             w,
             h,
+            audio,
             path: path_str.clone(),
             stop: Arc::clone(&stop),
             frames: Arc::clone(&frames),
             done: Arc::clone(&done),
         };
-        crate::log::info(&format!("rec_start {w}x{h} -> {path_str}"));
+        crate::log::info(&format!("rec_start {w}x{h} audio={audio} -> {path_str}"));
         std::thread::spawn(move || encode_thread(cfg, monitor));
 
         let mut guard = SESSION.lock().map_err(|e| e.to_string())?;
@@ -147,9 +149,13 @@ mod imp {
         Ok(json!({ "ok": true, "path": path_str, "width": w, "height": h, "startedAt": started_at }))
     }
 
+    pub fn start(app: &tauri::AppHandle) -> Result<Value, String> {
+        start_with(app, false)
+    }
+
     /// 探针：录制固定秒数后自动停止，复用正式链路
     pub fn probe(app: &tauri::AppHandle, secs: u64) -> Result<Value, String> {
-        start(app)?;
+        start_with(app, false)?;
         std::thread::sleep(std::time::Duration::from_secs(secs));
         stop()
     }
@@ -221,9 +227,13 @@ mod imp {
     pub fn start(_app: &tauri::AppHandle) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
+    pub fn start(app: &tauri::AppHandle) -> Result<Value, String> {
+        start_with(app, false)
+    }
+
     /// 探针：录制固定秒数后自动停止，复用正式链路
     pub fn probe(app: &tauri::AppHandle, secs: u64) -> Result<Value, String> {
-        start(app)?;
+        start_with(app, false)?;
         std::thread::sleep(std::time::Duration::from_secs(secs));
         stop()
     }
@@ -234,9 +244,12 @@ mod imp {
     pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
+    pub fn start_with(_app: &tauri::AppHandle, _audio: bool) -> Result<Value, String> {
+        Err("录屏只支持 Windows".into())
+    }
     pub fn stop() -> Result<Value, String> {
         Err("当前没有在录制".into())
     }
 }
 
-pub use imp::{probe, start, status, stop};
+pub use imp::{probe, start, start_with, status, stop};

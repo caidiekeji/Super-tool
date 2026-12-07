@@ -206,13 +206,26 @@ fn open_main(app: AppHandle, view: Option<String>) -> Value {
 }
 
 #[tauri::command]
-fn rec_start(app: AppHandle) -> Result<Value, String> {
-    rec::start(&app)
+fn rec_start(app: AppHandle, audio: Option<bool>) -> Result<Value, String> {
+    let want = match audio {
+        Some(v) => v,
+        None => app
+            .state::<AppState>()
+            .store
+            .lock()
+            .map(|s| s.db.config.rec_sys_audio)
+            .unwrap_or(false),
+    };
+    let r = rec::start_with(&app, want)?;
+    let _ = app.emit("rec:state", json!({ "running": true, "path": r["path"] }));
+    Ok(r)
 }
 
 #[tauri::command]
-fn rec_stop() -> Result<Value, String> {
-    rec::stop()
+fn rec_stop(app: AppHandle) -> Result<Value, String> {
+    let r = rec::stop()?;
+    let _ = app.emit("rec:state", json!({ "running": false, "result": r }));
+    Ok(r)
 }
 
 #[tauri::command]
@@ -295,6 +308,34 @@ fn hide_main(app: AppHandle) -> Value {
     json!({ "ok": true })
 }
 
+fn toggle_record(app: AppHandle) {
+    let running = rec::status()["running"].as_bool().unwrap_or(false);
+    if running {
+        match rec::stop() {
+            Ok(r) => {
+                let _ = app.emit("rec:state", json!({ "running": false, "result": r }));
+            }
+            Err(e) => log::error(&format!("停止录制失败：{e}")),
+        }
+    } else {
+        let audio = app
+            .state::<AppState>()
+            .store
+            .lock()
+            .map(|s| s.db.config.rec_sys_audio)
+            .unwrap_or(false);
+        match rec::start_with(&app, audio) {
+            Ok(_) => {
+                let _ = app.emit("rec:state", json!({ "running": true }));
+            }
+            Err(e) => {
+                log::error(&format!("开始录制失败：{e}"));
+                let _ = app.emit("rec:state", json!({ "running": false, "error": e }));
+            }
+        }
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(
@@ -308,6 +349,8 @@ fn main() {
                         tauri::async_runtime::spawn(async move {
                             let _ = overlay::overlay_start(app, None).await;
                         });
+                    } else if shortcut.key == Code::KeyR && shortcut.mods.contains(Modifiers::CONTROL) && shortcut.mods.contains(Modifiers::ALT) {
+                        toggle_record(app.clone());
                     } else if shortcut.key == Code::KeyV && shortcut.mods.contains(Modifiers::CONTROL) && shortcut.mods.contains(Modifiers::ALT) {
                         let _ = open_main(app.clone(), Some("clipboard".into()));
                     }
@@ -336,8 +379,9 @@ fn main() {
             let open_item = MenuItem::with_id(app, "open", "打开 DeskFlow", true, None::<&str>)?;
             let shot_item = MenuItem::with_id(app, "shot", "区域截图（Ctrl+Alt+A）", true, None::<&str>)?;
             let clip_item = MenuItem::with_id(app, "clipboard", "剪贴板历史", true, None::<&str>)?;
+            let rec_item = MenuItem::with_id(app, "rec", "开始/停止录制（Ctrl+Alt+R）", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &shot_item, &clip_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&open_item, &shot_item, &clip_item, &rec_item, &quit_item])?;
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
             TrayIconBuilder::new()
                 .icon(icon)
@@ -357,6 +401,7 @@ fn main() {
                             let _ = overlay::overlay_start(app, None).await;
                         });
                     }
+                    "rec" => toggle_record(app.clone()),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -365,10 +410,15 @@ fn main() {
             // 全局热键
             let sc_shot = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyA);
             let sc_clip = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
+            let sc_rec = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
             let mut hotkey_log = Vec::new();
             match app.global_shortcut().register(sc_shot) {
                 Ok(_) => hotkey_log.push("Ctrl+Alt+A 注册成功".to_string()),
                 Err(e) => hotkey_log.push(format!("Ctrl+Alt+A 注册失败：{e}")),
+            }
+            match app.global_shortcut().register(sc_rec) {
+                Ok(_) => hotkey_log.push("Ctrl+Alt+R 注册成功".to_string()),
+                Err(e) => hotkey_log.push(format!("Ctrl+Alt+R 注册失败：{e}")),
             }
             match app.global_shortcut().register(sc_clip) {
                 Ok(_) => hotkey_log.push("Ctrl+Alt+V 注册成功".to_string()),
