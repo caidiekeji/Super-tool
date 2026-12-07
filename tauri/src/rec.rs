@@ -358,7 +358,12 @@ mod imp {
     pub fn stop() -> Result<Value, String> {
         Err("当前没有在录制".into())
     }
+    pub fn active_path() -> Option<String> {
+        None
+    }
 }
 
 #[allow(unused_imports)]
-pub use imp::{is_paused, pause_toggle, probe, start, start_with, start_with_rect, status, stop};
+pub use imp::{
+    active_path, is_paused, pause_toggle, probe, start, start_with, start_with_rect, status, stop,
+};
