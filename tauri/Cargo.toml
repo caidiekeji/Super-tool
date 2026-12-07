@@ -1,6 +1,6 @@
 [package]
 name = "deskflow-tauri"
-version = "0.3.1"
+version = "0.3.2"
 description = "DeskFlow 桌面效率工作台（Tauri 版）"
 edition = "2021"
 rust-version = "1.77"
@@ -20,6 +20,7 @@ base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+windows-capture = "2"
 
 [profile.release]
 codegen-units = 1

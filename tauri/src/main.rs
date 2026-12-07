@@ -5,6 +5,7 @@ mod clipboard;
 mod diag;
 mod overlay;
 mod paths;
+mod rec;
 mod pin;
 mod store;
 
@@ -24,6 +25,7 @@ pub struct AppState {
     pub shots: Mutex<Vec<DisplayShot>>,
     pub pin_seq: AtomicUsize,
     pub hotkey: Mutex<Vec<String>>,
+    pub probe: Arc<Mutex<Vec<Value>>>,
 }
 
 /* ------------------------------ 基础信息 ------------------------------ */
@@ -203,6 +205,14 @@ fn open_main(app: AppHandle, view: Option<String>) -> Value {
 }
 
 #[tauri::command]
+async fn record_probe(seconds: Option<u64>) -> Result<Value, String> {
+    let secs = seconds.unwrap_or(5).clamp(2, 30);
+    tauri::async_runtime::spawn_blocking(move || rec::probe(secs))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn hide_main(app: AppHandle) -> Value {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -235,6 +245,7 @@ fn main() {
                 shots: Mutex::new(Vec::new()),
                 pin_seq: AtomicUsize::new(0),
                 hotkey: Mutex::new(Vec::new()),
+                probe: Arc::new(Mutex::new(Vec::new())),
             };
             let shared = Arc::clone(&st.store);
             app.manage(st);
@@ -315,6 +326,7 @@ fn main() {
             shot_reveal,
             open_main,
             hide_main,
+            record_probe,
             overlay::overlay_start,
             overlay::overlay_pull,
             overlay::overlay_image_data,
@@ -325,6 +337,8 @@ fn main() {
             overlay::overlay_ready,
             overlay::archive_targets,
             overlay::scroll_start,
+            overlay::overlay_selftest,
+            overlay::overlay_probe_report,
             pin::pin_zoom,
             pin::pin_close,
             pin::pin_copy,

@@ -2,6 +2,14 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "DeskFlow 桌面端所需的最小权限",
-  "windows": ["main", "overlay-*", "pin-*"],
-  "permissions": ["core:default", "global-shortcut:default"]
+  "windows": [
+    "main",
+    "overlay-*",
+    "pin-*",
+    "probe-*"
+  ],
+  "permissions": [
+    "core:default",
+    "global-shortcut:default"
+  ]
 }

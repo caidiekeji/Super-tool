@@ -28,7 +28,9 @@ fn os_info() -> Value {
             }
             edition = key.get_value::<String, _>("EditionID").unwrap_or_default();
         }
-        let is_n = edition.to_uppercase().contains('N');
+        // "Professional" 里也有字母 N，必须按结尾判定，否则全量误报成 N 版
+        let ed = edition.trim().to_uppercase();
+        let is_n = ed.ends_with('N');
         return json!({
             "product": product,
             "build": build,

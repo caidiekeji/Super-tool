@@ -211,3 +211,73 @@ pub fn archive_targets() -> Value {
 pub fn scroll_start(_opts: Option<Value>) -> Value {
     json!({ "ok": false, "error": "滚动截图还没迁到这个内核" })
 }
+
+/* ---------------- 覆盖层几何自测 ----------------
+ * 目的：不靠肉眼判断「窗口有没有正好盖住这块屏」，而是让探针窗口自报 outerW/H 与屏幕坐标，
+ * 再和 capture 推出的逻辑尺寸逐块对比。差 1px 属于取整，差几十 px 就是坐标/DPI 算错了。
+ */
+
+#[tauri::command]
+pub fn overlay_probe_report(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
+    if let Ok(mut v) = state.probe.lock() {
+        v.push(payload.clone());
+    }
+    let _ = app.emit("diag:overlay", payload);
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+pub async fn overlay_selftest(app: AppHandle) -> Result<Value, String> {
+    let shots = tauri::async_runtime::spawn_blocking(capture::capture_all)
+        .await
+        .map_err(|e| e.to_string())??;
+    {
+        let st = app.state::<AppState>();
+        if let Ok(mut v) = st.probe.lock() {
+            v.clear();
+        }
+    }
+    for s in &shots {
+        let label = format!("probe-{}", s.index);
+        let _ = app.get_webview_window(&label).map(|w| w.close());
+        let url = format!("overlay-probe.html?i={}&sw={}&sh={}", s.index, s.width, s.height);
+        let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+            .title("overlay probe")
+            .inner_size(s.logical_width, s.logical_height)
+            .position(s.x, s.y)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(true)
+            .build();
+        if let Ok(w) = built {
+            let _ = w.set_focus();
+        }
+    }
+    tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(1500)))
+        .await
+        .ok();
+
+    let reports = {
+        let st = app.state::<AppState>();
+        st.probe.lock().map(|v| v.clone()).unwrap_or_default()
+    };
+    for s in &shots {
+        if let Some(w) = app.get_webview_window(&format!("probe-{}", s.index)) {
+            let _ = w.close();
+        }
+    }
+    let expected: Vec<Value> = shots
+        .iter()
+        .map(|s| {
+            json!({
+                "index": s.index,
+                "x": s.x, "y": s.y,
+                "logicalWidth": s.logical_width, "logicalHeight": s.logical_height,
+                "width": s.width, "height": s.height,
+            })
+        })
+        .collect();
+    Ok(json!({ "ok": true, "expected": expected, "actual": reports }))
+}

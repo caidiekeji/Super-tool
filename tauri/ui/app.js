@@ -170,7 +170,7 @@
   const $ = (s) => document.querySelector(s);
   const api = window.api || {};
   const asset = window.__assetUrl || ((p) => p);
-  const state = { raw: null, asset: null, png: null, mimes: null, capture: null };
+  const state = { raw: null, asset: null, png: null, mimes: null, capture: null, overlay: null, rec: null };
   let started = false;
 
   function mimeMatrix() {
@@ -259,6 +259,18 @@
     const mm = state.mimes || {};
     for (const k of Object.keys(mm)) lines.push(`  ${k} = ${mm[k]}`);
     lines.push('');
+    if (state.rec) {
+      lines.push(
+        state.rec.ok
+          ? `录屏直出: 成功 ${state.rec.width}×${state.rec.height} ${state.rec.frames} 帧 / ${state.rec.seconds}s = ${state.rec.fps} fps · ${Math.round(state.rec.bytes / 1024)} KB\n  ${state.rec.path}`
+          : `录屏直出: 失败 ${state.rec.error || ''}`
+      );
+    }
+    if (state.overlay) {
+      lines.push('覆盖层几何:');
+      for (const row of state.overlay) lines.push('  ' + row.text);
+    }
+    lines.push(`主窗口: inner ${window.innerWidth}×${window.innerHeight} dpr=${window.devicePixelRatio} screen=${window.screen.width}×${window.screen.height}`);
     const cap = state.capture;
     if (!cap) lines.push('屏幕捕获(getDisplayMedia): 未测试');
     else if (cap.ok) lines.push(`屏幕捕获(getDisplayMedia): 成功 ${cap.w}×${cap.h} 实测 ${cap.fps} fps 首帧 ${cap.firstMs}ms 用时 ${cap.totalMs}ms`);
@@ -306,6 +318,34 @@
         mp4 ? ['支持 avc1 容器', 'ok'] : ['只出 webm', 'warn']
       )
     );
+    if (state.rec) {
+      lines.push(
+        state.rec.ok
+          ? `录屏直出: 成功 ${state.rec.width}×${state.rec.height} ${state.rec.frames} 帧 / ${state.rec.seconds}s = ${state.rec.fps} fps · ${Math.round(state.rec.bytes / 1024)} KB\n  ${state.rec.path}`
+          : `录屏直出: 失败 ${state.rec.error || ''}`
+      );
+    }
+    if (state.rec) {
+      box.appendChild(
+        row(
+          '录屏直出',
+          state.rec.ok
+            ? `${state.rec.width}×${state.rec.height} · ${state.rec.frames} 帧 / ${state.rec.seconds}s · ${state.rec.fps} fps · ${Math.round(state.rec.bytes / 1024)} KB\n${state.rec.path}`
+            : `失败：${state.rec.error || ''}`,
+          state.rec.ok ? ['mp4 已生成', 'ok'] : ['失败', 'bad']
+        )
+      );
+    }
+    if (state.overlay) {
+      const okCount = state.overlay.filter((o) => o.ok).length;
+      box.appendChild(
+        row(
+          '覆盖层几何',
+          state.overlay.map((o) => o.text).join('\n'),
+          okCount === state.overlay.length ? ['全部对齐', 'ok'] : [`${state.overlay.length - okCount} 块偏移`, 'bad']
+        )
+      );
+    }
     const cap = state.capture;
     box.appendChild(
       row(
@@ -379,6 +419,49 @@
     paint(null);
   }
 
+  async function testOverlay() {
+    const btn = $('#diagOverlay');
+    btn.disabled = true;
+    btn.textContent = '开窗中…';
+    const r = await api.overlaySelftest();
+    btn.disabled = false;
+    btn.textContent = '覆盖层自测';
+    if (!r || !r.ok) {
+      state.overlay = [{ ok: false, text: '自测失败：' + ((r && r.error) || '未知') }];
+      paint(null);
+      return;
+    }
+    const byIdx = {};
+    for (const a of r.actual || []) byIdx[a.index] = a;
+    state.overlay = (r.expected || []).map((e) => {
+      const a = byIdx[e.index] || {};
+      const dx = Math.round((a.outerW || 0) - e.logicalWidth);
+      const dy = Math.round((a.outerH || 0) - e.logicalHeight);
+      const px = Math.round((a.screenX || 0) - e.x);
+      const py = Math.round((a.screenY || 0) - e.y);
+      const dpr = a.dpr || 0;
+      const ok = Math.abs(dx) <= 2 && Math.abs(dy) <= 2 && Math.abs(px) <= 2 && Math.abs(py) <= 2;
+      return {
+        ok,
+        text: `#${e.index} 期望 ${Math.round(e.logicalWidth)}×${Math.round(e.logicalHeight)} @(${Math.round(e.x)},${Math.round(e.y)}) · 实际 ${a.outerW}×${a.outerH} @(${a.screenX},${a.screenY}) · 差 (${dx},${dy})/(${px},${py}) · dpr=${dpr} · 屏 ${a.screenW}×${a.screenH}`,
+      };
+    });
+    paint(null);
+  }
+
+  async function testRec() {
+    const btn = $('#diagRec');
+    btn.disabled = true;
+    btn.textContent = '录制中…（5 秒）';
+    const r = await api.recordProbe(5);
+    btn.disabled = false;
+    btn.textContent = '录屏直出测试（5 秒）';
+    state.rec = r && typeof r === 'object' ? r : { ok: false, error: '调用失败' };
+    paint(null);
+  }
+
+  $('#diagRec').addEventListener('click', testRec);
+  $('#diagOverlay').addEventListener('click', testOverlay);
   $('#diagRun').addEventListener('click', run);
   $('#diagCap').addEventListener('click', testCapture);
   $('#diagCopy').addEventListener('click', async () => {

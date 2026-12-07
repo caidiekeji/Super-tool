@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>overlay probe</title>
+    <script src="api-shim.js"></script>
+    <style>
+      html, body { margin: 0; height: 100%; background: rgba(59, 130, 246, 0.28); }
+      body { display: grid; place-items: center; font: 12px/1.5 "Consolas", monospace; color: #fff; }
+      .tag { padding: 4px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.55); }
+    </style>
+  </head>
+  <body>
+    <div class="tag" id="tag">probe</div>
+    <script>
+      (function () {
+        const p = new URLSearchParams(location.search);
+        const i = Number(p.get('i')) || 0;
+        const sw = Number(p.get('sw')) || 0;
+        const sh = Number(p.get('sh')) || 0;
+        const geo = {
+          index: i,
+          outerW: window.outerWidth,
+          outerH: window.outerHeight,
+          innerW: window.innerWidth,
+          innerH: window.innerHeight,
+          screenX: window.screenX,
+          screenY: window.screenY,
+          dpr: window.devicePixelRatio,
+          screenW: window.screen.width,
+          screenH: window.screen.height,
+          availW: window.screen.availWidth,
+          availH: window.screen.availHeight,
+          shotW: sw,
+          shotH: sh,
+          ua: navigator.userAgent.match(/Edg\/[\d.]+/) ? navigator.userAgent.match(/Edg\/[\d.]+/)[0] : '',
+        };
+        document.getElementById('tag').textContent =
+          `#${i} ${geo.innerW}×${geo.innerH} @ (${geo.screenX},${geo.screenY}) dpr=${geo.dpr}`;
+        if (window.api && window.api.overlayProbeReport) {
+          window.api.overlayProbeReport(geo);
+        }
+      })();
+    </script>
+  </body>
+</html>
