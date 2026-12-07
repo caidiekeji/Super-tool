@@ -717,7 +717,7 @@
  },
  "overlay_elements": {
   "ok": true,
-  "rects": {},
+  "rects": [],
   "error": ""
  },
  "overlay_ready": {

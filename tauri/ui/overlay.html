@@ -1467,7 +1467,9 @@
           let rects = [];
           try {
             const r = await window.api.overlayElements({ x: Math.round(at.x), y: Math.round(at.y) });
-            rects = (r && r.ok && r.rects) || [];
+            // 后端若返回非数组（字段缺失/结构变化），这里必须兜住：
+            // 裸用 r.rects 一旦不是数组，悬停取元素就抛错，整个截图覆盖层直接白屏
+            rects = r && r.ok && Array.isArray(r.rects) ? r.rects : [];
           } catch (_) {
             rects = [];
           }
