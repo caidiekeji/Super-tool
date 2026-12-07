@@ -1,8 +1,6 @@
 //! 录屏：Windows Graphics Capture 抓帧 → Media Foundation 硬件编 H.264 → 直接写 mp4。
 //! 全屏（主屏）这一版已通；区域录制要按矩形裁纹理，留到下一版。
 
-use serde_json::Value;
-
 #[cfg(target_os = "windows")]
 mod imp {
     use serde_json::{json, Value};
@@ -149,6 +147,13 @@ mod imp {
         Ok(json!({ "ok": true, "path": path_str, "width": w, "height": h, "startedAt": started_at }))
     }
 
+    /// 探针：录制固定秒数后自动停止，复用正式链路
+    pub fn probe(app: &tauri::AppHandle, secs: u64) -> Result<Value, String> {
+        start(app)?;
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        stop()
+    }
+
     pub fn status() -> Value {
         let guard = match SESSION.lock() {
             Ok(g) => g,
@@ -216,12 +221,22 @@ mod imp {
     pub fn start(_app: &tauri::AppHandle) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
+    /// 探针：录制固定秒数后自动停止，复用正式链路
+    pub fn probe(app: &tauri::AppHandle, secs: u64) -> Result<Value, String> {
+        start(app)?;
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        stop()
+    }
+
     pub fn status() -> Value {
         serde_json::json!({ "ok": true, "running": false })
+    }
+    pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
+        Err("录屏只支持 Windows".into())
     }
     pub fn stop() -> Result<Value, String> {
         Err("当前没有在录制".into())
     }
 }
 
-pub use imp::{start, status, stop};
+pub use imp::{probe, start, status, stop};
