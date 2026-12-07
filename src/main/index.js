@@ -196,8 +196,11 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
-      // 常驻托盘的窗口不该在隐藏时仍全速跑定时器：保持默认节流。
-      // 录制/浮层有独立窗口，不依赖主窗口的 rAF。
+      /* 必须关掉后台节流：录制就发生在主窗口的渲染进程里（startRecording 会先 hide() 本窗），
+         页面一旦 hidden，Chromium 会停掉 rAF、把 setTimeout 压到 1/s，屏幕流的帧也不再投递。
+         实测隐藏 2.5s：默认节流只出 29 帧（录制产物 1 帧/10KB），关掉后 179 帧/76KB。
+         代价是隐藏期间定时器仍按原频率跑，主窗口本身没有常驻动画循环，可以接受。 */
+      backgroundThrottling: false,
     },
   }, iconImg && !iconImg.isEmpty() ? { icon: iconImg } : {}));
   // 再显式设一次：某些 Windows 版本对 BrowserWindow 构造参数里的 icon 不认，
@@ -4650,6 +4653,17 @@ async function runSmoke() {
       await wait(3000);
       const newFiles = fs.readdirSync(recordingsDir()).filter((f) => !dirBefore.has(f) && /\.(webm|mp4)$/i.test(f)).map((f) => ({ f, size: fs.statSync(path.join(recordingsDir(), f)).size }));
       console.log('SMOKE_RECORD', JSON.stringify({ newFiles, state: recSession ? 'recording' : 'stopped' }));
+    }
+
+    if (process.env.DESKFLOW_SMOKE_RECREGION) {
+      // 区域录制走 canvas 逐帧路径，专门验证"隐藏窗口里还在画"
+      const before = new Set(fs.readdirSync(recordingsDir()));
+      await mainWindow.webContents.executeJavaScript("beginRecording('region', { nx: 0.1, ny: 0.1, nw: 0.6, nh: 0.5 })");
+      await wait(3000);
+      stopRecording();
+      await wait(3000);
+      const files = fs.readdirSync(recordingsDir()).filter((f) => !before.has(f) && /\.(webm|mp4)$/i.test(f));
+      console.log('SMOKE_RECREGION', JSON.stringify(files.map((f) => ({ f, size: fs.statSync(path.join(recordingsDir(), f)).size }))));
     }
 
     if (process.env.DESKFLOW_SMOKE_COUNTDOWN) {
