@@ -16,6 +16,83 @@
 
   const handlers = {};
 
+  /* WebView2 不给 File 真实路径（原版靠 Electron 的 webUtils），改成：
+     接 Tauri 的 tauri://drag-drop，拿到 paths 后合成一次 DOM drop 派发到光标下的元素——
+     前端那些 e.dataTransfer.files 的写法一行不改也能拿到带 path 的伪 File。 */
+  let lastDropPaths = [];
+  function synthDrop(paths, position) {
+    if (!paths || !paths.length) return;
+    lastDropPaths = paths;
+    const sf = window.devicePixelRatio || 1;
+    const pos = position || {};
+    const x = (Number(pos.x) || 0) / sf;
+    const y = (Number(pos.y) || 0) / sf;
+    const el = document.elementFromPoint(x, y) || document.body;
+    let dt = null;
+    try {
+      dt = new DataTransfer();
+      paths.forEach((path) => {
+        const name = path.split(/[\\/]/).pop() || path;
+        const f = new File([], name);
+        try { f.path = path; } catch (_) {}
+        dt.items.add(f);
+      });
+    } catch (err) {
+      console.warn('[api] 合成拖放数据失败', err);
+      return;
+    }
+    ['dragenter', 'dragover', 'drop'].forEach((type) => {
+      try {
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+      } catch (_) {}
+    });
+  }
+
+  function dragDropBridge() {
+    // 首选 webview 级事件（Tauri 2 的官方入口）
+    try {
+      const wv = T.webview && T.webview.getCurrentWebview ? T.webview.getCurrentWebview() : null;
+      if (wv && wv.onDragDropEvent) {
+        wv.onDragDropEvent((ev) => {
+          const p = (ev && ev.payload) || {};
+          if (p.type === 'drop') synthDrop(p.paths || [], p.position);
+        }).catch(() => {});
+        return;
+      }
+    } catch (_) {}
+    if (!listen) return;
+    listen('tauri://drag-drop', (e) => {
+      const p = (e && e.payload) || {};
+      const paths = (p.paths || []).filter(Boolean);
+      if (!paths.length) return;
+      lastDropPaths = paths;
+      const sf = window.devicePixelRatio || 1;
+      const pos = p.position || {};
+      const x = (Number(pos.x) || 0) / sf;
+      const y = (Number(pos.y) || 0) / sf;
+      const el = document.elementFromPoint(x, y) || document.body;
+      let dt = null;
+      try {
+        dt = new DataTransfer();
+        paths.forEach((path) => {
+          const name = path.split(/[\\/]/).pop() || path;
+          const f = new File([], name);
+          try { f.path = path; } catch (_) {}
+          dt.items.add(f);
+        });
+      } catch (err) {
+        console.warn('[api] 合成拖放数据失败', err);
+        return;
+      }
+      ['dragenter', 'dragover', 'drop'].forEach((type) => {
+        try {
+          el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        } catch (_) {}
+      });
+    }).catch(() => {});
+  }
+  dragDropBridge();
+
   function fire(ch, payload) {
     (handlers[ch] || []).forEach((cb) => {
       try {
@@ -52,16 +129,19 @@
     };
   }
 
-  // 倒计时：原版由主进程计时后发 rec:startRequest，这里用本地事件补上
-  let pendingRec = null;
-  let countdownTimer = null;
-
   const api = {
     info: call('app_info'),
     setConfig: call('config_set'),
     setTitleTheme: call('win_set_theme'),
     autoLaunch: call('autolaunch_set'),
     rendererReady: () => Promise.resolve({ ok: true }),
+    pathForFile: (f) => {
+      if (!f) return '';
+      if (f.path) return f.path;
+      const name = f.name || '';
+      const hit = lastDropPaths.find((p) => p === name || p.endsWith('\\' + name) || p.endsWith('/' + name));
+      return hit || '';
+    },
     getHotkeys: call('hotkey_get'),
     setHotkeys: call('hotkey_set'),
     pickFolder: call('dialog_pick_folder'),
@@ -119,31 +199,16 @@
     winMoveBy: () => Promise.resolve({ ok: true }),
     winMoveEnd: () => Promise.resolve({ ok: true }),
     winToggleMax: call('win_toggle_max'),
-    ctxMenuInstall: missing('资源管理器右键菜单'),
-    ctxMenuStatus: () => Promise.resolve({ ok: true, installed: false }),
-    ctxMenuExport: missing('导出右键菜单'),
+    ctxMenuInstall: call('ctx_install'),
+    ctxMenuStatus: call('ctx_status'),
+    ctxMenuExport: call('ctx_export'),
 
     recordRect: call('rec_start'),
     recBegin: (opts) => call('rec_start')(!!(opts && opts.audio)),
-    recCountdown: (payload) => {
-      pendingRec = payload || {};
-      if (countdownTimer) clearTimeout(countdownTimer);
-      countdownTimer = setTimeout(() => {
-        countdownTimer = null;
-        const p = pendingRec || {};
-        pendingRec = null;
-        fire('rec:startRequest', { mode: p.mode || 'fullscreen', rect: p.rect || null });
-      }, 3200);
-      return Promise.resolve({ ok: true });
-    },
-    recCountdownCancel: () => {
-      if (countdownTimer) clearTimeout(countdownTimer);
-      countdownTimer = null;
-      pendingRec = null;
-      return Promise.resolve({ ok: true });
-    },
+    recCountdown: (p) => call('rec_countdown')(p || {}),
+    recCountdownCancel: () => call('rec_countdown_cancel')(),
     recAbort: () => Promise.resolve({ ok: true }),
-    recPauseToggle: missing('录制暂停'),
+    recPauseToggle: call('rec_pause_toggle'),
     recChunk: () => Promise.resolve({ ok: true }),
     recEnd: call('rec_stop'),
     recCancel: call('rec_stop'),
@@ -153,19 +218,19 @@
     recState: call('rec_status'),
     recHudStop: call('rec_stop'),
     recHudCancel: call('rec_stop'),
-    recHudMode: () => Promise.resolve({ ok: true }),
+    recHudMode: (m) => call('rec_hud_mode')({ mode: m }),
     recCompressCaps: call('rec_compress_caps'),
     recCompressPlan: call('rec_compress_plan'),
     recCompressStart: call('rec_compress_start'),
     recCompressCancel: call('rec_compress_cancel'),
 
-    vfCaps: missing('视频压缩'),
-    vfPick: missing('视频压缩'),
-    vfPlan: missing('视频压缩'),
-    vfStart: missing('视频压缩'),
-    vfCancel: missing('视频压缩'),
-    vfReveal: missing('视频压缩'),
-    vfOpen: missing('视频压缩'),
+    vfCaps: call('vf_caps'),
+    vfPick: call('vf_pick'),
+    vfPlan: call('vf_plan'),
+    vfStart: call('vf_start'),
+    vfCancel: call('vf_cancel'),
+    vfReveal: call('vf_reveal'),
+    vfOpen: call('vf_open'),
 
     remList: call('memo_list'),
     remAdd: call('memo_add'),
@@ -174,8 +239,8 @@
     remDone: call('memo_done'),
     remSnooze: (id, minutes) => call('memo_snooze')({ id, minutes }),
     remClearDone: call('memo_clear_done'),
-    remCurrent: () => Promise.resolve({ ok: true, current: null }),
-    remDismiss: () => Promise.resolve({ ok: true }),
+    remCurrent: call('rem_current'),
+    remDismiss: call('rem_dismiss'),
 
     pinToggleThrough: call('pin_toggle_through'),
     pinClose: call('pin_close'),
@@ -195,9 +260,9 @@
     overlayReady: () => Promise.resolve({ ok: true }),
     overlayConfirm: () => Promise.resolve({ ok: true }),
     overlayCancel: call('overlay_cancel'),
-    scrollStart: missing('滚动长截图'),
-    scrollDone: missing('滚动长截图'),
-    scrollCancel: missing('滚动长截图'),
+    scrollStart: call('scroll_start'),
+    scrollDone: call('scroll_done'),
+    scrollCancel: call('scroll_cancel'),
 
     boardsList: call('board_list'),
     boardsEntries: call('board_entries'),
@@ -212,14 +277,14 @@
     boardsOpen: (p) => call('shell_open')(p),
     boardsReveal: (p) => call('shell_reveal')(p),
     boardsCopyPath: (p) => call('copy_text')(p),
-    boardsFloat: missing('格子浮窗'),
-    boardsUnfloat: missing('格子浮窗'),
+    boardsFloat: call('board_float'),
+    boardsUnfloat: call('board_unfloat'),
 
     deskOrganizePlan: call('desk_plan'),
     deskOrganizeRun: (opts) => call('desk_run')(opts || {}),
     deskOrganizeUndo: (id) => call('desk_undo')(id || ''),
     deskToggle: call('desk_toggle'),
-    deskRects: () => Promise.resolve({ ok: true }),
+    deskRects: call('desk_rects'),
     deskIcons: (v) => call('desk_icons')(v === false ? 'hide' : 'show'),
     deskIconsState: () => call('desk_icons')('query'),
 
@@ -227,8 +292,8 @@
     open: call('shell_open'),
     diag: call('diagnose'),
     updateCheck: call('update_check'),
-    updateDownload: missing('自动更新'),
-    updateSkip: () => Promise.resolve({ ok: true }),
+    updateDownload: call('update_download'),
+    updateSkip: (v) => call('update_skip')({ version: v }),
     seedDemo: () => Promise.resolve({ ok: true }),
 
     on: on,

@@ -7,11 +7,15 @@ mod overlay;
 mod log;
 mod paths;
 mod rec;
+mod recflow;
+mod deskhover;
 mod pin;
 mod store;
 mod hotkeys;
 mod shotx;
 mod compress;
+mod extras;
+mod scrollx;
 mod organize;
 mod boards;
 mod memo;
@@ -38,6 +42,10 @@ pub struct AppState {
     pub hk_status: Mutex<Value>,
     /// 等用户框选结果的通道（截图命令靠它同步返回）
     pub cap_tx: Mutex<Option<tokio::sync::oneshot::Sender<Value>>>,
+    /// 桌面层格子的屏幕矩形（desktop.html 上报）
+    pub desk_rects: Mutex<Vec<Value>>,
+    /// 正在弹的提醒（reminder.html 靠它取内容）
+    pub rem_current: Arc<Mutex<Option<Value>>>,
 }
 
 /* ------------------------------ 基础信息 ------------------------------ */
@@ -278,13 +286,23 @@ fn rec_start(app: AppHandle, audio: Option<bool>) -> Result<Value, String> {
     };
     let r = rec::start_with(&app, want)?;
     let _ = app.emit("rec:state", json!({ "running": true, "path": r["path"] }));
+    recflow::on_started(&app);
     Ok(r)
+}
+
+#[tauri::command]
+fn rec_pause_toggle(app: AppHandle) -> Value {
+    let r = rec::pause_toggle();
+    let paused = r["paused"].as_bool().unwrap_or(false);
+    let _ = app.emit("rec:pauseState", json!({ "paused": paused }));
+    let _ = app.emit("rec:tick", json!({ "ms": rec::status()["seconds"].as_f64().unwrap_or(0.0) as i64 * 1000, "paused": paused }));
+    r
 }
 
 #[tauri::command]
 fn rec_stop(app: AppHandle) -> Result<Value, String> {
     let r = rec::stop()?;
-    let _ = app.emit("rec:state", json!({ "running": false, "result": r }));
+    recflow::on_stopped(&app, &r);
     Ok(r)
 }
 
@@ -385,13 +403,18 @@ fn hide_main(app: AppHandle) -> Value {
 fn toggle_record(app: AppHandle) {
     let running = rec::status()["running"].as_bool().unwrap_or(false);
     if running {
-        match rec::stop() {
-            Ok(r) => {
-                let _ = app.emit("rec:state", json!({ "running": false, "result": r }));
-            }
-            Err(e) => log::error(&format!("停止录制失败：{e}")),
-        }
-    } else {
+        // 交给前端收尾：它会调 recEnd 拿结果、关 Banner、刷新列表；主进程自己停会让界面停在"录制中"
+        let _ = app.emit("rec:stop", json!({}));
+        return;
+    }
+    // 开始同样走前端，保证 Banner/计时/按钮状态一致；窗口在托盘里时先叫出来
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = app.emit("rec:startRequest", json!({ "mode": "full" }));
+        return;
+    }
+    {
         let audio = app
             .state::<AppState>()
             .store
@@ -441,13 +464,15 @@ fn org_plan(payload: Value) -> Value {
 }
 
 #[tauri::command]
-fn org_execute(state: State<'_, AppState>, payload: Value) -> Value {
+fn org_execute(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
     let a = arg(&payload, 0);
     let root = a.get("rootDir").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let items = a.get("items").cloned().unwrap_or(json!([]));
     let mode = a.get("mode").and_then(|v| v.as_str()).unwrap_or("move").to_string();
     match state.store.lock() {
-        Ok(mut s) => organize::execute(&mut s, &root, &items, &mode),
+        Ok(mut s) => organize::execute_with(&mut s, &root, &items, &mode, &mut |cur, tot| {
+            let _ = app.emit("organizer:progress", json!({ "current": cur, "total": tot }));
+        }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
 }
@@ -686,61 +711,138 @@ fn memo_list(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-fn memo_add(state: State<'_, AppState>, payload: Value) -> Value {
+fn memo_add(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
     let p = arg(&payload, 0).clone();
-    match state.store.lock() {
+    let r = match state.store.lock() {
         Ok(mut s) => memo::add(&mut s, &p),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
-    }
+    };
+    let _ = app.emit("rem:changed", ());
+    r
 }
 
 #[tauri::command]
-fn memo_update(state: State<'_, AppState>, payload: Value) -> Value {
+fn memo_update(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
     let p = arg(&payload, 0).clone();
-    match state.store.lock() {
+    let r = match state.store.lock() {
         Ok(mut s) => memo::update(&mut s, &p),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
-    }
+    };
+    let _ = app.emit("rem:changed", ());
+    r
 }
 
 #[tauri::command]
-fn memo_remove(state: State<'_, AppState>, payload: Value) -> Value {
+fn memo_remove(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
     let id = arg(&payload, 0).as_u64().unwrap_or(0);
-    match state.store.lock() {
+    let r = match state.store.lock() {
         Ok(mut s) => memo::remove(&mut s, id),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
-    }
+    };
+    let _ = app.emit("rem:changed", ());
+    r
 }
 
 #[tauri::command]
-fn memo_done(state: State<'_, AppState>, payload: Value) -> Value {
+fn memo_done(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
     let id = arg(&payload, 0).as_u64().unwrap_or(0);
-    match state.store.lock() {
+    let r = match state.store.lock() {
         Ok(mut s) => memo::done(&mut s, id),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
-    }
+    };
+    let _ = app.emit("rem:changed", ());
+    r
 }
 
 #[tauri::command]
-fn memo_snooze(state: State<'_, AppState>, payload: Value) -> Value {
+fn memo_snooze(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
     let a = arg(&payload, 0);
     let id = a.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
     let minutes = a.get("minutes").and_then(|v| v.as_i64()).unwrap_or(5);
-    match state.store.lock() {
+    let r = match state.store.lock() {
         Ok(mut s) => memo::snooze(&mut s, id, minutes),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    };
+    let _ = app.emit("rem:changed", ());
+    r
+}
+
+fn show_reminder_card(app: &AppHandle, item: &Value) {
+    if let Ok(mut g) = app.state::<AppState>().rem_current.lock() {
+        *g = Some(item.clone());
     }
+    let label = "reminder";
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = w.close();
+    }
+    let built = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("reminder.html".into()))
+        .title("提醒")
+        .inner_size(380.0, 216.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .focused(false)
+        .build();
+    if let Ok(w) = built {
+        if let Ok(Some(mon)) = app.primary_monitor() {
+            let s = mon.size();
+            let sf = mon.scale_factor();
+            let x = s.width as i32 - (380.0 * sf) as i32 - (24.0 * sf) as i32;
+            let y = s.height as i32 - (216.0 * sf) as i32 - (80.0 * sf) as i32;
+            let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+    }
+    log::info(&format!("reminder 卡片弹出：{}", item.get("title").and_then(|v| v.as_str()).unwrap_or("")));
 }
 
 #[tauri::command]
-fn memo_clear_done(state: State<'_, AppState>) -> Value {
-    match state.store.lock() {
+fn rem_current(state: State<'_, AppState>) -> Value {
+    let cur = state
+        .rem_current
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    json!({ "ok": true, "item": cur, "current": cur })
+}
+
+#[tauri::command]
+fn rem_dismiss(app: AppHandle) -> Value {
+    if let Ok(mut g) = app.state::<AppState>().rem_current.lock() {
+        *g = None;
+    }
+    if let Some(w) = app.get_webview_window("reminder") {
+        let _ = w.close();
+    }
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+fn memo_clear_done(app: AppHandle, state: State<'_, AppState>) -> Value {
+    let r = match state.store.lock() {
         Ok(mut s) => memo::clear_done(&mut s),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
-    }
+    };
+    let _ = app.emit("rem:changed", ());
+    r
 }
 
 /* ------------------------------ 外壳 / 系统 ------------------------------ */
+
+#[tauri::command]
+fn update_skip(app: AppHandle, payload: Value) -> Value {
+    let v = arg(&payload, 0)
+        .get("version")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Ok(mut s) = app.state::<AppState>().store.lock() {
+        s.patch_config(&json!({ "updateSkippedVersion": v }));
+    }
+    json!({ "ok": true })
+}
 
 #[tauri::command]
 fn shell_open(payload: Value) -> Value {
@@ -753,11 +855,6 @@ fn shell_reveal(payload: Value) -> Value {
     let p = astr(&payload, 0);
     let _ = std::process::Command::new("explorer").arg(format!("/select,{p}")).spawn();
     json!({ "ok": true })
-}
-
-#[tauri::command]
-fn update_check() -> Value {
-    json!({ "ok": true, "hasUpdate": false, "current": env!("CARGO_PKG_VERSION"), "note": "内置更新通道未接入" })
 }
 
 
@@ -1234,7 +1331,7 @@ fn main() {
                         }
                         Some("stopRec") => toggle_record(app.clone()),
                         Some("pin") => {
-                            let _ = app.emit("toast", json!({ "text": "先用区域截图把图钉到屏幕上", "kind": "info" }));
+                            recflow::toast(&app, "info", "先用区域截图把图钉到屏幕上");
                         }
                         _ => {}
                     }
@@ -1251,6 +1348,8 @@ fn main() {
                 hk_map: Mutex::new(Vec::new()),
                 hk_status: Mutex::new(json!({})),
                 cap_tx: Mutex::new(None),
+            desk_rects: Mutex::new(Vec::new()),
+            rem_current: Arc::new(Mutex::new(None)),
             };
             let shared = Arc::clone(&st.store);
             app.manage(st);
@@ -1273,7 +1372,8 @@ fn main() {
                         Err(_) => Vec::new(),
                     };
                     for r in due {
-                        let _ = handle.emit("rem:show", r);
+                        let _ = handle.emit("rem:show", r.clone());
+                        show_reminder_card(&handle, &r);
                     }
                 });
             }
@@ -1400,9 +1500,28 @@ fn main() {
             memo_done,
             memo_snooze,
             memo_clear_done,
+            rem_current,
+            rem_dismiss,
             shell_open,
             shell_reveal,
-            update_check,
+            scrollx::scroll_start,
+            scrollx::scroll_done,
+            scrollx::scroll_cancel,
+            extras::update_check,
+            extras::update_download,
+            update_skip,
+            extras::ctx_install,
+            extras::ctx_status,
+            extras::ctx_export,
+            extras::vf_caps,
+            extras::vf_pick,
+            extras::vf_plan,
+            extras::vf_start,
+            extras::vf_cancel,
+            extras::vf_reveal,
+            extras::vf_open,
+            extras::board_float,
+            extras::board_unfloat,
             desk_plan,
             desk_run,
             desk_undo,
@@ -1419,6 +1538,7 @@ fn main() {
             shotx::shot_windows,
             shotx::shot_capture_window,
             shotx::desk_icons,
+            deskhover::desk_rects,
             shotx::desk_toggle,
             autolaunch_set,
             win_bounds,
@@ -1426,6 +1546,10 @@ fn main() {
             win_minimize,
             win_hide,
             win_set_theme,
+            rec_pause_toggle,
+            recflow::rec_hud_mode,
+            recflow::rec_countdown,
+            recflow::rec_countdown_cancel,
             rec_stop,
             rec_status,
             rec_list,
@@ -1445,7 +1569,6 @@ fn main() {
             overlay::overlay_elements,
             overlay::overlay_ready,
             overlay::archive_targets,
-            overlay::scroll_start,
             overlay::shot_selftest,
             overlay::overlay_selftest,
             overlay::overlay_probe_report,
@@ -1453,6 +1576,7 @@ fn main() {
             pin::pin_close,
             pin::pin_copy,
             pin::pin_copy_text,
+            pin::pin_text,
             pin::pin_toggle_through,
             pin::pin_set_always_on_top,
         ])

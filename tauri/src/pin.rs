@@ -27,6 +27,45 @@ pub fn create_pin_window(app: &AppHandle, src: &str, w: f64, h: f64) -> Result<S
     Ok(label)
 }
 
+/// 把一段文字钉在屏幕上（原版 pin:text），复用 pin.html 的 kind=text 分支
+#[tauri::command]
+pub fn pin_text(app: AppHandle, payload: Value) -> Value {
+    let raw = payload
+        .get("args")
+        .and_then(|a| a.get(0))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let t = raw.trim().to_string();
+    if t.is_empty() {
+        return json!({ "ok": false, "error": "没有可贴的文字" });
+    }
+    if t.chars().count() > 20000 {
+        return json!({ "ok": false, "error": "文字太长（上限 2 万字）" });
+    }
+    let st = app.state::<AppState>();
+    let n = st.pin_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let label = format!("pin-{n}");
+    let query = format!("kind=text&text={}&w=320&h=120", urlencode(&t));
+    match WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(format!("pin.html?{query}").into()))
+        .title("文字贴图")
+        .inner_size(320.0, 120.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .shadow(false)
+        .build()
+    {
+        Ok(w) => {
+            let _ = w.set_always_on_top(true);
+            json!({ "ok": true, "id": label })
+        }
+        Err(e) => json!({ "ok": false, "error": format!("创建文字贴图失败：{e}") }),
+    }
+}
+
 fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {

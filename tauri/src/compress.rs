@@ -178,6 +178,20 @@ pub fn start(
     custom: &Value,
     delete_original: bool,
 ) -> Value {
+    start_as(app, cfg, rec_id, rec_file, preset, custom, delete_original, "rec")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn start_as(
+    app: tauri::AppHandle,
+    cfg: &Value,
+    rec_id: &str,
+    rec_file: &str,
+    preset: &str,
+    custom: &Value,
+    delete_original: bool,
+    mode: &str,
+) -> Value {
     use tauri::Emitter;
     let Some(exe) = resolve(cfg) else {
         return json!({ "ok": false, "code": "no-ffmpeg", "error": "没有找到 ffmpeg", "hint": "在设置里填 ffmpeg 路径" });
@@ -204,6 +218,7 @@ pub fn start(
     }
 
     let jid = job_id.clone();
+    let mode_s = mode.to_string();
     let out_s = out.to_string_lossy().to_string();
     let rec_id_s = rec_id.to_string();
     let handle = app.clone();
@@ -251,7 +266,11 @@ pub fn start(
                             let pct = ((s / secs) * 100.0).clamp(0.0, 100.0) as i64;
                             if pct != last_pct {
                                 last_pct = pct;
-                                let _ = handle.emit("rec:compress", json!({ "jobId": jid, "state": "running", "pct": pct }));
+                                if mode_s == "vf" {
+                                    let _ = handle.emit("vf:compress", json!({ "type": "progress", "percent": pct, "speed": 0 }));
+                                } else {
+                                    let _ = handle.emit("rec:compress", json!({ "jobId": jid, "state": "running", "pct": pct }));
+                                }
                             }
                         }
                     }
@@ -261,8 +280,21 @@ pub fn start(
         let status = child.wait();
         let ok = status.map(|s| s.success()).unwrap_or(false);
         if let (true, Ok(md)) = (ok, std::fs::metadata(&out_s)) {
+            let src_bytes = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
             if delete_original {
                 let _ = std::fs::remove_file(&src);
+            }
+            if mode_s == "vf" {
+                let _ = handle.emit(
+                    "vf:compress",
+                    json!({
+                        "type": "done",
+                        "file": out_s,
+                        "bytes": md.len(),
+                        "source": { "bytes": src_bytes },
+                    }),
+                );
+                return;
             }
             let _ = handle.emit(
                 "rec:compress",
@@ -286,7 +318,11 @@ pub fn start(
                 }),
             );
         } else {
-            let _ = handle.emit("rec:compress", json!({ "jobId": jid, "state": "error", "error": "ffmpeg 没有成功输出文件" }));
+            if mode_s == "vf" {
+                let _ = handle.emit("vf:compress", json!({ "type": "error", "message": "ffmpeg 没有成功输出文件" }));
+            } else {
+                let _ = handle.emit("rec:compress", json!({ "jobId": jid, "state": "error", "error": "ffmpeg 没有成功输出文件" }));
+            }
         }
     });
 

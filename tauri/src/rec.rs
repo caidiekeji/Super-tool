@@ -5,6 +5,9 @@
 mod imp {
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// 录制暂停：暂停期间不送帧，等于这段画面不进视频（达不到"续录同一时间轴"，但确实停录）
+pub static PAUSED: AtomicBool = AtomicBool::new(false);
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -62,6 +65,9 @@ mod imp {
             frame: &mut Frame,
             control: InternalCaptureControl,
         ) -> Result<(), Self::Error> {
+            if PAUSED.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             self.frames.fetch_add(1, Ordering::Relaxed);
             if let Some(enc) = self.enc.as_mut() {
                 enc.send_frame(frame)?;
@@ -160,6 +166,17 @@ mod imp {
         stop()
     }
 
+    pub fn is_paused() -> bool {
+        PAUSED.load(Ordering::Relaxed)
+    }
+
+    pub fn pause_toggle() -> Value {
+        let next = !PAUSED.load(Ordering::Relaxed);
+        PAUSED.store(next, Ordering::Relaxed);
+        crate::log::info(&format!("rec_pause {next}"));
+        json!({ "ok": true, "paused": next })
+    }
+
     pub fn status() -> Value {
         let guard = match SESSION.lock() {
             Ok(g) => g,
@@ -179,6 +196,7 @@ mod imp {
 
     /// 停止并等待封装收尾，最多等 20 秒
     pub fn stop() -> Result<Value, String> {
+        PAUSED.store(false, Ordering::Relaxed);
         let (path, seconds, frames, done) = {
             let guard = SESSION.lock().map_err(|e| e.to_string())?;
             match guard.as_ref() {
@@ -241,6 +259,16 @@ mod imp {
     pub fn status() -> Value {
         serde_json::json!({ "ok": true, "running": false })
     }
+    pub fn is_paused() -> bool {
+        PAUSED.load(Ordering::Relaxed)
+    }
+
+    pub fn pause_toggle() -> Value {
+        serde_json::json!({ "ok": false, "error": "录屏只支持 Windows" })
+    }
+    pub fn is_paused() -> bool {
+        false
+    }
     pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
@@ -248,9 +276,10 @@ mod imp {
         Err("录屏只支持 Windows".into())
     }
     pub fn stop() -> Result<Value, String> {
+        PAUSED.store(false, Ordering::Relaxed);
         Err("当前没有在录制".into())
     }
 }
 
 #[allow(unused_imports)]
-pub use imp::{probe, start, start_with, status, stop};
+pub use imp::{is_paused, pause_toggle, probe, start, start_with, status, stop};

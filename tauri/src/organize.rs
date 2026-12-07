@@ -387,6 +387,17 @@ fn move_file(src: &Path, dst: &Path) -> Result<&'static str, String> {
 }
 
 pub fn execute(store: &mut crate::store::Store, root: &str, items: &Value, mode: &str) -> Value {
+    execute_with(store, root, items, mode, &mut |_, _| {})
+}
+
+/// 带进度回调的版本：每处理一个文件回报一次，前端进度条靠它
+pub fn execute_with(
+    store: &mut crate::store::Store,
+    root: &str,
+    items: &Value,
+    mode: &str,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Value {
     let batch_id = new_batch_id();
     let batch = json!({
         "id": batch_id,
@@ -400,11 +411,16 @@ pub fn execute(store: &mut crate::store::Store, root: &str, items: &Value, mode:
 
     let (mut done, mut skipped, mut failed) = (0, 0, 0);
     let mut results = Vec::new();
+    let todo = items.as_array().cloned().unwrap_or_default();
+    let total = todo.len();
+    let mut idx = 0usize;
 
-    for it in items.as_array().cloned().unwrap_or_default() {
+    for it in todo {
         if it.get("selected").and_then(|v| v.as_bool()) == Some(false) {
             continue;
         }
+        idx += 1;
+        progress(idx, total);
         let src = it.get("src").and_then(|v| v.as_str()).unwrap_or("");
         let dst_s = it.get("dst").and_then(|v| v.as_str()).unwrap_or("");
         if src.is_empty() || dst_s.is_empty() {
@@ -740,6 +756,37 @@ pub fn assign_virtual(store: &mut crate::store::Store, files: &Value, category_n
     }
     store.save();
     json!({ "ok": true, "categoryId": cid, "added": added })
+}
+
+/// 按分类 ID 打标（截图归档用；分类是虚拟的，不动文件）
+pub fn assign_to_category(store: &mut crate::store::Store, cid: i64, path: &str) -> Value {
+    let exists_cat = store.db.categories.iter().any(|c| c.get("id").and_then(|v| v.as_i64()) == Some(cid));
+    if !exists_cat {
+        return json!({ "ok": false, "error": "分类不存在" });
+    }
+    let p = Path::new(path);
+    if !p.exists() {
+        return json!({ "ok": false, "error": "文件不在了" });
+    }
+    let dup = store
+        .db
+        .members
+        .iter()
+        .any(|m| m.get("category_id").and_then(|v| v.as_i64()) == Some(cid) && m.get("path").and_then(|v| v.as_str()) == Some(path));
+    if !dup {
+        store.db.members.push(json!({ "category_id": cid, "path": path }));
+    }
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !store.db.files.iter().any(|f| f.get("path").and_then(|v| v.as_str()) == Some(path)) {
+        store.db.files.push(json!({
+            "path": path, "name": name, "ext": ext, "size": size,
+            "mtime": crate::paths::now_ms(), "source_type": "shot", "categories": [],
+        }));
+    }
+    store.save();
+    json!({ "ok": true, "duplicate": dup })
 }
 
 pub fn remove_member(store: &mut crate::store::Store, category_id: i64, path: &str) -> Value {

@@ -911,6 +911,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tokio",
+ "windows 0.62.2",
  "windows-capture",
  "winreg 0.52.0",
 ]

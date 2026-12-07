@@ -355,6 +355,7 @@ pub fn desk_toggle(app: AppHandle, payload: Value) -> Value {
     let on = payload.get("args").and_then(|a| a.get(0)).and_then(|v| v.as_bool()).unwrap_or(true);
     let label = "desk-layer";
     if !on {
+        crate::deskhover::stop_hover();
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.close();
         }
@@ -377,6 +378,7 @@ pub fn desk_toggle(app: AppHandle, payload: Value) -> Value {
             .build();
         match built {
             Ok(w) => {
+                crate::deskhover::start_hover(app.clone());
                 if let Ok(Some(mon)) = app.primary_monitor() {
                     let p = mon.position();
                     let s = mon.size();

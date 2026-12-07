@@ -219,6 +219,16 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
     if action == "pin" {
         let _ = pin::create_pin_window(&app, &file.to_string_lossy(), width as f64, height as f64);
     }
+    // 归档：把这张图真的挂到分类或格子里
+    let mut archived = Value::Null;
+    if action == "archive" {
+        let kind = payload.get("archive").and_then(|a| a.get("kind")).and_then(|v| v.as_str()).unwrap_or("cat");
+        let aid = payload.get("archive").and_then(|a| a.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+        archived = archive_into(&app, kind, aid, &file.to_string_lossy());
+        if archived.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            crate::recflow::toast(&app, "warn", &format!("归档没成功：{}", archived["error"].as_str().unwrap_or("未知原因")));
+        }
+    }
 
     // 按设置决定截图后的动作
     let after = app
@@ -258,6 +268,7 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
         "shotId": id,
         "path": file.to_string_lossy(),
         "savedTo": saved_to,
+        "archived": archived,
         "copied": copied,
         "width": width,
         "height": height,
@@ -318,14 +329,62 @@ pub fn overlay_ready() -> Value {
     json!({ "ok": true })
 }
 
+/// 「更多 → 归档」的目标列表：真实分类 + 真实格子，带各自条目数
 #[tauri::command]
-pub fn archive_targets() -> Value {
-    json!({ "ok": true, "categories": [], "boards": [] })
+pub fn archive_targets(app: AppHandle) -> Value {
+    let st = app.state::<AppState>();
+    let guard = match st.store.lock() {
+        Ok(g) => g,
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    let cats = crate::organize::categories(&guard)["categories"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| {
+            json!({
+                "id": c["id"],
+                "name": c["name"],
+                "path": c["path"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("/")).unwrap_or_default(),
+                "count": c["count"],
+            })
+        })
+        .collect::<Vec<_>>();
+    let boards: Vec<Value> = crate::boards::list(&guard)["boards"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| {
+            let id = b["id"].as_str().unwrap_or("").to_string();
+            let kind = b["kind"].as_str().unwrap_or("dir").to_string();
+            let count = if kind == "pin" {
+                b["items"].as_array().map(|a| a.len()).unwrap_or(0)
+            } else {
+                crate::boards::entries(&guard, &id)["entries"].as_array().map(|a| a.len()).unwrap_or(0)
+            };
+            json!({ "id": id, "name": b["name"], "kind": kind, "count": count })
+        })
+        .collect();
+    json!({ "ok": true, "categories": cats, "boards": boards })
 }
 
-#[tauri::command]
-pub fn scroll_start(_opts: Option<Value>) -> Value {
-    json!({ "ok": false, "error": "滚动截图还没迁到这个内核" })
+fn archive_into(app: &AppHandle, kind: &str, id: &str, path: &str) -> Value {
+    let st = app.state::<AppState>();
+    let mut guard = match st.store.lock() {
+        Ok(g) => g,
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    if kind == "board" {
+        return crate::boards::add_items(&mut guard, &json!({ "id": id, "paths": [path] }));
+    }
+    let cid: i64 = match id.parse() {
+        Ok(v) => v,
+        Err(_) => return json!({ "ok": false, "error": "分类 ID 不合法" }),
+    };
+    // 分类只打标（虚拟分类），不动文件本身
+    crate::organize::assign_to_category(&mut guard, cid, path)
 }
 
 /* ---------------- 覆盖层几何自测 ----------------
