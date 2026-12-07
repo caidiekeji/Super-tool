@@ -9,6 +9,42 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 纯逻辑回归：规则引擎 / 存储 / 提醒 / 桌面格子。不依赖 tauri 运行时，ubuntu 就能跑。
+  core-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tauri/core-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo test
+        run: cargo test
+
+  # 前端契约压测：把 12 个页面放进 chromium，注入 mock IPC，抓 TypeError 与缺失 shim。
+  ui-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tauri
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install playwright
+        run: |
+          npm install --no-audit --no-fund
+          npm i --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+
+      - name: UI contract tests
+        run: node ui-tests/run.mjs
+
   tauri-windows:
     runs-on: windows-latest
     defaults:

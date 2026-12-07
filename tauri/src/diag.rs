@@ -33,14 +33,14 @@ fn os_info() -> Value {
         // "Professional" 里也有字母 N，必须按结尾判定，否则全量误报成 N 版
         let ed = edition.trim().to_uppercase();
         let is_n = ed.ends_with('N');
-        return json!({
+        json!({
             "product": product,
             "build": build,
             "buildNumber": build.split('.').next().unwrap_or("").parse::<u32>().unwrap_or(0),
             "edition": edition,
             "isN": is_n,
             "arch": std::env::consts::ARCH,
-        });
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {

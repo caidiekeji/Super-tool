@@ -493,7 +493,7 @@ fn toggle_record(app: AppHandle) {
 
 /* ------------------------------ 通用取参 ------------------------------ */
 
-fn arg<'a>(p: &'a Value, i: usize) -> &'a Value {
+fn arg(p: &Value, i: usize) -> &Value {
     p.get("args").and_then(|a| a.get(i)).unwrap_or(&Value::Null)
 }
 
@@ -1015,7 +1015,7 @@ fn desk_plan(state: State<'_, AppState>) -> Value {
         }
     }
     let rules = match state.store.lock() {
-        Ok(s) => s.db.config.get("rules").cloned().unwrap_or_else(|| organize::default_rules()),
+        Ok(s) => s.db.config.get("rules").cloned().unwrap_or_else(organize::default_rules),
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
     let rules = if rules.as_array().map(|a| a.is_empty()).unwrap_or(true) { organize::default_rules() } else { rules };
@@ -1140,10 +1140,10 @@ fn dialog_save_file(payload: Value) -> Value {
         if !name.is_empty() {
             d = d.set_file_name(&name);
         }
-        return match d.save_file() {
+        match d.save_file() {
             Some(p) => json!({ "ok": true, "path": p.to_string_lossy() }),
             None => json!({ "ok": false, "cancelled": true, "error": "已取消" }),
-        };
+        }
     }
     #[cfg(not(windows))]
     json!({ "ok": false, "error": "仅支持 Windows" })
@@ -1222,7 +1222,7 @@ fn hotkey_set(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Val
     let warning = if !blocked.is_empty() {
         format!("这些键位没注册成功：{}", blocked.join("、"))
     } else if !fallback.is_empty() {
-        format!("{}", fallback.join("、"))
+        fallback.join("、")
     } else {
         String::new()
     };
@@ -1470,7 +1470,7 @@ fn main() {
                         }
                         Some("stopRec") => toggle_record(app.clone()),
                         Some("pin") => {
-                            recflow::toast(&app, "info", "先用区域截图把图钉到屏幕上");
+                            recflow::toast(app, "info", "先用区域截图把图钉到屏幕上");
                         }
                         _ => {}
                     }

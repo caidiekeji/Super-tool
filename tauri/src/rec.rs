@@ -86,7 +86,7 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
                         // 裁剪 → 转 BGRA + 翻转行序（MF buffer 通道要求 bottom-up）
                         let out = {
                             let mut scratch = Vec::new();
-                            let mut fb = frame.buffer_crop(cx, cy, cx + cw, cy + ch)?;
+                            let fb = frame.buffer_crop(cx, cy, cx + cw, cy + ch)?;
                             let src = fb.as_nopadding_buffer(&mut scratch);
                             flip_rgba_to_bgra(src, cw, ch)
                         };
@@ -108,7 +108,6 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
     pub struct Session {
         pub path: String,
         pub started: Instant,
-        pub started_at: i64,
         pub stop: Arc<AtomicBool>,
         pub frames: Arc<AtomicU64>,
         pub done: Arc<AtomicBool>,
@@ -230,7 +229,6 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
         *guard = Some(Session {
             path: path_str.clone(),
             started: Instant::now(),
-            started_at,
             stop,
             frames,
             done,
@@ -240,10 +238,6 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 
     pub fn start_with(app: &tauri::AppHandle, audio: bool) -> Result<Value, String> {
         start_with_rect(app, audio, None, 30)
-    }
-
-    pub fn start(app: &tauri::AppHandle) -> Result<Value, String> {
-        start_with(app, false)
     }
 
     /// 探针：录制固定秒数后自动停止，复用正式链路
@@ -340,9 +334,6 @@ mod imp {
     pub fn start_with(_app: &tauri::AppHandle, _audio: bool) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
-    pub fn start(_app: &tauri::AppHandle) -> Result<Value, String> {
-        Err("录屏只支持 Windows".into())
-    }
     pub fn probe(_app: &tauri::AppHandle, _secs: u64) -> Result<Value, String> {
         Err("录屏只支持 Windows".into())
     }
@@ -365,5 +356,5 @@ mod imp {
 
 #[allow(unused_imports)]
 pub use imp::{
-    active_path, is_paused, pause_toggle, probe, start, start_with, start_with_rect, status, stop,
+    active_path, is_paused, pause_toggle, probe, start_with, start_with_rect, status, stop,
 };

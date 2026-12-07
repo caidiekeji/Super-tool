@@ -1236,7 +1236,7 @@ $('#btnAddRule').addEventListener('click', () => {
 
 $('#btnResetRules').addEventListener('click', async () => {
   const res = await API.rulesDefaults();
-  state.rules = res.rules;
+  state.rules = Array.isArray(res && res.rules) ? res.rules : [];
   renderRules();
   saveRules();
   toast('已恢复默认规则', 'ok');

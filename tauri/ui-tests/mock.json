@@ -1,0 +1,835 @@
+{
+ "desk_rects": {
+  "ok": true,
+  "count": 0
+ },
+ "diagnose": {
+  "ok": true,
+  "dataDir": "/d",
+  "dataWritable": true,
+  "paths": {
+   "appData": "/d",
+   "journals": "/d/journals",
+   "pictures": "/d/pictures",
+   "records": "/d/records",
+   "shots": "/d/shots",
+   "clips": "/d/clips",
+   "tmp": "/d/tmp"
+  },
+  "writable": {
+   "/d": true
+  },
+  "media": {
+   "mp4": true,
+   "webm": false
+  },
+  "capture": {
+   "ok": true,
+   "ms": 120,
+   "screens": 1,
+   "error": null
+  },
+  "screens": [
+   {
+    "id": 0,
+    "x": 0,
+    "y": 0,
+    "width": 2880,
+    "height": 1800,
+    "scale": 1.75,
+    "primary": true
+   }
+  ],
+  "screenSources": [
+   {
+    "id": "screen:0",
+    "name": "显示器 1",
+    "thumb": ""
+   }
+  ],
+  "windowSources": [],
+  "hotkeys": [
+   {
+    "accel": "Alt+A",
+    "registered": true
+   }
+  ],
+  "compress": {
+   "ok": false,
+   "bin": null,
+   "error": "未找到 ffmpeg"
+  },
+  "boot": null,
+  "versions": {
+   "app": "0.9.6",
+   "runtime": "tauri",
+   "webview": "test",
+   "os": "Windows 10"
+  }
+ },
+ "probe_png": {
+  "ok": true,
+  "error": "",
+  "path": ""
+ },
+ "copy_text": {
+  "ok": true,
+  "error": ""
+ },
+ "media_data_url": {
+  "ok": true,
+  "error": "",
+  "bytes": 0,
+  "mime": "",
+  "dataUrl": ""
+ },
+ "vf_caps": {
+  "ok": true,
+  "encoder": {},
+  "hint": {},
+  "path": "",
+  "available": {},
+  "code": "",
+  "version": 0
+ },
+ "vf_pick": {
+  "ok": true,
+  "error": "",
+  "name": "",
+  "cancelled": {},
+  "bytes": 0,
+  "path": "",
+  "files": []
+ },
+ "vf_plan": {
+  "ok": true,
+  "name": "",
+  "ruleName": "",
+  "ext": "",
+  "conflictWith": {},
+  "code": "",
+  "items": [],
+  "ruleId": "",
+  "dst": {},
+  "target": {},
+  "estimateBytes": 0,
+  "source": {},
+  "src": {},
+  "status": "",
+  "opType": "",
+  "error": "",
+  "ruleErrors": {},
+  "summary": 0,
+  "mtime": {},
+  "estimateRatio": {},
+  "selected": true,
+  "targetFolder": {},
+  "size": 0
+ },
+ "vf_start": {
+  "ok": true,
+  "error": "",
+  "code": ""
+ },
+ "vf_cancel": {
+  "ok": true
+ },
+ "vf_reveal": {
+  "ok": true
+ },
+ "vf_open": {
+  "ok": true
+ },
+ "ctx_install": {
+  "ok": true,
+  "error": "",
+  "enabled": true,
+  "count": 0
+ },
+ "ctx_status": {
+  "ok": true,
+  "supported": true,
+  "total": 0,
+  "installed": true
+ },
+ "ctx_export": {
+  "ok": true,
+  "error": "",
+  "path": ""
+ },
+ "board_float": {
+  "ok": true,
+  "error": "",
+  "reused": {}
+ },
+ "board_unfloat": {
+  "ok": true
+ },
+ "update_check": {
+  "ok": true,
+  "error": "",
+  "info": {},
+  "hasUpdate": true,
+  "checking": true,
+  "current": "",
+  "note": ""
+ },
+ "update_download": {
+  "ok": true,
+  "error": "",
+  "path": "",
+  "downloading": {},
+  "progress": {}
+ },
+ "app_info": {
+  "ok": true,
+  "version": "0.9.6",
+  "runtime": "tauri",
+  "dataDir": "/d",
+  "paths": {
+   "appData": "/d",
+   "journals": "/d/journals",
+   "pictures": "/d/pictures",
+   "records": "/d/records"
+  },
+  "config": {},
+  "stats": {
+   "files": 0,
+   "ocrIndexed": 0,
+   "shots": 0,
+   "clips": 0,
+   "recordings": 0,
+   "batches": 0,
+   "categories": 0
+  },
+  "update": {
+   "checking": false
+  }
+ },
+ "config_get": {
+  "ok": true,
+  "config": {}
+ },
+ "config_set": {
+  "ok": true,
+  "error": ""
+ },
+ "clip_list": {
+  "ok": true,
+  "items": []
+ },
+ "clip_copy": {
+  "ok": true,
+  "error": ""
+ },
+ "clip_remove": {
+  "ok": true,
+  "error": ""
+ },
+ "clip_clear": {
+  "ok": true,
+  "error": "",
+  "removed": 0
+ },
+ "clip_status": {
+  "ok": true,
+  "status": "",
+  "error": ""
+ },
+ "shot_list": {
+  "ok": true,
+  "items": [],
+  "shots": []
+ },
+ "shot_remove": {
+  "ok": true,
+  "error": "",
+  "removed": 0
+ },
+ "shot_copy": {
+  "ok": true,
+  "error": ""
+ },
+ "shot_reveal": {
+  "ok": true
+ },
+ "open_main": {
+  "ok": true
+ },
+ "rec_start": {
+  "ok": true,
+  "path": "",
+  "running": {}
+ },
+ "rec_pause_toggle": {
+  "ok": true,
+  "ms": 0,
+  "paused": true
+ },
+ "rec_stop": {
+  "ok": true,
+  "file": "",
+  "rec": {},
+  "bytes": 0,
+  "paused": true,
+  "fps": 0,
+  "path": "",
+  "frames": 0,
+  "result": {},
+  "id": "",
+  "seconds": {},
+  "running": {},
+  "ms": 0
+ },
+ "rec_status": {
+  "ok": true,
+  "seconds": {},
+  "running": {},
+  "path": "",
+  "frames": 0
+ },
+ "rec_list": {
+  "ok": true,
+  "recordings": [],
+  "items": []
+ },
+ "rec_remove": {
+  "ok": true
+ },
+ "open_path": {
+  "ok": true
+ },
+ "record_probe": {
+  "ok": true
+ },
+ "log_tail": {
+  "ok": true,
+  "text": ""
+ },
+ "hide_main": {
+  "ok": true
+ },
+ "org_scan": {
+  "ok": true,
+  "items": [],
+  "scanned": 0
+ },
+ "org_plan": {
+  "ok": true,
+  "items": [],
+  "summary": {
+   "total": 0,
+   "matched": 0,
+   "unmatched": 0,
+   "conflicts": 0,
+   "byTarget": {}
+  },
+  "ruleErrors": []
+ },
+ "org_execute": {
+  "ok": true,
+  "error": "",
+  "total": 0,
+  "current": ""
+ },
+ "org_batches": {
+  "ok": true,
+  "batches": []
+ },
+ "org_detail": {
+  "ok": true,
+  "error": ""
+ },
+ "org_rollback": {
+  "ok": true,
+  "error": ""
+ },
+ "org_dupes": {
+  "ok": true,
+  "groups": [],
+  "scanned": 0
+ },
+ "org_rules_defaults": {
+  "ok": true,
+  "rules": {}
+ },
+ "org_rules_validate": {
+  "ok": true,
+  "errors": {},
+  "count": 0
+ },
+ "org_index": {
+  "ok": true,
+  "error": "",
+  "indexed": {}
+ },
+ "cat_list": {
+  "ok": true,
+  "categories": []
+ },
+ "cat_create": {
+  "ok": true,
+  "error": ""
+ },
+ "cat_members": {
+  "ok": true,
+  "error": ""
+ },
+ "cat_assign": {
+  "ok": true,
+  "error": ""
+ },
+ "cat_solidify": {
+  "ok": true,
+  "error": ""
+ },
+ "cat_remove_member": {
+  "ok": true,
+  "error": ""
+ },
+ "file_search": {
+  "ok": true,
+  "results": [],
+  "tookMs": 0
+ },
+ "board_list": {
+  "ok": true,
+  "boards": []
+ },
+ "board_entries": {
+  "ok": true,
+  "entries": []
+ },
+ "board_create": {
+  "ok": true,
+  "error": ""
+ },
+ "board_update": {
+  "ok": true,
+  "error": ""
+ },
+ "board_remove": {
+  "ok": true,
+  "error": ""
+ },
+ "board_reorder": {
+  "ok": true,
+  "error": ""
+ },
+ "board_add_items": {
+  "ok": true,
+  "error": ""
+ },
+ "board_remove_item": {
+  "ok": true,
+  "error": ""
+ },
+ "board_desktop": {
+  "ok": true,
+  "error": ""
+ },
+ "board_auto_group": {
+  "ok": true,
+  "error": ""
+ },
+ "memo_list": {
+  "ok": true,
+  "items": [],
+  "pending": 0
+ },
+ "memo_add": {
+  "ok": true,
+  "error": ""
+ },
+ "memo_update": {
+  "ok": true,
+  "error": ""
+ },
+ "memo_remove": {
+  "ok": true,
+  "error": ""
+ },
+ "memo_done": {
+  "ok": true,
+  "error": ""
+ },
+ "memo_snooze": {
+  "ok": true,
+  "error": ""
+ },
+ "rem_current": {
+  "ok": true,
+  "item": {},
+  "current": ""
+ },
+ "rem_dismiss": {
+  "ok": true
+ },
+ "memo_clear_done": {
+  "ok": true,
+  "error": ""
+ },
+ "boot_report": {
+  "ok": true,
+  "dataDir": "",
+  "version": 0
+ },
+ "rec_abort": {
+  "ok": true,
+  "error": "",
+  "idle": {},
+  "removed": 0
+ },
+ "seed_demo": {
+  "ok": true,
+  "error": "",
+  "created": {},
+  "path": ""
+ },
+ "update_skip": {
+  "ok": true,
+  "updateSkippedVersion": 0
+ },
+ "shell_open": {
+  "ok": true
+ },
+ "shell_reveal": {
+  "ok": true
+ },
+ "desk_plan": {
+  "ok": true,
+  "items": [],
+  "scanned": 0
+ },
+ "desk_run": {
+  "ok": true,
+  "error": "",
+  "root": {},
+  "desktop": {}
+ },
+ "desk_undo": {
+  "ok": true,
+  "error": ""
+ },
+ "dialog_pick_folder": {
+  "ok": true,
+  "error": "",
+  "path": "",
+  "cancelled": {}
+ },
+ "dialog_save_file": {
+  "ok": true,
+  "error": "",
+  "path": "",
+  "cancelled": {}
+ },
+ "hotkey_get": {
+  "ok": true,
+  "status": "",
+  "hotkeys": []
+ },
+ "hotkey_set": {
+  "ok": true,
+  "error": "",
+  "warning": {},
+  "status": "",
+  "hotkeys": []
+ },
+ "autolaunch_set": {
+  "ok": true,
+  "error": "",
+  "enabled": true
+ },
+ "win_bounds": {
+  "ok": true,
+  "error": "",
+  "y": 0,
+  "maximized": true,
+  "height": 0,
+  "width": 0,
+  "x": 0,
+  "hidden": true
+ },
+ "win_minimize": {
+  "ok": true
+ },
+ "win_hide": {
+  "ok": true
+ },
+ "win_toggle_max": {
+  "ok": true,
+  "maximized": true
+ },
+ "win_set_theme": {
+  "ok": true
+ },
+ "shot_fullscreen": {
+  "ok": true,
+  "error": "",
+  "args": {},
+  "shot": {}
+ },
+ "shot_clear": {
+  "ok": true,
+  "error": "",
+  "removed": 0
+ },
+ "rec_compress_caps": {
+  "ok": true,
+  "encoder": {},
+  "hint": {},
+  "path": "",
+  "available": {},
+  "code": "",
+  "version": 0
+ },
+ "rec_compress_plan": {
+  "ok": true,
+  "name": "",
+  "ruleName": "",
+  "ext": "",
+  "conflictWith": {},
+  "code": "",
+  "items": [],
+  "ruleId": "",
+  "dst": {},
+  "target": {},
+  "estimateBytes": 0,
+  "source": {},
+  "src": {},
+  "status": "",
+  "opType": "",
+  "error": "",
+  "ruleErrors": {},
+  "summary": 0,
+  "mtime": {},
+  "estimateRatio": {},
+  "selected": true,
+  "targetFolder": {},
+  "size": 0
+ },
+ "rec_compress_start": {
+  "ok": true,
+  "error": "",
+  "code": ""
+ },
+ "rec_compress_cancel": {
+  "ok": true
+ },
+ "take_startup_file": {
+  "ok": true,
+  "file": ""
+ },
+ "overlay_start": {
+  "ok": true,
+  "error": ""
+ },
+ "overlay_pull": {
+  "ok": true,
+  "error": "",
+  "height": 0,
+  "width": 0,
+  "sw": {},
+  "path": "",
+  "sh": {}
+ },
+ "overlay_image_data": {
+  "ok": true,
+  "dataUrl": ""
+ },
+ "overlay_action": {
+  "ok": true,
+  "error": "",
+  "savedTo": {},
+  "ocr_ms": 0,
+  "shotId": "",
+  "copied": {},
+  "height": 0,
+  "width": 0,
+  "args": {},
+  "path": "",
+  "created_at": {},
+  "id": "",
+  "ocr_status": "",
+  "shot": {},
+  "original": {},
+  "source": {},
+  "archived": {},
+  "thumb": ""
+ },
+ "overlay_cancel": {
+  "ok": true,
+  "error": ""
+ },
+ "overlay_windows": {
+  "ok": true,
+  "windows": [],
+  "error": ""
+ },
+ "overlay_elements": {
+  "ok": true,
+  "rects": {},
+  "error": ""
+ },
+ "overlay_ready": {
+  "ok": true
+ },
+ "archive_targets": {
+  "ok": true,
+  "error": "",
+  "name": "",
+  "kind": {},
+  "path": "",
+  "id": "",
+  "boards": [],
+  "categories": [],
+  "count": 0
+ },
+ "overlay_probe_report": {
+  "ok": true
+ },
+ "overlay_selftest": {
+  "ok": true,
+  "scale": 0,
+  "actual": {},
+  "y": 0,
+  "height": 0,
+  "width": 0,
+  "expected": {},
+  "logicalHeight": 0,
+  "x": 0,
+  "py": 0,
+  "logicalWidth": 0,
+  "index": 0,
+  "px": 0
+ },
+ "shot_selftest": {
+  "ok": true,
+  "clipboard": {},
+  "height": 0,
+  "width": 0,
+  "screenHeight": 0,
+  "bytes": 0,
+  "path": "",
+  "screenWidth": 0
+ },
+ "pin_text": {
+  "ok": true,
+  "error": "",
+  "id": ""
+ },
+ "pin_zoom": {
+  "ok": true,
+  "width": 0,
+  "height": 0
+ },
+ "pin_close": {
+  "ok": true
+ },
+ "pin_copy": {
+  "ok": true,
+  "error": ""
+ },
+ "pin_copy_text": {
+  "ok": true,
+  "error": ""
+ },
+ "pin_toggle_through": {
+  "ok": true,
+  "error": "",
+  "through": true
+ },
+ "pin_set_always_on_top": {
+  "ok": true
+ },
+ "rec_countdown": {
+  "ok": true,
+  "error": "",
+  "mode": "",
+  "rect": {}
+ },
+ "rec_countdown_cancel": {
+  "ok": true
+ },
+ "rec_hud_mode": {
+  "ok": true,
+  "recHudMini": {},
+  "mini": {}
+ },
+ "scroll_start": {
+  "ok": true,
+  "error": "",
+  "height": 0,
+  "frames": 0,
+  "hint": {}
+ },
+ "scroll_cancel": {
+  "ok": true
+ },
+ "scroll_done": {
+  "ok": true,
+  "error": "",
+  "shotId": "",
+  "height": 0,
+  "width": 0,
+  "path": "",
+  "id": ""
+ },
+ "shot_get": {
+  "ok": true,
+  "error": "",
+  "manifest": {},
+  "ocr": {},
+  "shot": {},
+  "layers": []
+ },
+ "shot_save": {
+  "ok": true,
+  "error": ""
+ },
+ "shot_set_index": {
+  "ok": true,
+  "error": "",
+  "indexed": {}
+ },
+ "shot_ocr": {
+  "ok": true,
+  "error": "",
+  "ocr": {}
+ },
+ "shot_open_editor": {
+  "ok": true,
+  "error": "",
+  "reused": {}
+ },
+ "pin_from_shot": {
+  "ok": true,
+  "error": ""
+ },
+ "shot_windows": {
+  "ok": true,
+  "windows": [],
+  "error": ""
+ },
+ "shot_capture_window": {
+  "ok": true,
+  "error": "",
+  "id": "",
+  "args": {}
+ },
+ "desk_icons": {
+  "ok": true,
+  "state": {},
+  "error": ""
+ },
+ "desk_toggle": {
+  "ok": true,
+  "error": "",
+  "on": 0
+ },
+ "get_hotkeys": {
+  "ok": true,
+  "hotkeys": [],
+  "status": {}
+ }
+}

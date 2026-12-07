@@ -1,43 +1,67 @@
 //! 备忘提醒：单次/到点提醒，落 db.reminders，后台线程每 20 秒扫一次。
+//!
+//! 契约与 Electron 版 `src/main/reminders.js` 保持一致（前端按这个契约写的）：
+//!   条目 { id, text, dueAt, createdAt, done, doneAt, firedAt }
+//!   list → { ok, items, pending }
+//!   add  → { ok, item }
+//! 旧的 `at` / `fired` 字段仍可读，避免升级后历史提醒丢时间。
 
 use serde_json::{json, Value};
 
+/// 到期时间；新数据写 dueAt，旧数据只有 at。
+fn due_at(r: &Value) -> i64 {
+    r.get("dueAt")
+        .or_else(|| r.get("at"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+}
+
+/// 是否已弹过窗（新数据写 firedAt 时间戳，旧数据是 fired 布尔）。
+fn already_fired(r: &Value) -> bool {
+    r.get("firedAt").and_then(|v| v.as_i64()).unwrap_or(0) > 0
+        || r.get("fired").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 pub fn list(store: &crate::store::Store) -> Value {
     let mut items: Vec<Value> = store.db.reminders.clone();
-    let now = crate::paths::now_ms();
-    items.sort_by_key(|r| r.get("at").and_then(|v| v.as_i64()).unwrap_or(i64::MAX));
-    let due: Vec<Value> = items
+    // 未完成在前，其次按到期时间升序（与 reminders.js 的排序一致）
+    items.sort_by(|a, b| {
+        let da = a.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+        let db = b.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+        if da != db {
+            return da.cmp(&db);
+        }
+        due_at(a).cmp(&due_at(b))
+    });
+    let pending = items
         .iter()
-        .filter(|r| {
-            r.get("done").and_then(|v| v.as_bool()) != Some(true)
-                && r.get("at").and_then(|v| v.as_i64()).unwrap_or(i64::MAX) <= now
-        })
-        .cloned()
-        .collect();
-    json!({ "ok": true, "reminders": items, "due": due })
+        .filter(|r| r.get("done").and_then(|v| v.as_bool()) != Some(true))
+        .count();
+    json!({ "ok": true, "items": items, "pending": pending })
 }
 
 pub fn add(store: &mut crate::store::Store, p: &Value) -> Value {
     let text = p.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if text.is_empty() {
-        return json!({ "ok": false, "error": "提醒内容不能为空" });
+        return json!({ "ok": false, "error": "先写点什么，再定时间" });
     }
-    let at = p.get("at").and_then(|v| v.as_i64()).unwrap_or(0);
+    let at = due_at(p);
     if at <= 0 {
-        return json!({ "ok": false, "error": "需要提醒时间" });
+        return json!({ "ok": false, "error": "时间没选对" });
     }
     let id = crate::store::seq_next(store, "reminder");
     let row = json!({
         "id": id,
-        "text": text,
-        "at": at,
+        "text": text.chars().take(500).collect::<String>(),
+        "dueAt": at,
+        "createdAt": crate::paths::now_ms(),
         "done": false,
-        "fired": false,
-        "created_at": crate::paths::now_ms(),
+        "doneAt": 0,
+        "firedAt": 0,
     });
     store.db.reminders.push(row.clone());
     store.save();
-    json!({ "ok": true, "reminder": row })
+    json!({ "ok": true, "item": row })
 }
 
 pub fn update(store: &mut crate::store::Store, p: &Value) -> Value {
@@ -60,9 +84,9 @@ pub fn update(store: &mut crate::store::Store, p: &Value) -> Value {
     match out {
         Some(r) => {
             store.save();
-            json!({ "ok": true, "reminder": r })
+            json!({ "ok": true, "item": r })
         }
-        None => json!({ "ok": false, "error": "提醒不存在" }),
+        None => json!({ "ok": false, "error": "这条提醒不在了" }),
     }
 }
 
@@ -75,12 +99,12 @@ pub fn remove(store: &mut crate::store::Store, id: u64) -> Value {
 }
 
 pub fn done(store: &mut crate::store::Store, id: u64) -> Value {
-    update(store, &json!({ "id": id, "done": true }))
+    update(store, &json!({ "id": id, "done": true, "doneAt": crate::paths::now_ms() }))
 }
 
 pub fn snooze(store: &mut crate::store::Store, id: u64, minutes: i64) -> Value {
     let at = crate::paths::now_ms() + minutes.max(1) * 60_000;
-    update(store, &json!({ "id": id, "at": at, "fired": false }))
+    update(store, &json!({ "id": id, "dueAt": at, "firedAt": 0, "done": false }))
 }
 
 pub fn clear_done(store: &mut crate::store::Store) -> Value {
@@ -96,11 +120,10 @@ pub fn take_due(store: &mut crate::store::Store) -> Vec<Value> {
     let now = crate::paths::now_ms();
     let mut out = Vec::new();
     for r in store.db.reminders.iter_mut() {
-        let at = r.get("at").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
-        let fired = r.get("fired").and_then(|v| v.as_bool()).unwrap_or(false);
+        let at = due_at(r);
         let done = r.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
-        if !fired && !done && at <= now {
-            r["fired"] = json!(true);
+        if !already_fired(r) && !done && at > 0 && at <= now {
+            r["firedAt"] = json!(now);
             out.push(r.clone());
         }
     }

@@ -36,10 +36,6 @@ pub fn info(msg: &str) {
     log("INFO", msg);
 }
 
-pub fn warn(msg: &str) {
-    log("WARN", msg);
-}
-
 pub fn error(msg: &str) {
     log("ERR ", msg);
 }

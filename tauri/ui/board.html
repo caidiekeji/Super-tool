@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+  <link rel="icon" href="data:,">
 <meta charset="utf-8" />
 <title>格子</title>
 <style>
@@ -99,6 +100,7 @@
   </div>
   <div class="menu" id="menu"></div>
 <script src="boot-guard.js"></script>
+<script src="api-shim.js"></script>
 <script>
   const params = new URLSearchParams(location.search);
   let boardId = params.get('id') || '';

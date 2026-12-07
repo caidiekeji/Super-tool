@@ -8,7 +8,7 @@ use crate::compress;
 use crate::paths;
 use crate::AppState;
 
-fn arg<'a>(p: &'a Value, i: usize) -> &'a Value {
+fn arg(p: &Value, i: usize) -> &Value {
     p.get("args").and_then(|a| a.get(i)).unwrap_or(&Value::Null)
 }
 
@@ -234,7 +234,7 @@ pub fn board_float(app: AppHandle, state: State<'_, AppState>, payload: Value) -
     }
     let label = format!("board-{id}");
     if let Some(w) = app.get_webview_window(&label) {
-        let _ = app.emit(&format!("board:switch"), json!(id));
+        let _ = app.emit("board:switch", json!(id));
         let _ = w.show();
         let _ = w.set_focus();
         return json!({ "ok": true, "reused": true });

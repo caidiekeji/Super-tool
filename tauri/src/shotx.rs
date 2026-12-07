@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 
 use crate::paths;
 use crate::pin;
-use crate::store::{Shot, Store};
+use crate::store::Shot;
 use crate::AppState;
 
 const SCRIPTS: &[(&str, &str)] = &[
@@ -257,7 +257,7 @@ pub fn pin_from_shot(app: AppHandle, state: State<'_, AppState>, payload: Value)
 }
 
 #[tauri::command]
-pub fn shot_windows(app: AppHandle) -> Value {
+pub fn shot_windows(_app: AppHandle) -> Value {
     let pid = std::process::id().to_string();
     match run_json("windows.ps1", &["-ExcludePid", &pid]) {
         Ok(v) => json!({ "ok": true, "windows": v }),
@@ -340,11 +340,6 @@ pub fn desk_icons(payload: Value) -> Value {
         Ok(v) => json!({ "ok": true, "state": v }),
         Err(e) => json!({ "ok": false, "error": e }),
     }
-}
-
-/* 供内部调用：整屏截图后直接开编辑器 */
-pub fn emit_shot_changed(app: &AppHandle) {
-    let _ = app.emit("shots:changed", ());
 }
 
 /* ------------------------------ 桌面层窗口 ------------------------------ */
