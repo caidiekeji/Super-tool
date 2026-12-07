@@ -33,6 +33,21 @@ jobs:
       - name: Build (Tauri, NSIS)
         run: npm run build
 
+      # 免安装单文件：NSIS 在部分机器上会被 Windows 的 .NET 3.5 按需功能拦住，
+      # 这个 exe 双击就能跑，不经过安装器
+      - name: Package portable exe
+        shell: pwsh
+        run: |
+          Copy-Item "target/release/deskflow-tauri.exe" "target/release/DeskFlow-Portable.exe" -Force
+          (Get-Item "target/release/DeskFlow-Portable.exe").Length
+
+      - name: Upload portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskFlow-Portable-windows-x64
+          path: tauri/target/release/DeskFlow-Portable.exe
+          if-no-files-found: error
+
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
