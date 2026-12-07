@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"DeskFlow 桌面端所需的最小权限","local":true,"windows":["main","overlay-*","pin-*","probe-*"],"permissions":["core:default","global-shortcut:default"]}}
+{"default":{"identifier":"default","description":"DeskFlow 桌面端权限：主窗 + 所有浮层/HUD/格子窗都要能订阅事件","local":true,"windows":["*"],"permissions":["core:default","global-shortcut:default"]}}

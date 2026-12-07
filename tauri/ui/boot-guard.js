@@ -1,58 +1,145 @@
-/* 启动看门狗：任何一个 JS 报错都在页面顶部亮出来，不让故障沉默。
-   之前几轮「界面在、功能全死」最难查的就是错误只进控制台。
-   这一层不依赖 api-shim，先于所有脚本加载。 */
+/* 启动看门狗：把真实故障摊在界面上，不让它只进控制台。
+   两条硬经验：
+   1) 资源加载失败（图片/样式/脚本）走的是同一个 error 事件，e.target 是元素、没有 message，
+      以前会显示成 [object Event]，等于没说。这里分开报，并且带出 URL。
+   2) 浮条不能压在自绘标题栏上，否则最大化/最小化点不到。放右下角，可收起。 */
 (function () {
-  const MAX = 6;
-  const errs = [];
-  window.__bootErrors = errs;
+  const MAX = 8;
+  const lines = [];
+  window.__bootErrors = lines;
 
-  function bar() {
-    let el = document.getElementById('bootErr');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'bootErr';
-      el.style.cssText =
-        'position:fixed;left:0;right:0;top:0;z-index:2147483647;background:#7f1d1d;color:#fff;' +
-        'font:12px/1.5 ui-monospace,Consolas,monospace;padding:6px 10px;max-height:38vh;overflow:auto;' +
-        'white-space:pre-wrap;pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,.5)';
-      const close = document.createElement('span');
-      close.textContent = ' ✕';
-      close.style.cssText = 'float:right;cursor:pointer;padding:0 4px';
-      close.onclick = () => el.remove();
-      el.appendChild(close);
-      (document.body || document.documentElement).appendChild(el);
-    }
-    return el;
+  const css = (el, s) => { el.style.cssText = s; };
+
+  function panel() {
+    let box = document.getElementById('bootErr');
+    if (box) return box;
+
+    box = document.createElement('div');
+    box.id = 'bootErr';
+    css(box,
+      'position:fixed;right:12px;bottom:12px;width:min(480px,86vw);z-index:2147483646;' +
+      'background:#7f1d1d;color:#fff;border:1px solid #b91c1c;border-radius:8px;' +
+      'font:12px/1.55 ui-monospace,Consolas,monospace;box-shadow:0 8px 28px rgba(0,0,0,.55);overflow:hidden');
+
+    const head = document.createElement('div');
+    css(head, 'display:flex;align-items:center;gap:8px;padding:6px 10px;background:#991b1b;cursor:default');
+    const t = document.createElement('span');
+    t.textContent = 'DeskFlow 诊断';
+    css(t, 'flex:1;font-weight:700');
+    const mk = (label, fn) => {
+      const b = document.createElement('span');
+      b.textContent = label;
+      css(b, 'cursor:pointer;padding:1px 7px;border:1px solid #fca5a5;border-radius:4px;white-space:nowrap');
+      b.onclick = (ev) => { ev.stopPropagation(); fn(); };
+      return b;
+    };
+    head.appendChild(t);
+    head.appendChild(mk('复制诊断', copyDiag));
+    head.appendChild(mk('收起', () => toggle(true)));
+    head.appendChild(mk('✕', () => box.remove()));
+    box.appendChild(head);
+
+    const body = document.createElement('div');
+    body.id = 'bootErrBody';
+    css(body, 'padding:6px 10px;max-height:34vh;overflow:auto;white-space:pre-wrap;word-break:break-all');
+    box.appendChild(body);
+
+    head.onclick = () => toggle(false);
+    (document.body || document.documentElement).appendChild(box);
+    return box;
   }
 
-  function note(title, detail) {
-    const line = title + (detail ? ' — ' + detail : '');
-    if (errs.includes(line)) return;
-    errs.push(line);
-    if (errs.length > MAX) errs.shift();
-    const el = bar();
-    el.textContent = 'DeskFlow 报错（请把这行发给开发者）\n' + errs.join('\n');
-    try { console.error('[boot]', title, detail); } catch (_) {}
+  let collapsed = false;
+  function toggle(fold) {
+    const box = document.getElementById('bootErr');
+    if (!box) return;
+    collapsed = fold === undefined ? !collapsed : fold;
+    const body = box.querySelector('#bootErrBody');
+    if (body) body.style.display = collapsed ? 'none' : 'block';
+  }
+
+  function note(kind, detail) {
+    const line = kind + (detail ? ' — ' + detail : '');
+    if (lines.includes(line)) return;
+    lines.push(line);
+    if (lines.length > MAX) lines.shift();
+    const box = panel();
+    const body = box.querySelector('#bootErrBody');
+    if (body) body.textContent = lines.join('\n');
+    try { console.error('[boot]', kind, detail); } catch (_) {}
   }
   window.__bootNote = note;
 
-  window.addEventListener('error', (e) => {
-    if (e && e.target && e.target.tagName === 'SCRIPT') {
-      note('脚本加载失败', e.target.src);
+  function diagText() {
+    const g = window.__TAURI__ ? '有' : '无';
+    const i = window.__TAURI_INTERNALS__ ? '有' : '无';
+    return [
+      'DeskFlow 诊断（界面版本: ' + ((document.getElementById('sbVersion') || {}).textContent || '未知') + '）',
+      'URL: ' + location.href,
+      'UA: ' + (navigator.userAgent || ''),
+      '__TAURI_INTERNALS__: ' + i + ' / __TAURI__: ' + g,
+      'window.api: ' + (window.api ? '已建立' : '未建立'),
+      'DPR: ' + (window.devicePixelRatio || 1),
+      '视口: ' + innerWidth + '×' + innerHeight,
+      '',
+      '--- 报错 ---',
+      lines.length ? lines.join('\n') : '(无)',
+    ].join('\n');
+  }
+  window.__dfDiag = diagText;
+
+  function copyDiag() {
+    const text = diagText();
+    const done = () => note('诊断已复制', '直接粘贴发给开发者即可');
+    if (window.api && window.api.copyText) {
+      Promise.resolve(window.api.copyText(text)).then(done).catch(fallback);
       return;
     }
-    note('JS 错误', (e && e.message ? e.message : String(e)) + (e && e.filename ? ' @' + e.filename.split('/').pop() + ':' + e.lineno : ''));
+    fallback();
+    function fallback() {
+      try {
+        navigator.clipboard.writeText(text).then(done).catch(() => {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          done();
+        });
+      } catch (e) {
+        note('复制失败', String(e && e.message || e));
+      }
+    }
+  }
+
+  window.addEventListener('error', (e) => {
+    const t = e && e.target;
+    // 资源加载失败：target 是元素，没有 message
+    if (t && t !== window && t.tagName) {
+      const tag = String(t.tagName).toLowerCase();
+      const src = t.currentSrc || t.src || t.href || (t.getAttribute && t.getAttribute('src')) || '';
+      if (!src) return;
+      if (src === location.href) return; // <img src=""> 会解析成当前页面，不是真失败
+      if (/^(data|blob):/.test(src)) return;
+      note('资源加载失败 <' + tag + '>', src || '(无地址)');
+      return;
+    }
+    if (e && e.message) {
+      const where = e.filename ? ' @' + String(e.filename).split('/').pop() + ':' + e.lineno : '';
+      note('JS 错误', e.message + where);
+      return;
+    }
+    note('错误事件', 'type=' + (e && e.type) + ' phase=' + (e && e.eventPhase));
   }, true);
 
   window.addEventListener('unhandledrejection', (e) => {
     const r = e && e.reason;
-    note('未处理的 Promise 失败', r && r.message ? r.message : String(r));
+    const msg = r && r.message ? r.message : typeof r === 'string' ? r : JSON.stringify(r);
+    note('Promise 失败', String(msg).slice(0, 300));
   });
 
-  /* 2.5 秒后自检：api 没建起来说明 app.js 根本没跑通，比「点了没反应」有用得多 */
   setTimeout(() => {
-    if (!window.api) {
-      note('window.api 未建立', 'app.js/api-shim.js 可能没执行，按 F12 看控制台');
-    }
+    if (!window.api) note('window.api 未建立', 'api-shim.js/app.js 没有执行完，按 F12 看控制台');
   }, 2500);
 })();

@@ -127,7 +127,7 @@
     }
     grid.innerHTML = entries.map((e) => `
       <div class="cell${e.missing ? ' missing' : ''}" data-path="${esc(e.path)}" title="${esc(e.path)}">
-        ${e.icon ? `<img src="${e.icon}" alt="" />` : '<img src="" alt="" style="opacity:.25" />'}
+        ${e.icon ? `<img src="${e.icon}" alt="" />` : '<img alt="" style="opacity:.25" />'}
         <span>${esc(e.name)}</span>
       </div>`).join('');
   }

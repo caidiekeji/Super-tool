@@ -68,33 +68,137 @@ fn h264_probe() -> Value {
 
 #[tauri::command]
 pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
-    let data_dir = paths::data_dir();
-    let writable = {
-        let probe = data_dir.join(".write-probe");
+    fn writable(p: &std::path::Path) -> bool {
+        let _ = std::fs::create_dir_all(p);
+        let probe = p.join(".write-probe");
         let ok = std::fs::write(&probe, b"1").is_ok();
         let _ = std::fs::remove_file(&probe);
         ok
+    }
+
+    let data_dir = paths::data_dir();
+    let rec_dir = paths::records_dir();
+    let shot_dir = paths::shots_dir();
+    let clip_dir = paths::clips_dir();
+    let tmp_dir = paths::tmp_dir();
+    let pic_dir = paths::pictures_dir();
+
+    let mut wmap = serde_json::Map::new();
+    for (k, p) in [
+        ("appData", &data_dir),
+        ("recordings", &rec_dir),
+        ("shots", &shot_dir),
+        ("clips", &clip_dir),
+        ("tmp", &tmp_dir),
+        ("pictures", &pic_dir),
+    ] {
+        wmap.insert(k.to_string(), json!(writable(p)));
+    }
+
+    // 抓一次屏：诊断页要回答的是「抓到的画面」和「屏幕物理尺寸」对不对得上
+    let capture_info = match screenshots::Screen::all() {
+        Ok(list) => match list.first() {
+            Some(s) => {
+                let info = &s.display_info;
+                let want = json!({ "width": info.width, "height": info.height });
+                let display = json!({ "w": info.width, "h": info.height, "scale": info.scale_factor });
+                match s.capture() {
+                    Ok(img) => {
+                        let expect_w = (info.width as f32 * info.scale_factor).round() as u32;
+                        let full = img.width() + 2 >= expect_w;
+                        json!({
+                            "fullRes": full,
+                            "got": { "width": img.width(), "height": img.height() },
+                            "want": want,
+                            "display": display,
+                        })
+                    }
+                    Err(e) => json!({ "error": e.to_string(), "want": want, "display": display }),
+                }
+            }
+            None => json!({ "error": "没有检测到显示器" }),
+        },
+        Err(e) => json!({ "error": e.to_string() }),
     };
-    let (shots, clips, retention) = state
-        .store
-        .lock()
-        .map(|s| (s.db.shots.len(), s.db.clips.len(), crate::store::cfg_u32(&s.db.config, "clipRetentionDays", 7)))
-        .unwrap_or((0, 0, 0));
+
+    let screens = capture::screens_info(&app);
+    let screen_count = screens.len();
+    let screens_json = json!(screens);
+    let source_list: Vec<Value> = (0..screen_count)
+        .map(|i| json!({ "id": format!("screen:{i}"), "name": format!("屏幕 {}", i + 1), "empty": false }))
+        .collect();
+
+    // 可截取的窗口数：用和「窗口截图」同一条通道，数字才对得上
+    let win_list = crate::shotx::shot_windows(app.clone());
+    let window_sources = win_list
+        .get("windows")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+
     let hotkeys = state
         .hotkey
         .lock()
-        .map(|v| v.clone())
+        .map(|v| v.iter().map(|a| json!({ "accel": a, "registered": true })).collect::<Vec<_>>())
         .unwrap_or_default();
+
+    let (cfg, shots, clips, retention) = state
+        .store
+        .lock()
+        .map(|s| {
+            (
+                s.db.config.clone(),
+                s.db.shots.len(),
+                s.db.clips.len(),
+                crate::store::cfg_u32(&s.db.config, "clipRetentionDays", 7),
+            )
+        })
+        .unwrap_or((json!({}), 0, 0, 7));
+
+    let mut compress = crate::compress::caps(&cfg);
+    if let Some(o) = compress.as_object_mut() {
+        let p = o.get("path").cloned().unwrap_or_else(|| json!(""));
+        o.insert("bin".into(), p);
+    }
 
     json!({
         "ok": true,
+        // ---- 前端诊断页读取的字段 ----
+        "packaged": true,
+        "appVersion": env!("CARGO_PKG_VERSION"),
         "version": env!("CARGO_PKG_VERSION"),
+        "platform": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "paths": {
+            "appData": data_dir.to_string_lossy(),
+            "recordings": rec_dir.to_string_lossy(),
+            "shots": shot_dir.to_string_lossy(),
+            "clips": clip_dir.to_string_lossy(),
+            "tmp": tmp_dir.to_string_lossy(),
+            "pictures": pic_dir.to_string_lossy(),
+        },
+        "writable": Value::Object(wmap),
+        "capture": capture_info,
+        "screens": screens_json,
+        "screenSources": source_list,
+        "windowSources": window_sources,
+        "hotkeys": hotkeys,
+        // Tauri 版走 Windows 系统 OCR，不预跑就不会有真实耗时，这里如实标"未实测"
+        "ocr": {
+            "ok": Value::Null,
+            "activeTag": "windows-media-ocr",
+            "engines": [],
+            "ms": 0,
+            "detail": "系统 OCR，需实际截图才会计时"
+        },
+        "compress": compress,
+        "boot": Value::Null,
+        "versions": { "electron": "—", "chrome": "—", "node": "—" },
+        // ---- 旧字段保留，别的调用方还在用 ----
         "dataDir": data_dir.to_string_lossy(),
-        "dataWritable": writable,
+        "dataWritable": writable(&data_dir),
         "os": os_info(),
         "media": h264_probe(),
-        "screens": capture::screens_info(&app),
-        "hotkeys": hotkeys,
         "store": { "shots": shots, "clips": clips, "retentionDays": retention },
     })
 }
