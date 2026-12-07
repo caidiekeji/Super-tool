@@ -584,6 +584,14 @@ API.on('nav:go', (view) => {
   if (view) switchView(view);
 });
 
+/* 资源管理器右键「用 DeskFlow 压缩视频」带进来的文件 */
+API.on('vf:open', (p) => {
+  const file = (p && p.file) || '';
+  if (!file) return;
+  switchView('compress');
+  if (typeof vfAdd === 'function') vfAdd([file]);
+});
+
 /* ---------------------------- 桌面格子 ---------------------------- */
 /* 只做入口：任何操作都只记路径，绝不调用 rename/copy/move。 */
 state.boards = [];
