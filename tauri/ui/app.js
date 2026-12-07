@@ -611,7 +611,7 @@ async function loadBoards() {
     toast(res && res.error ? res.error : '读取格子失败', 'danger');
     return;
   }
-  state.boards = res.boards || [];
+  state.boards = Array.isArray(res.boards) ? res.boards : [];
   state.boardEntries = {};
   await Promise.all(
     state.boards.map(async (b) => {
@@ -676,7 +676,7 @@ async function refreshBoard(id) {
   const r = await API.boardsEntries(id);
   if (r && r.ok) state.boardEntries[id] = r.entries || [];
   const res = await API.boardsList();
-  if (res && res.ok) state.boards = res.boards || [];
+  if (res && res.ok) state.boards = Array.isArray(res.boards) ? res.boards : [];
   renderBoards();
 }
 
@@ -1399,7 +1399,7 @@ $('#btnClearPlan').addEventListener('click', () => {
 
 $('#btnQuickOrganize').addEventListener('click', async () => {
   const res = await API.rulesDefaults();
-  state.rules = res.rules || [];
+  state.rules = Array.isArray(res.rules) ? res.rules : [];
   renderRules();
   saveRules();
   await scan();
@@ -1968,11 +1968,13 @@ $('#capWindow').addEventListener('click', async () => {
     const res = await API.shotWindows();
     busy(false);
     if (!res.ok) throw new Error(res.error);
-    if (!res.windows.length) return toast('没有可捕获的窗口', 'warn');
+    // 后端字段一旦不是数组，下面 .length/.map 会直接抛错把整个枚举流程打断
+    const wins = Array.isArray(wins) ? wins : [];
+    if (!wins.length) return toast('没有可捕获的窗口', 'warn');
     const picker = openModal({
       title: '选择要捕获的窗口',
       width: '880px',
-      body: `<div class="win-list">${res.windows
+      body: `<div class="win-list">${wins
         .map(
           (w) => `<button class="win-item" data-id="${esc(w.id)}">
             ${w.thumb ? `<img src="${toFileUrl(w.thumb)}" alt="" onerror="this.style.display='none'" />` : '<div class="win-item" style="height:90px"></div>'}
@@ -2030,9 +2032,9 @@ async function loadHistory() {
     res = await API.shotList({ limit: 200, source, query });
   } catch (_) {}
   if (!res || !res.ok) return paintListError($('#historyList'), '截图历史', loadHistory);
-  state.shots = res.shots || [];
+  state.shots = Array.isArray(res.shots) ? res.shots : [];
   const box = $('#historyList');
-  if (!res.shots.length) {
+  if (!state.shots.length) {
     box.innerHTML = query
       ? `<div class="empty"><p>没有匹配「${esc(query)}」的截图</p><span>搜索的是截图里 OCR 识别到的文字；刚截的图可能要等识别完成。</span></div>`
       : '<div class="empty"><p>没有记录</p><span>截图保存后会出现在这里。</span></div>';
