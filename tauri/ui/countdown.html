@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>录制倒计时</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        user-select: none;
+      }
+      * { box-sizing: border-box; }
+      body {
+        padding: 8px;
+        display: grid;
+        place-items: center;
+        font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      }
+      .card {
+        width: 100%;
+        padding: 14px 14px 10px;
+        border-radius: 18px;
+        background: rgba(14, 18, 26, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 18px 44px -16px rgba(0, 0, 0, 0.8);
+        color: #eef2f9;
+        text-align: center;
+        -webkit-app-region: drag;
+      }
+      .num {
+        font: 700 54px/1 "Segoe UI", sans-serif;
+        letter-spacing: -2px;
+        color: #fff;
+        transition: transform 0.18s ease, opacity 0.18s ease;
+      }
+      .num.tick {
+        animation: pop 0.42s ease;
+      }
+      @keyframes pop {
+        0% { transform: scale(0.72); opacity: 0.25; }
+        60% { transform: scale(1.08); }
+        100% { transform: scale(1); opacity: 1; }
+      }
+      .title {
+        margin-top: 4px;
+        font-size: 13px;
+        color: #dbe4f4;
+      }
+      .sub {
+        margin-top: 5px;
+        font-size: 11px;
+        color: #93a0b4;
+      }
+      .bar {
+        height: 3px;
+        margin: 12px 4px 10px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      .bar i {
+        display: block;
+        height: 100%;
+        width: 100%;
+        background: linear-gradient(90deg, #4f8cff, #7ad0ff);
+        transform-origin: left;
+        animation: shrink 3s linear forwards;
+      }
+      @keyframes shrink {
+        to { transform: scaleX(0); }
+      }
+      .actions {
+        display: flex;
+        justify-content: center;
+        gap: 8px;
+      }
+      button {
+        -webkit-app-region: no-drag;
+        height: 28px;
+        padding: 0 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.08);
+        color: #e8eefb;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="num" id="num">3</div>
+      <div class="title" id="title">准备录制</div>
+      <div class="sub">倒计时结束后开始，先把目标窗口切到前面</div>
+      <div class="bar"><i></i></div>
+      <div class="actions"><button id="cancel">取消</button></div>
+    </div>
+    <script>
+      const num = document.getElementById('num');
+      let n = 3;
+      function paint() {
+        num.textContent = String(Math.max(0, n));
+        num.classList.remove('tick');
+        void num.offsetWidth;
+        num.classList.add('tick');
+      }
+      paint();
+      const timer = setInterval(() => {
+        n -= 1;
+        if (n <= 0) {
+          clearInterval(timer);
+          num.textContent = '●';
+          document.getElementById('title').textContent = '开始录制';
+          return;
+        }
+        paint();
+      }, 1000);
+      document.getElementById('cancel').addEventListener('click', () => window.api.recCountdownCancel());
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.api.recCountdownCancel();
+      });
+    </script>
+  </body>
+</html>

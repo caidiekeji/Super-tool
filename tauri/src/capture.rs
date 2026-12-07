@@ -4,7 +4,7 @@
 
 use screenshots::Screen;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::paths;
 

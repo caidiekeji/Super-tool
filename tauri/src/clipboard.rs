@@ -32,7 +32,7 @@ pub fn start(app: AppHandle, state: Arc<Mutex<Store>>) {
             tick += 1;
             let watching = state
                 .lock()
-                .map(|s| s.db.config.clip_watch)
+                .map(|s| crate::store::cfg_bool(&s.db.config, "clipWatch", true))
                 .unwrap_or(false);
             if !watching {
                 continue;
@@ -129,4 +129,18 @@ pub fn restore(clip: &Clip) -> Result<(), String> {
     } else {
         cb.set_text(clip.text.clone()).map_err(|e| e.to_string())
     }
+}
+
+/// 把图片文件写进系统剪贴板（截图后「截完就能粘」）
+pub fn copy_image(path: &str) -> Result<(), String> {
+    let img = image::open(path).map_err(|e| format!("读取图片失败：{e}"))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("打开剪贴板失败：{e}"))?;
+    cb.set_image(arboard::ImageData {
+        width: w as usize,
+        height: h as usize,
+        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+    })
+    .map_err(|e| format!("写入剪贴板失败：{e}"))
 }

@@ -6,35 +6,29 @@ use std::path::{Path, PathBuf};
 
 use crate::paths;
 
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Config {
-    pub clip_watch: bool,
-    pub retention_days: u32,
-    #[serde(default = "default_shot_hotkey")]
-    pub hotkey_shot: String,
-    #[serde(default = "default_clip_hotkey")]
-    pub hotkey_clip: String,
-    #[serde(default)]
-    pub rec_sys_audio: bool,
-}
-
-fn default_shot_hotkey() -> String {
-    "Ctrl+Alt+A".into()
-}
-fn default_clip_hotkey() -> String {
-    "Ctrl+Alt+V".into()
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            clip_watch: true,
-            retention_days: 7,
-            hotkey_shot: default_shot_hotkey(),
-            hotkey_clip: default_clip_hotkey(),
-            rec_sys_audio: false,
-        }
-    }
+pub fn default_config() -> serde_json::Value {
+    serde_json::json!({
+        "rootDir": "",
+        "rules": [],
+        "mode": "move",
+        "theme": "dark",
+        "hotkey": "Ctrl+Alt+A",
+        "hotkeys": { "capture": "Ctrl+Alt+A", "pin": "Ctrl+Alt+V", "stopRec": "Ctrl+Alt+R" },
+        "clipWatch": true,
+        "clipRetentionDays": 7,
+        "checkUpdates": false,
+        "onboarded": false,
+        "shotAfterAction": "done",
+        "closeToTray": true,
+        "recFps": 30,
+        "recMic": false,
+        "recSysAudio": false,
+        "recFollow": false,
+        "recCursorHi": true,
+        "recCursorStyle": "ring",
+        "boards": [],
+        "lastCategoryId": null,
+    })
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -67,23 +61,52 @@ pub struct Shot {
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Db {
+    /// 原版 config 是自由对象（rules / rootDir / 各种开关都塞在里面），
+    /// 用 JSON 存才能承接前端 setConfig(patch) 的增量语义。
     #[serde(default)]
-    pub config: Config,
+    pub config: serde_json::Value,
     #[serde(default)]
     pub clips: Vec<Clip>,
     #[serde(default)]
     pub shots: Vec<Shot>,
     #[serde(default)]
     pub next_clip: u64,
+    #[serde(default)]
+    pub files: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub categories: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub members: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub batches: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub operations: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub recordings: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub reminders: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub boards: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub seq: serde_json::Value,
 }
 
 impl Default for Db {
     fn default() -> Self {
         Self {
-            config: Config::default(),
+            config: default_config(),
             clips: Vec::new(),
             shots: Vec::new(),
             next_clip: 1,
+            files: Vec::new(),
+            categories: Vec::new(),
+            members: Vec::new(),
+            batches: Vec::new(),
+            operations: Vec::new(),
+            recordings: Vec::new(),
+            reminders: Vec::new(),
+            boards: Vec::new(),
+            seq: serde_json::json!({ "category": 0, "board": 0, "reminder": 0, "operation": 0 }),
         }
     }
 }
@@ -115,12 +138,18 @@ impl Store {
         }
     }
 
-    pub fn config(&self) -> Config {
+    pub fn config(&self) -> serde_json::Value {
         self.db.config.clone()
     }
 
-    pub fn set_config(&mut self, cfg: Config) {
-        self.db.config = cfg;
+    /// 增量合并：前端只传变化的键（setConfig({ rootDir }) / setConfig({ rules })）
+    pub fn patch_config(&mut self, patch: &serde_json::Value) {
+        let obj = self.db.config.as_object_mut();
+        if let (Some(dst), Some(src)) = (obj, patch.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
         self.save();
     }
 
@@ -146,7 +175,7 @@ impl Store {
     }
 
     fn prune_clips(&mut self) {
-        let days = self.db.config.retention_days as i64;
+        let days = cfg_u32(&self.db.config, "clipRetentionDays", 7) as i64;
         if days <= 0 {
             return;
         }
@@ -251,4 +280,33 @@ pub fn shot_id() -> String {
 
 pub fn exists(p: &str) -> bool {
     !p.is_empty() && Path::new(p).exists()
+}
+
+/* ---------------- 自由配置读取助手 ---------------- */
+
+pub fn cfg_bool(c: &serde_json::Value, key: &str, d: bool) -> bool {
+    c.get(key).and_then(|v| v.as_bool()).unwrap_or(d)
+}
+
+pub fn cfg_str(c: &serde_json::Value, key: &str, d: &str) -> String {
+    c.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| d.to_string())
+}
+
+pub fn cfg_u32(c: &serde_json::Value, key: &str, d: u32) -> u32 {
+    c.get(key)
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u32)
+        .unwrap_or(d)
+}
+
+/// 自增序号（分类 / 看板 / 提醒 / 操作行共用）
+pub fn seq_next(store: &mut Store, key: &str) -> u64 {
+    let cur = store.db.seq.get(key).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+    if let Some(o) = store.db.seq.as_object_mut() {
+        o.insert(key.to_string(), serde_json::json!(cur));
+    }
+    cur
 }

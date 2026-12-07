@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>桌面整理层</title>
+<style>
+  :root {
+    --line: rgba(255, 255, 255, 0.12);
+    --text: #eef3fb;
+    --text-2: #a8b4c6;
+    --text-3: #9dabbf;
+    --pill: rgba(12, 17, 25, 0.58);
+    --pill-hover: rgba(16, 22, 32, 0.70);
+    --accent: #4c8dff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body {
+    font: 12px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--text); -webkit-user-select: none; user-select: none;
+    /* 半透明面板压在白壁纸上时，文字靠这层投影保住可读性 */
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  }
+  input { text-shadow: none; }
+  /* 整层默认不接收鼠标：主进程按胶囊矩形把穿透打开/关掉 */
+  #layer { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 14px; pointer-events: none; }
+  .bar {
+    pointer-events: auto;
+    display: flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 12px; width: fit-content; max-width: 420px;
+    background: var(--pill); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 999px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(26px) saturate(1.5); -webkit-backdrop-filter: blur(26px) saturate(1.5);
+  }
+  .bar .logo { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+  .bar input {
+    flex: 1; min-width: 120px; height: 24px; border: 0; background: transparent;
+    color: var(--text); font: inherit; outline: none;
+  }
+  .bar input::placeholder { color: var(--text-3); }
+  .bar .count { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+
+  /* 搜索结果面板：以前只有"回车打开第一个"，用户看不到匹配了什么，等于盲开 */
+  .results {
+    pointer-events: auto;
+    width: 420px; max-height: 320px; overflow: auto;
+    background: var(--pill); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px;
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(26px) saturate(1.5); -webkit-backdrop-filter: blur(26px) saturate(1.5);
+    padding: 6px;
+  }
+  .results.hide { display: none; }
+  .res {
+    display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: 9px;
+    color: var(--text); cursor: default;
+  }
+  .res.on { background: rgba(76, 141, 255, 0.22); }
+  .res .ico { width: 18px; height: 18px; flex-shrink: 0; display: grid; place-items: center; }
+  .res .ico img { width: 18px; height: 18px; }
+  .res .txt { flex: 1; min-width: 0; }
+  .res .nm { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res .sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res .tag { font-size: 11px; color: var(--text-2); flex-shrink: 0; }
+  .res-empty { padding: 14px 12px; font-size: 12px; color: var(--text-3); text-align: center; }
+
+  .caps { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+  .cap {
+    pointer-events: auto;
+    width: 208px;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02) 42%, rgba(255, 255, 255, 0) 100%),
+      var(--pill);
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(26px) saturate(1.5); -webkit-backdrop-filter: blur(26px) saturate(1.5);
+    overflow: hidden; transition: width 180ms cubic-bezier(.2,.7,.2,1), background 180ms ease, transform 180ms ease;
+  }
+  .cap:hover { background: var(--pill-hover); transform: translateY(-1px); }
+  .cap.open { width: 348px; }
+  .cap-head {
+    display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 12px;
+    cursor: default;
+  }
+  .cap-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone, var(--accent)); flex-shrink: 0; }
+  .cap-name { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cap-num { margin-left: auto; font-size: 11px; color: var(--text-3); }
+  .cap-body {
+    display: none; padding: 4px 8px 10px;
+    max-height: 320px; overflow-y: auto;
+    grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 2px;
+  }
+  .cap.open .cap-body { display: grid; }
+  .cell {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 8px 2px 6px; border-radius: 9px; border: 1px solid transparent; cursor: default;
+  }
+  .cell:hover { background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.16); }
+  .cell img { width: 30px; height: 30px; object-fit: contain; }
+  .cell span { font-size: 10.5px; text-align: center; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  .cell.missing span { color: #ef6b6b; text-decoration: line-through; }
+  .empty-cap { color: var(--text-3); font-size: 11px; padding: 10px 4px; grid-column: 1 / -1; text-align: center; }
+  .hit { outline: 1px solid rgba(76, 141, 255, 0.35); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 8px; }
+  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+</style>
+</head>
+<body>
+  <div id="layer">
+    <div class="bar" id="bar">
+      <i class="logo"></i>
+      <input id="q" placeholder="在桌面格子里搜索…（回车打开第一个）" autocomplete="off" />
+      <span class="count" id="count"></span>
+    </div>
+    <div class="results hide" id="results"></div>
+    <div class="caps" id="caps"></div>
+  </div>
+<script>
+  const capsEl = document.getElementById('caps');
+  const qEl = document.getElementById('q');
+  const countEl = document.getElementById('count');
+  let boards = [];
+  let openId = '';
+  let entriesByBoard = {};
+
+  const TONES = { blue: '#4c8dff', violet: '#8b7bf0', cyan: '#2bb6c8', green: '#2fa36b', pink: '#e469a0', amber: '#e0a13b' };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  async function load() {
+    const res = await window.api.boardsList();
+    boards = (res && res.boards) || [];
+    await Promise.all(boards.map(async (b) => {
+      const r = await window.api.boardsEntries(b.id);
+      entriesByBoard[b.id] = (r && (r.entries || [])) || [];
+    }));
+    render();
+  }
+
+  function render() {
+    const q = qEl.value.trim().toLowerCase();
+    capsEl.innerHTML = boards.map((b) => {
+      let entries = entriesByBoard[b.id] || [];
+      if (q) entries = entries.filter((e) => e.name.toLowerCase().includes(q));
+      const cells = entries.slice(0, 48).map((e) => `
+        <div class="cell${e.missing ? ' missing' : ''}" data-path="${esc(e.path)}" title="${esc(e.path)}">
+          ${e.icon ? `<img src="${e.icon}" alt="" />` : '<i class="cell-ph"></i>'}
+          <span>${esc(e.name)}</span>
+        </div>`).join('');
+      return `<section class="cap${b.id === openId ? ' open' : ''}" data-id="${b.id}" data-tone="${TONES[b.color] || TONES.blue}">
+        <header class="cap-head">
+          <i class="cap-dot" style="background:${TONES[b.color] || TONES.blue}"></i>
+          <span class="cap-name">${esc(b.name)}</span>
+          <span class="cap-num">${entries.length}</span>
+        </header>
+        <div class="cap-body">${cells || `<div class="empty-cap">${q ? '没有匹配' : (b.kind === 'dir' ? '这个目录是空的' : '把文件拖进来')}</div>`}</div>
+      </section>`;
+    }).join('') || '<div class="empty-cap">还没有格子，在主界面点「整理桌面」</div>';
+    // 有搜索词时计数归"结果面板"管，这里不能覆盖成全量条数
+    if (!qEl.value.trim()) {
+      const total = Object.values(entriesByBoard).reduce((n, l) => n + l.length, 0);
+      countEl.textContent = total + ' 项';
+    }
+  }
+
+  function reportRects() {
+    const rects = Array.from(document.querySelectorAll('.cap')).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { id: el.dataset.id, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+    });
+    const bar = document.getElementById('bar').getBoundingClientRect();
+    rects.push({ id: '__bar__', x: Math.round(bar.left), y: Math.round(bar.top), w: Math.round(bar.width), h: Math.round(bar.height) });
+    if (!resEl.classList.contains('hide')) {
+      const rr = resEl.getBoundingClientRect();
+      rects.push({ id: '__results__', x: Math.round(rr.left), y: Math.round(rr.top), w: Math.round(rr.width), h: Math.round(rr.height) });
+    }
+    window.api.deskRects(rects);
+  }
+
+  /* 主进程判定光标进了哪一格 */
+  window.api.on('desk:hot', (payload) => {
+    const id = payload && payload.id;
+    if (id === openId) return;
+    openId = id || '';
+    document.querySelectorAll('.cap').forEach((el) => el.classList.toggle('open', el.dataset.id === openId));
+    setTimeout(reportRects, 220);
+  });
+
+  capsEl.addEventListener('dblclick', (e) => {
+    const cell = e.target.closest('.cell');
+    if (cell && cell.dataset.path) window.api.boardsOpen(cell.dataset.path);
+  });
+  capsEl.addEventListener('contextmenu', (e) => {
+    const cell = e.target.closest('.cell');
+    if (!cell) return;
+    e.preventDefault();
+    window.api.boardsReveal(cell.dataset.path);
+  });
+
+  /* ---------- 搜索：先把命中列出来，再由用户挑，不再"盲开第一个" ---------- */
+  const resEl = document.getElementById('results');
+  let hits = [];
+  let hitIdx = 0;
+
+  function collectHits(q) {
+    const key = q.toLowerCase();
+    const out = [];
+    boards.forEach((b) => {
+      (entriesByBoard[b.id] || []).forEach((e) => {
+        if (e.missing) return;
+        const name = String(e.name || '').toLowerCase();
+        const p = String(e.path || '').toLowerCase();
+        if (!name.includes(key) && !p.includes(key)) return;
+        out.push({ name: e.name, path: e.path, icon: e.icon, board: b.name, score: name.startsWith(key) ? 0 : name.includes(key) ? 1 : 2 });
+      });
+    });
+    out.sort((a, b) => a.score - b.score || a.name.length - b.name.length);
+    return out.slice(0, 30);
+  }
+
+  function renderResults() {
+    const q = qEl.value.trim();
+    if (!q) {
+      resEl.classList.add('hide');
+      resEl.innerHTML = '';
+      hits = [];
+      hitIdx = 0;
+      countEl.textContent = Object.values(entriesByBoard).reduce((n, l) => n + l.length, 0) + ' 项';
+      return;
+    }
+    hits = collectHits(q);
+    if (hitIdx >= hits.length) hitIdx = 0;
+    countEl.textContent = hits.length ? hits.length + ' 个结果' : '无匹配';
+    if (!hits.length) {
+      resEl.innerHTML = '<div class="res-empty">没有匹配的条目</div>';
+    } else {
+      resEl.innerHTML = hits.map((h, i) => `
+        <div class="res${i === hitIdx ? ' on' : ''}" data-i="${i}" title="${esc(h.path)}">
+          <span class="ico">${h.icon ? `<img src="${h.icon}" alt="" />` : '·'}</span>
+          <span class="txt">
+            <div class="nm">${esc(h.name)}</div>
+            <div class="sub">${esc(h.board)}</div>
+          </span>
+          <span class="tag">回车打开</span>
+        </div>`).join('');
+    }
+    resEl.classList.remove('hide');
+  }
+
+  function openHit(i) {
+    const h = hits[i];
+    if (!h || !h.path) return;
+    window.api.boardsOpen(h.path);
+    qEl.value = '';
+    renderResults();
+    setTimeout(reportRects, 80);
+  }
+
+  resEl.addEventListener('mousedown', (e) => {
+    const row = e.target.closest('.res');
+    if (!row) return;
+    e.preventDefault();
+    openHit(Number(row.dataset.i));
+  });
+  resEl.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.res');
+    if (!row) return;
+    e.preventDefault();
+    const h = hits[Number(row.dataset.i)];
+    if (h && h.path) window.api.boardsReveal(h.path);
+  });
+
+  let searchTimer = null;
+  qEl.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { render(); renderResults(); setTimeout(reportRects, 80); }, 90);
+  });
+
+  qEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      qEl.value = '';
+      renderResults();
+      render();
+      setTimeout(reportRects, 60);
+      return;
+    }
+    if (!hits.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      hitIdx = (hitIdx + 1) % hits.length;
+      renderResults();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      hitIdx = (hitIdx - 1 + hits.length) % hits.length;
+      renderResults();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      openHit(hitIdx);
+    }
+  });
+  qEl.addEventListener('focus', () => { if (qEl.value.trim()) renderResults(); });
+  window.addEventListener('resize', () => setTimeout(reportRects, 120));
+
+  (async function init() {
+    load().then(() => setTimeout(reportRects, 120));
+    // 8s 全量刷新会把"读目录 + 抽取图标"压在主进程上，且窗口隐藏时毫无意义：
+    // 改成 30s，并在不可见时跳过（主窗口切走/桌面层被遮挡）。
+    setInterval(() => {
+      if (document.hidden) return;
+      load();
+    }, 30000);
+  })();
+</script>
+</body>
+</html>

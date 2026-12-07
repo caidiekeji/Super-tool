@@ -9,6 +9,9 @@ mod paths;
 mod rec;
 mod pin;
 mod store;
+mod organize;
+mod boards;
+mod memo;
 
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicUsize;
@@ -19,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use capture::DisplayShot;
-use store::{Config, Store};
+use store::Store;
 
 pub struct AppState {
     pub store: Arc<Mutex<Store>>,
@@ -32,12 +35,37 @@ pub struct AppState {
 /* ------------------------------ 基础信息 ------------------------------ */
 
 #[tauri::command]
-fn app_info() -> Value {
+fn app_info(state: State<'_, AppState>) -> Value {
+    let data = paths::data_dir();
+    let (config, stats) = match state.store.lock() {
+        Ok(s) => (
+            s.config(),
+            json!({
+                "files": s.db.files.len(),
+                "ocrIndexed": 0,
+                "shots": s.db.shots.len(),
+                "clips": s.db.clips.len(),
+                "recordings": s.db.recordings.len(),
+                "batches": s.db.batches.len(),
+                "categories": s.db.categories.len(),
+            }),
+        ),
+        Err(_) => (json!({}), json!({})),
+    };
     json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
         "runtime": "tauri",
-        "dataDir": paths::data_dir().to_string_lossy(),
+        "dataDir": data.to_string_lossy(),
+        "paths": {
+            "appData": data.to_string_lossy(),
+            "journals": data.join("journals").to_string_lossy(),
+            "pictures": paths::pictures_dir().to_string_lossy(),
+            "records": paths::records_dir().to_string_lossy(),
+        },
+        "config": config,
+        "stats": stats,
+        "update": { "checking": false },
     })
 }
 
@@ -50,14 +78,18 @@ fn config_get(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-fn config_set(state: State<'_, AppState>, config: Config) -> Value {
+fn config_set(state: State<'_, AppState>, patch: Value) -> Value {
     match state.store.lock() {
         Ok(mut s) => {
-            s.set_config(config);
+            s.patch_config(&patch);
             json!({ "ok": true })
         }
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
+}
+
+fn rec_sys_audio_now(s: &Store) -> bool {
+    store::cfg_bool(&s.db.config, "recSysAudio", false) || store::cfg_bool(&s.db.config, "rec_sys_audio", false)
 }
 
 /* ------------------------------ 剪贴板 ------------------------------ */
@@ -112,9 +144,9 @@ fn clip_status(state: State<'_, AppState>) -> Value {
         Ok(s) => json!({
             "ok": true,
             "status": {
-                "watching": s.db.config.clip_watch,
+                "watching": store::cfg_bool(&s.db.config, "clipWatch", true),
                 "count": s.db.clips.len(),
-                "retentionDays": s.db.config.retention_days,
+                "retentionDays": store::cfg_u32(&s.db.config, "clipRetentionDays", 7),
             }
         }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -128,7 +160,27 @@ fn shot_list(state: State<'_, AppState>, query: Option<String>, limit: Option<us
     let q = query.unwrap_or_default();
     let n = limit.unwrap_or(120);
     match state.store.lock() {
-        Ok(s) => json!({ "ok": true, "items": s.shots(&q, n) }),
+        Ok(s) => {
+            let shots: Vec<Value> = s
+                .shots(&q, n)
+                .into_iter()
+                .map(|x| {
+                    json!({
+                        "id": x.id,
+                        "created_at": x.at,
+                        "thumb": x.path,
+                        "original": x.path,
+                        "source": "screen",
+                        "ocr_status": "none",
+                        "ocr_ms": 0,
+                        "width": x.width,
+                        "height": x.height,
+                        "name": x.name,
+                    })
+                })
+                .collect();
+            json!({ "ok": true, "items": shots, "shots": shots })
+        }
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
 }
@@ -213,7 +265,7 @@ fn rec_start(app: AppHandle, audio: Option<bool>) -> Result<Value, String> {
             .state::<AppState>()
             .store
             .lock()
-            .map(|s| s.db.config.rec_sys_audio)
+            .map(|s| rec_sys_audio_now(&s))
             .unwrap_or(false),
     };
     let r = rec::start_with(&app, want)?;
@@ -250,16 +302,30 @@ fn rec_list() -> Value {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
+            let file = p.to_string_lossy().to_string();
+            let name = p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string();
+            // 小于 1KB 基本是写坏的（没写 moov）
+            let broken = bytes < 1024;
             items.push(json!({
-                "name": p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string(),
-                "path": p.to_string_lossy(),
+                "id": name,
+                "name": name,
+                "file": file,
+                "path": file,
                 "bytes": bytes,
-                "at": at,
+                "ms": 0,
+                "width": 0,
+                "height": 0,
+                "mode": "fullscreen",
+                "mime": "video/mp4",
+                "created_at": at,
+                "exists": true,
+                "broken": broken,
+                "brokenReason": if broken { "录制文件不完整" } else { "" },
             }));
         }
     }
     items.sort_by(|a, b| b["at"].as_i64().unwrap_or(0).cmp(&a["at"].as_i64().unwrap_or(0)));
-    json!({ "ok": true, "items": items })
+    json!({ "ok": true, "items": items, "recordings": items })
 }
 
 #[tauri::command]
@@ -322,7 +388,7 @@ fn toggle_record(app: AppHandle) {
             .state::<AppState>()
             .store
             .lock()
-            .map(|s| s.db.config.rec_sys_audio)
+            .map(|s| rec_sys_audio_now(&s))
             .unwrap_or(false);
         match rec::start_with(&app, audio) {
             Ok(_) => {
@@ -333,6 +399,681 @@ fn toggle_record(app: AppHandle) {
                 let _ = app.emit("rec:state", json!({ "running": false, "error": e }));
             }
         }
+    }
+}
+
+
+/* ------------------------------ 通用取参 ------------------------------ */
+
+fn arg<'a>(p: &'a Value, i: usize) -> &'a Value {
+    p.get("args").and_then(|a| a.get(i)).unwrap_or(&Value::Null)
+}
+
+fn astr(p: &Value, i: usize) -> String {
+    arg(p, i).as_str().unwrap_or("").to_string()
+}
+
+/* ------------------------------ 桌面整理 ------------------------------ */
+
+#[tauri::command]
+fn org_scan(payload: Value) -> Value {
+    let root = arg(&payload, 0).get("root").and_then(|v| v.as_str()).unwrap_or("");
+    let depth = arg(&payload, 0).get("depth").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    organize::scan(root, depth)
+}
+
+#[tauri::command]
+fn org_plan(payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let root = a.get("rootDir").and_then(|v| v.as_str()).unwrap_or("");
+    let files = a.get("files").cloned().unwrap_or(json!([]));
+    let rules = a.get("rules").cloned().unwrap_or(json!([]));
+    let mode = a.get("mode").and_then(|v| v.as_str()).unwrap_or("move");
+    organize::plan(root, &files, &rules, mode)
+}
+
+#[tauri::command]
+fn org_execute(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let root = a.get("rootDir").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let items = a.get("items").cloned().unwrap_or(json!([]));
+    let mode = a.get("mode").and_then(|v| v.as_str()).unwrap_or("move").to_string();
+    match state.store.lock() {
+        Ok(mut s) => organize::execute(&mut s, &root, &items, &mode),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn org_batches(state: State<'_, AppState>, payload: Value) -> Value {
+    let limit = arg(&payload, 0).get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
+    match state.store.lock() {
+        Ok(s) => organize::batches(&s, limit),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn org_detail(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = astr(&payload, 0);
+    match state.store.lock() {
+        Ok(s) => organize::batch_detail(&s, &id),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn org_rollback(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = astr(&payload, 0);
+    match state.store.lock() {
+        Ok(mut s) => organize::rollback(&mut s, &id),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn org_dupes(payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let root = a.get("root").and_then(|v| v.as_str()).unwrap_or("");
+    let depth = a.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+    organize::dupes(root, depth)
+}
+
+#[tauri::command]
+fn org_rules_defaults() -> Value {
+    json!({ "ok": true, "rules": organize::default_rules() })
+}
+
+#[tauri::command]
+fn org_rules_validate(payload: Value) -> Value {
+    let list = arg(&payload, 0).clone();
+    let (rules, errors) = organize::validate_only(&list);
+    json!({ "ok": errors.is_empty(), "count": rules, "errors": errors })
+}
+
+#[tauri::command]
+fn org_index(state: State<'_, AppState>, payload: Value) -> Value {
+    let files = arg(&payload, 0).get("files").cloned().unwrap_or(json!([]));
+    match state.store.lock() {
+        Ok(mut s) => {
+            let n = organize::index_files(&mut s, &files);
+            s.save();
+            json!({ "ok": true, "indexed": n })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/* ------------------------------ 分类 ------------------------------ */
+
+#[tauri::command]
+fn cat_list(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(s) => organize::categories(&s),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn cat_create(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let parent = a.get("parentId").and_then(|v| v.as_i64());
+    match state.store.lock() {
+        Ok(mut s) => organize::category_create(&mut s, name, parent),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn cat_members(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = arg(&payload, 0).as_i64().unwrap_or(0);
+    match state.store.lock() {
+        Ok(s) => organize::category_members(&s, id),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn cat_assign(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let files = a.get("files").cloned().unwrap_or(json!([]));
+    let name = a.get("categoryName").and_then(|v| v.as_str()).unwrap_or("未分类");
+    match state.store.lock() {
+        Ok(mut s) => organize::assign_virtual(&mut s, &files, name),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn cat_solidify(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let id = a.get("categoryId").and_then(|v| v.as_i64()).unwrap_or(0);
+    let root = a.get("rootDir").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match state.store.lock() {
+        Ok(mut s) => organize::solidify(&mut s, id, &root),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn cat_remove_member(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let id = a.get("categoryId").and_then(|v| v.as_i64()).unwrap_or(0);
+    let path = a.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    match state.store.lock() {
+        Ok(mut s) => organize::remove_member(&mut s, id, path),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn file_search(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let q = a.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let limit = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(120) as usize;
+    match state.store.lock() {
+        Ok(s) => organize::search(&s, q, limit),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/* ------------------------------ 桌面格子 ------------------------------ */
+
+#[tauri::command]
+fn board_list(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(s) => boards::list(&s),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_entries(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = astr(&payload, 0);
+    match state.store.lock() {
+        Ok(s) => boards::entries(&s, &id),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_create(state: State<'_, AppState>, payload: Value) -> Value {
+    let p = arg(&payload, 0).clone();
+    match state.store.lock() {
+        Ok(mut s) => boards::create(&mut s, &p),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_update(state: State<'_, AppState>, payload: Value) -> Value {
+    let p = arg(&payload, 0).clone();
+    match state.store.lock() {
+        Ok(mut s) => boards::update(&mut s, &p),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_remove(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = astr(&payload, 0);
+    match state.store.lock() {
+        Ok(mut s) => boards::remove(&mut s, &id),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_reorder(state: State<'_, AppState>, payload: Value) -> Value {
+    let ids = arg(&payload, 0).clone();
+    match state.store.lock() {
+        Ok(mut s) => boards::reorder(&mut s, &ids),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_add_items(state: State<'_, AppState>, payload: Value) -> Value {
+    let p = arg(&payload, 0).clone();
+    match state.store.lock() {
+        Ok(mut s) => boards::add_items(&mut s, &p),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_remove_item(state: State<'_, AppState>, payload: Value) -> Value {
+    let p = arg(&payload, 0).clone();
+    match state.store.lock() {
+        Ok(mut s) => boards::remove_item(&mut s, &p),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_desktop(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => boards::desktop(&mut s),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn board_auto_group(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => boards::auto_group(&mut s),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/* ------------------------------ 备忘 ------------------------------ */
+
+#[tauri::command]
+fn memo_list(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(s) => memo::list(&s),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn memo_add(state: State<'_, AppState>, payload: Value) -> Value {
+    let p = arg(&payload, 0).clone();
+    match state.store.lock() {
+        Ok(mut s) => memo::add(&mut s, &p),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn memo_update(state: State<'_, AppState>, payload: Value) -> Value {
+    let p = arg(&payload, 0).clone();
+    match state.store.lock() {
+        Ok(mut s) => memo::update(&mut s, &p),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn memo_remove(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = arg(&payload, 0).as_u64().unwrap_or(0);
+    match state.store.lock() {
+        Ok(mut s) => memo::remove(&mut s, id),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn memo_done(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = arg(&payload, 0).as_u64().unwrap_or(0);
+    match state.store.lock() {
+        Ok(mut s) => memo::done(&mut s, id),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn memo_snooze(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let id = a.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+    let minutes = a.get("minutes").and_then(|v| v.as_i64()).unwrap_or(5);
+    match state.store.lock() {
+        Ok(mut s) => memo::snooze(&mut s, id, minutes),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn memo_clear_done(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => memo::clear_done(&mut s),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/* ------------------------------ 外壳 / 系统 ------------------------------ */
+
+#[tauri::command]
+fn shell_open(payload: Value) -> Value {
+    let p = astr(&payload, 0);
+    open_path(p)
+}
+
+#[tauri::command]
+fn shell_reveal(payload: Value) -> Value {
+    let p = astr(&payload, 0);
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{p}")).spawn();
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+fn update_check() -> Value {
+    json!({ "ok": true, "hasUpdate": false, "current": env!("CARGO_PKG_VERSION"), "note": "内置更新通道未接入" })
+}
+
+
+/* ------------------------------ 桌面一键整理 ------------------------------ */
+
+#[tauri::command]
+fn desk_plan(state: State<'_, AppState>) -> Value {
+    let dir = match boards::desktop_dir() {
+        Some(d) => d.to_string_lossy().to_string(),
+        None => return json!({ "ok": false, "error": "取不到桌面目录" }),
+    };
+    let scan = organize::scan(&dir, 0);
+    if scan.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return scan;
+    }
+    let files = scan.get("files").cloned().unwrap_or(json!([]));
+    // 统计不参与整理的文件夹
+    let mut folder_count = 0;
+    let mut folder_names: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                folder_count += 1;
+                if folder_names.len() < 10 {
+                    folder_names.push(e.file_name().to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    let rules = match state.store.lock() {
+        Ok(s) => s.db.config.get("rules").cloned().unwrap_or_else(|| organize::default_rules()),
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    let rules = if rules.as_array().map(|a| a.is_empty()).unwrap_or(true) { organize::default_rules() } else { rules };
+    let mut plan = organize::plan(&dir, &files, &rules, "move");
+    plan["scanned"] = json!(files.as_array().map(|a| a.len()).unwrap_or(0));
+    plan["folderCount"] = json!(folder_count);
+    plan["folderNames"] = json!(folder_names);
+    plan["desktop"] = json!(dir);
+    plan
+}
+
+#[tauri::command]
+fn desk_run(state: State<'_, AppState>, payload: Value) -> Value {
+    let selected: Vec<String> = arg(&payload, 0)
+        .get("selected")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+    if selected.is_empty() {
+        return json!({ "ok": false, "error": "没有选中任何文件" });
+    }
+    let dir = match boards::desktop_dir() {
+        Some(d) => d.to_string_lossy().to_string(),
+        None => return json!({ "ok": false, "error": "取不到桌面目录" }),
+    };
+    let rules = match state.store.lock() {
+        Ok(s) => {
+            let r = s.db.config.get("rules").cloned().unwrap_or(json!([]));
+            if r.as_array().map(|a| a.is_empty()).unwrap_or(true) { organize::default_rules() } else { r }
+        }
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    let scan = organize::scan(&dir, 0);
+    let files: Vec<Value> = scan
+        .get("files")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| selected.iter().any(|s| f.get("path").and_then(|v| v.as_str()) == Some(s.as_str())))
+        .collect();
+    if files.is_empty() {
+        return json!({ "ok": false, "error": "选中的文件已经不在桌面上了" });
+    }
+    let plan = organize::plan(&dir, &Value::Array(files), &rules, "move");
+    let items = plan.get("items").cloned().unwrap_or(json!([]));
+    match state.store.lock() {
+        Ok(mut s) => {
+            let mut r = organize::execute(&mut s, &dir, &items, "move");
+            // 打上桌面批次标记，撤销时只挑桌面整理出来的批次
+            if let Some(bid) = r.get("batchId").and_then(|v| v.as_str()).map(|x| x.to_string()) {
+                if let Some(b) = s.db.batches.iter_mut().find(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid.as_str())) {
+                    b["rule_snapshot"] = json!(json!({ "root": dir, "desktop": true }).to_string());
+                }
+                s.save();
+            }
+            r["ok"] = json!(r.get("ok").cloned().unwrap_or(json!(true)));
+            r
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn desk_undo(state: State<'_, AppState>, payload: Value) -> Value {
+    let id = arg(&payload, 0).as_str().unwrap_or("").to_string();
+    let target = if id.is_empty() {
+        match state.store.lock() {
+            Ok(s) => s
+                .db
+                .batches
+                .iter()
+                .find(|b| {
+                    b.get("rule_snapshot")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.contains("\"desktop\":true"))
+                        .unwrap_or(false)
+                        && b.get("status").and_then(|v| v.as_str()) != Some("rolled_back")
+                })
+                .and_then(|b| b.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())),
+            Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+        }
+    } else {
+        Some(id)
+    };
+    match (target, state.store.lock()) {
+        (Some(t), Ok(mut s)) => organize::rollback(&mut s, &t),
+        (None, _) => json!({ "ok": false, "error": "还没有可撤销的桌面整理" }),
+        (_, Err(e)) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/* ------------------------------ 目录选择 ------------------------------ */
+
+#[cfg(windows)]
+fn pick_folder_dialog() -> Option<String> {
+    rfd::FileDialog::new().pick_folder().map(|p| p.to_string_lossy().to_string())
+}
+
+#[cfg(not(windows))]
+fn pick_folder_dialog() -> Option<String> {
+    None
+}
+
+#[tauri::command]
+fn dialog_pick_folder() -> Value {
+    match pick_folder_dialog() {
+        Some(p) => json!({ "ok": true, "path": p }),
+        None => json!({ "ok": false, "cancelled": true, "error": "已取消" }),
+    }
+}
+
+#[tauri::command]
+fn dialog_save_file(payload: Value) -> Value {
+    let name = arg(&payload, 0).get("defaultPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    #[cfg(windows)]
+    {
+        let mut d = rfd::FileDialog::new();
+        if !name.is_empty() {
+            d = d.set_file_name(&name);
+        }
+        return match d.save_file() {
+            Some(p) => json!({ "ok": true, "path": p.to_string_lossy() }),
+            None => json!({ "ok": false, "cancelled": true, "error": "已取消" }),
+        };
+    }
+    #[cfg(not(windows))]
+    json!({ "ok": false, "error": "仅支持 Windows" })
+}
+
+/* ------------------------------ 热键 / 开机自启 ------------------------------ */
+
+#[tauri::command]
+fn hotkey_get(state: State<'_, AppState>) -> Value {
+    let cfg = state.store.lock().map(|s| s.config()).unwrap_or(json!({}));
+    json!({ "ok": true, "hotkeys": cfg.get("hotkeys").cloned().unwrap_or(json!({})) })
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn autolaunch_set(payload: Value) -> Value {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let on = arg(&payload, 0).as_bool().unwrap_or(false);
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let path = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    let key = match hkcu.open_subkey_with_flags(path, winreg::enums::KEY_SET_VALUE) {
+        Ok(k) => k,
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let r = if on {
+        key.set_value("DeskFlow", &format!("\"{exe}\""))
+    } else {
+        match key.delete_value("DeskFlow") {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    };
+    match r {
+        Ok(_) => json!({ "ok": true, "enabled": on }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn autolaunch_set(_payload: Value) -> Value {
+    json!({ "ok": false, "error": "仅支持 Windows" })
+}
+
+/* ------------------------------ 窗口 ------------------------------ */
+
+#[tauri::command]
+fn win_bounds(app: AppHandle) -> Value {
+    match app.get_webview_window("main") {
+        Some(w) => {
+            let p = w.outer_position().unwrap_or_default();
+            let s = w.outer_size().unwrap_or_default();
+            let sf = w.scale_factor().unwrap_or(1.0);
+            json!({
+                "ok": true,
+                "x": (p.x as f64 / sf).round(),
+                "y": (p.y as f64 / sf).round(),
+                "width": (s.width as f64 / sf).round(),
+                "height": (s.height as f64 / sf).round(),
+            })
+        }
+        None => json!({ "ok": false, "error": "找不到主窗口" }),
+    }
+}
+
+#[tauri::command]
+fn win_minimize(app: AppHandle) -> Value {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.minimize();
+    }
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+fn win_hide(app: AppHandle) -> Value {
+    hide_main(app)
+}
+
+#[tauri::command]
+fn win_toggle_max(app: AppHandle) -> Value {
+    if let Some(w) = app.get_webview_window("main") {
+        let maxed = w.is_maximized().unwrap_or(false);
+        let _ = if maxed { w.unmaximize() } else { w.maximize() };
+        return json!({ "ok": true, "maximized": !maxed });
+    }
+    json!({ "ok": false })
+}
+
+#[tauri::command]
+fn win_set_theme(app: AppHandle, payload: Value) -> Value {
+    let t = arg(&payload, 0).as_str().unwrap_or("dark").to_string();
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_theme(Some(if t == "light" { tauri::Theme::Light } else { tauri::Theme::Dark }));
+    }
+    json!({ "ok": true })
+}
+
+
+/* ------------------------------ 整屏截图（直出，不走覆盖层） ------------------------------ */
+
+#[tauri::command]
+fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
+    let shots = match capture::capture_all(&app) {
+        Ok(v) => v,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let first = match shots.first() {
+        Some(s) => s,
+        None => return json!({ "ok": false, "error": "没有抓到屏幕" }),
+    };
+    let id = store::shot_id();
+    let dst = paths::shots_dir().join(format!("{id}.png"));
+    if let Err(e) = std::fs::copy(&first.path, &dst) {
+        return json!({ "ok": false, "error": format!("保存失败：{e}") });
+    }
+    let at = paths::now_ms();
+    match state.store.lock() {
+        Ok(mut s) => {
+            s.add_shot(store::Shot {
+                id: id.clone(),
+                path: dst.to_string_lossy().to_string(),
+                name: format!("{id}.png"),
+                width: first.width,
+                height: first.height,
+                at,
+            });
+            // 顺手放进剪贴板，符合原版「截完就能粘」的习惯
+            let dst_str = dst.to_string_lossy().to_string();
+            let _ = clipboard::copy_image(&dst_str);
+            json!({
+                "ok": true,
+                "shot": {
+                    "id": id,
+                    "created_at": at,
+                    "thumb": dst.to_string_lossy(),
+                    "original": dst.to_string_lossy(),
+                    "source": "screen",
+                    "ocr_status": "none",
+                    "ocr_ms": 0,
+                    "width": first.width,
+                    "height": first.height,
+                }
+            })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn shot_clear(state: State<'_, AppState>) -> Value {
+    match state.store.lock() {
+        Ok(mut s) => {
+            let ids: Vec<String> = s.db.shots.iter().map(|x| x.id.clone()).collect();
+            for id in &ids {
+                if let Some(p) = s.db.shots.iter().find(|x| &x.id == id).map(|x| x.path.clone()) {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            s.remove_shots(&ids);
+            json!({ "ok": true, "removed": ids.len() })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
 }
 
@@ -373,7 +1114,23 @@ fn main() {
                 paths::data_dir().to_string_lossy(),
                 capture::screens_info(app.handle()).len()
             ));
-            clipboard::start(app.handle().clone(), shared);
+            clipboard::start(app.handle().clone(), shared.clone());
+
+            // 备忘到点检查：每 20 秒扫一次，命中就往主窗推 rem:show
+            {
+                let handle = app.handle().clone();
+                let store = Arc::clone(&shared);
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    let due = match store.lock() {
+                        Ok(mut s) => memo::take_due(&mut s),
+                        Err(_) => Vec::new(),
+                    };
+                    for r in due {
+                        let _ = handle.emit("rem:show", r);
+                    }
+                });
+            }
 
             // 托盘
             let open_item = MenuItem::with_id(app, "open", "打开 DeskFlow", true, None::<&str>)?;
@@ -455,6 +1212,8 @@ fn main() {
             diag::probe_png,
             diag::copy_text,
             shot_list,
+            shot_fullscreen,
+            shot_clear,
             shot_remove,
             shot_copy,
             shot_reveal,
@@ -462,6 +1221,55 @@ fn main() {
             hide_main,
             log_tail,
             rec_start,
+            org_scan,
+            org_plan,
+            org_execute,
+            org_batches,
+            org_detail,
+            org_rollback,
+            org_dupes,
+            org_rules_defaults,
+            org_rules_validate,
+            org_index,
+            cat_list,
+            cat_create,
+            cat_members,
+            cat_assign,
+            cat_solidify,
+            cat_remove_member,
+            file_search,
+            board_list,
+            board_entries,
+            board_create,
+            board_update,
+            board_remove,
+            board_reorder,
+            board_add_items,
+            board_remove_item,
+            board_desktop,
+            board_auto_group,
+            memo_list,
+            memo_add,
+            memo_update,
+            memo_remove,
+            memo_done,
+            memo_snooze,
+            memo_clear_done,
+            shell_open,
+            shell_reveal,
+            update_check,
+            desk_plan,
+            desk_run,
+            desk_undo,
+            dialog_pick_folder,
+            dialog_save_file,
+            hotkey_get,
+            autolaunch_set,
+            win_bounds,
+            win_toggle_max,
+            win_minimize,
+            win_hide,
+            win_set_theme,
             rec_stop,
             rec_status,
             rec_list,

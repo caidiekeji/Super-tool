@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+    <title>截图编辑 · DeskFlow</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="editor.css" />
+  </head>
+  <body class="editor-body">
+    <script src="sprite.js"></script>
+    <header class="ed-top">
+      <div class="ed-left">
+        <button class="icon-btn" id="btnBack" title="关闭（自动保存）">
+          <svg viewBox="0 0 24 24"><use href="#i-chevron-left" /></svg>
+        </button>
+        <div class="ed-title">
+          <b id="shotTitle">截图</b>
+          <span class="dim mono" id="shotMeta"></span>
+        </div>
+        <label class="check index-toggle" title="关闭后这张截图不会写入 OCR 索引">
+          <input type="checkbox" id="idxToggle" checked /> 加入索引并 OCR
+        </label>
+      </div>
+      <div class="ed-right">
+        <button class="btn ghost small" id="btnOcr">识别文字</button>
+        <button class="btn ghost small" id="btnPin">钉图</button>
+        <button class="btn ghost small" id="btnExport">另存为…</button>
+        <button class="btn primary small" id="btnSave">保存</button>
+      </div>
+    </header>
+
+    <div class="ed-body">
+      <aside class="ed-tools" id="toolBar">
+        <button class="tool active" data-tool="select" title="选择 / 移动 (V)"><svg viewBox="0 0 24 24"><use href="#i-cursor" /></svg><span>选择</span></button>
+        <button class="tool" data-tool="rect" title="矩形 (R)"><svg viewBox="0 0 24 24"><use href="#i-rect" /></svg><span>矩形</span></button>
+        <button class="tool" data-tool="arrow" title="箭头 (A)"><svg viewBox="0 0 24 24"><use href="#i-arrow-tool" /></svg><span>箭头</span></button>
+        <button class="tool" data-tool="text" title="文字 (T)"><svg viewBox="0 0 24 24"><use href="#i-type" /></svg><span>文字</span></button>
+        <button class="tool" data-tool="sequence" title="序号 (N)"><svg viewBox="0 0 24 24"><use href="#i-seq" /></svg><span>序号</span></button>
+        <button class="tool" data-tool="pen" title="画笔 (P)"><svg viewBox="0 0 24 24"><use href="#i-pen" /></svg><span>画笔</span></button>
+        <button class="tool" data-tool="highlight" title="高亮 (H)"><svg viewBox="0 0 24 24"><use href="#i-highlighter" /></svg><span>高亮</span></button>
+        <button class="tool" data-tool="mosaic" title="马赛克 (M)"><svg viewBox="0 0 24 24"><use href="#i-mosaic" /></svg><span>马赛克</span></button>
+        <button class="tool" data-tool="blur" title="模糊 (B)"><svg viewBox="0 0 24 24"><use href="#i-blur" /></svg><span>模糊</span></button>
+        <div class="tool-sep"></div>
+        <button class="tool" id="btnUndo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><use href="#i-undo" /></svg><span>撤销</span></button>
+        <button class="tool" id="btnRedo" title="重做 (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><use href="#i-redo" /></svg><span>重做</span></button>
+      </aside>
+
+      <main class="canvas-wrap" id="canvasWrap">
+        <canvas id="cv"></canvas>
+        <div class="text-edit hidden" id="textEdit">
+          <textarea id="textArea" placeholder="输入文字，Enter 确认 / Shift+Enter 换行" rows="2"></textarea>
+          <div class="text-edit-actions">
+            <button class="btn tiny ghost" id="textCancel">取消</button>
+            <button class="btn tiny primary" id="textOk">确认</button>
+          </div>
+        </div>
+        <div class="canvas-hint" id="canvasHint">拖动框选 · 滚轮缩放 · Delete 删除 · Ctrl+Z 撤销</div>
+      </main>
+
+      <aside class="ed-inspector">
+        <section class="insp">
+          <h3>画笔属性</h3>
+          <div class="swatches" id="swatches"></div>
+          <div class="prop">
+            <label>线宽 <span class="mono" id="thickVal">3</span></label>
+            <input type="range" id="thickness" min="1" max="24" value="3" />
+          </div>
+          <div class="prop">
+            <label>字号 <span class="mono" id="fontVal">26</span></label>
+            <input type="range" id="fontSize" min="12" max="96" value="26" />
+          </div>
+          <div class="prop">
+            <label>马赛克块 <span class="mono" id="blockVal">16</span></label>
+            <input type="range" id="blockSize" min="4" max="48" value="16" />
+          </div>
+          <div class="prop">
+            <label>模糊半径 <span class="mono" id="blurVal">12</span></label>
+            <input type="range" id="blurRadius" min="2" max="48" value="12" />
+          </div>
+        </section>
+
+        <section class="insp layers-insp">
+          <h3>图层 <span class="dim" id="layerCount"></span></h3>
+          <div class="layer-list" id="layerList"></div>
+          <p class="hint" id="layerHint">马赛克与模糊是独立图层，随时可删除后重新合成，原图永不被覆盖。</p>
+        </section>
+
+        <section class="insp ocr-insp">
+          <h3>识别文字 <span class="badge" id="ocrBadge">未识别</span></h3>
+          <pre class="ocr-text" id="ocrText">还没有识别结果。</pre>
+          <div class="row">
+            <button class="btn tiny ghost" id="btnCopyOcr" disabled>复制文字</button>
+            <span class="hint" id="ocrMeta"></span>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="ed-foot">
+      <span class="dim" id="dimText">—</span>
+      <div class="zoom">
+        <button class="btn tiny ghost" id="zoomOut">−</button>
+        <span class="mono" id="zoomVal">100%</span>
+        <button class="btn tiny ghost" id="zoomIn">+</button>
+        <button class="btn tiny ghost" id="zoomFit">适应</button>
+        <button class="btn tiny ghost" id="zoom100">1:1</button>
+      </div>
+      <span class="dim">导出图为扁平化结果，不可逆；图层保留在应用内可继续编辑。</span>
+    </footer>
+
+    <div class="toasts" id="toasts"></div>
+    <script src="editor.js"></script>
+  </body>
+</html>

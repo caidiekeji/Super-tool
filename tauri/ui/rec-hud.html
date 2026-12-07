@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>录制中 · DeskFlow</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        user-select: none;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        cursor: default;
+      }
+
+      /* 展开态：完整控制条 */
+      .pill {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 44px;
+        padding: 0 10px 0 14px;
+        border-radius: 999px;
+        background: rgba(14, 18, 26, 0.93);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 10px 28px -10px rgba(0, 0, 0, 0.7);
+        -webkit-app-region: drag;
+      }
+      body.mini .pill {
+        display: none;
+      }
+
+      /* 收起态：只留一个小红点，鼠标划过自动展开 */
+      .mini {
+        display: none;
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        place-items: center;
+        background: rgba(14, 18, 26, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.7);
+      }
+      body.mini .mini {
+        display: grid;
+      }
+      .mini .dot {
+        width: 10px;
+        height: 10px;
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ff4d5e;
+        animation: pulse 1.5s infinite;
+      }
+      @keyframes pulse {
+        0% {
+          box-shadow: 0 0 0 0 rgba(255, 77, 94, 0.55);
+        }
+        70% {
+          box-shadow: 0 0 0 7px rgba(255, 77, 94, 0);
+        }
+        100% {
+          box-shadow: 0 0 0 0 rgba(255, 77, 94, 0);
+        }
+      }
+      #clock {
+        font: 600 13px/1 Consolas, monospace;
+        color: #eef2f9;
+        letter-spacing: 0.04em;
+      }
+      /* 控制条只用图标：28px 圆形按钮，图标 16px，语义靠 title 提示 */
+      .ibtn {
+        -webkit-app-region: no-drag;
+        display: grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border-radius: 999px;
+        cursor: pointer;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08);
+        color: #e8eefb;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+      .ibtn svg {
+        width: 16px;
+        height: 16px;
+      }
+      .ibtn:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      .ibtn:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 2px #4c6bf5;
+      }
+      #pause.on {
+        background: rgba(76, 107, 245, 0.26);
+        border-color: rgba(122, 148, 255, 0.6);
+        color: #dbe3ff;
+      }
+      #stop {
+        width: 34px;
+        height: 34px;
+        background: #e5484d;
+        border-color: #e5484d;
+        color: #fff;
+      }
+      #stop svg {
+        width: 15px;
+        height: 15px;
+      }
+      #stop:hover {
+        background: #d93d43;
+        border-color: #d93d43;
+      }
+      #cancel {
+        border-color: transparent;
+        background: transparent;
+        color: #aeb8ca;
+      }
+      #cancel:hover {
+        background: rgba(255, 255, 255, 0.14);
+        color: #eef2f9;
+      }
+      /* 第一次点是"准备删除"，按钮就地变成红底文字；3 秒内再点才真删。
+         录制 HUD 只有 44px 高，塞不下确认弹窗，两步点按是最省事又不会误删的做法 */
+      #cancel.armed {
+        width: auto;
+        padding: 0 10px;
+        border-radius: 999px;
+        border-color: rgba(229, 72, 77, 0.55);
+        background: rgba(229, 72, 77, 0.22);
+        color: #ffb3b7;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <script src="sprite.js"></script>
+    <div class="pill">
+      <span class="dot"></span>
+      <span id="clock">00:00</span>
+      <button class="ibtn" id="pause" title="暂停录制">
+        <svg><use href="#i-pause" /></svg>
+      </button>
+      <button class="ibtn" id="stop" title="停止并保存">
+        <svg><use href="#i-stop" /></svg>
+      </button>
+      <button class="ibtn" id="cancel" title="取消并删除">
+        <svg><use href="#i-close" /></svg>
+      </button>
+    </div>
+    <div class="mini" title="录制中 · 鼠标移入展开">
+      <span class="dot"></span>
+    </div>
+    <script>
+      const clock = document.getElementById('clock');
+
+      /* ---------- 自动收起 / 鼠标划过展开 ---------- */
+      let collapsed = false;
+      let collapseTimer = null;
+
+      function setCollapsed(next) {
+        if (collapsed === next) return;
+        collapsed = next;
+        document.body.classList.toggle('mini', next);
+        window.api.recHudMode(next ? 'mini' : 'full');
+      }
+
+      function scheduleCollapse(delay) {
+        if (collapseTimer) clearTimeout(collapseTimer);
+        collapseTimer = setTimeout(() => setCollapsed(true), delay);
+      }
+
+      // 开录后先留 2.5 秒让用户看清，然后自动收成小红点
+      setTimeout(() => setCollapsed(true), 2500);
+
+      /* 主进程会按光标位置直接通知收起/展开（Windows 上透明窗口的 mouseenter 不可靠），
+         这里的 DOM 事件只作为兜底，且不再反向覆盖主进程的判断。 */
+      window.api.on('rec:hudCollapse', (mini) => {
+        if (collapseTimer) clearTimeout(collapseTimer);
+        document.body.classList.toggle('mini', !!mini);
+        collapsed = !!mini;
+      });
+
+      document.body.addEventListener('mouseenter', () => {
+        if (collapseTimer) clearTimeout(collapseTimer);
+        if (collapsed) setCollapsed(false);
+      });
+      document.body.addEventListener('mouseleave', () => scheduleCollapse(1600));
+
+      // 小红点本身也当作"展开按钮"，点一下必开
+      document.querySelector('.mini').addEventListener('click', () => {
+        if (collapseTimer) clearTimeout(collapseTimer);
+        setCollapsed(false);
+      });
+
+      /* ---------- 计时与操作 ---------- */
+      let paused = false;
+      const pauseBtn = document.getElementById('pause');
+      function paintPause(next) {
+        paused = !!next;
+        const icon = pauseBtn.querySelector('use');
+        if (icon) icon.setAttribute('href', paused ? '#i-play' : '#i-pause');
+        pauseBtn.classList.toggle('on', paused);
+        pauseBtn.title = paused ? '继续录制' : '暂停录制';
+      }
+
+      window.api.on('rec:tick', (p) => {
+        if (p && p.paused) {
+          clock.textContent = '已暂停';
+          return;
+        }
+        const s = Math.max(0, Math.floor((p && p.ms ? p.ms : 0) / 1000));
+        clock.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+      });
+      window.api.on('rec:pauseState', (p) => paintPause(p && p.paused));
+      pauseBtn.addEventListener('click', () => window.api.recPauseToggle());
+      document.getElementById('stop').addEventListener('click', () => window.api.recHudStop());
+      /* 取消并删除 = 丢整段录制，改成两次点击确认，避免手滑 */
+      const cancelBtn = document.getElementById('cancel');
+      let armedAt = 0;
+      let disarmTimer = 0;
+      function disarmCancel() {
+        armedAt = 0;
+        cancelBtn.classList.remove('armed');
+        cancelBtn.innerHTML = '<svg><use href="#i-close" /></svg>';
+        cancelBtn.title = '取消并删除';
+      }
+      cancelBtn.addEventListener('click', () => {
+        if (armedAt && Date.now() - armedAt < 3000) {
+          window.api.recHudCancel();
+          return;
+        }
+        armedAt = Date.now();
+        cancelBtn.classList.add('armed');
+        cancelBtn.textContent = '确认删除';
+        cancelBtn.title = '再点一次：丢弃这段录制';
+        clearTimeout(disarmTimer);
+        disarmTimer = setTimeout(disarmCancel, 3000);
+      });
+    </script>
+  </body>
+</html>

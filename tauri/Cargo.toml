@@ -1,6 +1,6 @@
 [package]
 name = "deskflow-tauri"
-version = "0.5.0"
+version = "0.6.0"
 description = "DeskFlow 桌面效率工作台（Tauri 版）"
 edition = "2021"
 rust-version = "1.77"
@@ -9,6 +9,8 @@ rust-version = "1.77"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+regex = "1"
+sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +21,7 @@ arboard = "3"
 base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
+rfd = "0.14"
 winreg = "0.52"
 windows-capture = "2"
 

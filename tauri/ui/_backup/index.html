@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DeskFlow</title>
+    <link rel="stylesheet" href="home.css" />
+    <script src="api-shim.js"></script>
+  </head>
+  <body>
+    <aside class="rail">
+      <div class="brand">
+        <div class="logo">D</div>
+        <div class="brand-text">
+          <b>DeskFlow</b>
+          <span id="ver">—</span>
+        </div>
+      </div>
+      <nav>
+        <button class="nav on" data-view="shots">
+          <span class="ico">▣</span><span>截图</span><kbd>Ctrl+Alt+A</kbd>
+        </button>
+        <button class="nav" data-view="clips">
+          <span class="ico">❐</span><span>剪贴板</span><kbd>Ctrl+Alt+V</kbd>
+        </button>
+        <button class="nav" data-view="settings">
+          <span class="ico">⚙</span><span>设置</span>
+        </button>
+        <button class="nav" data-view="rec">
+          <span class="ico">●</span><span>录屏</span>
+        </button>
+        <button class="nav" data-view="diag">
+          <span class="ico">✓</span><span>自检</span>
+        </button>
+      </nav>
+      <div class="rail-foot">
+        <button id="btnShot" class="primary">立即截图</button>
+        <p class="hint">关闭窗口不会退出，仍从托盘常驻。</p>
+      </div>
+    </aside>
+
+    <main>
+      <section class="view on" id="view-shots">
+        <header class="view-head">
+          <h1>截图</h1>
+          <div class="tools">
+            <input id="shotSearch" type="search" placeholder="按文件名 / 尺寸搜" />
+            <button id="shotRefresh" class="ghost">刷新</button>
+          </div>
+        </header>
+        <div class="grid" id="shotGrid"></div>
+        <p class="empty" id="shotEmpty" hidden>还没有截图。按 Ctrl+Alt+A，或点左下角「立即截图」。</p>
+      </section>
+
+      <section class="view" id="view-clips">
+        <header class="view-head">
+          <h1>剪贴板历史</h1>
+          <div class="tools">
+            <input id="clipSearch" type="search" placeholder="搜文字内容" />
+            <button id="clipClear" class="ghost danger">清空</button>
+          </div>
+        </header>
+        <div class="list" id="clipList"></div>
+        <p class="empty" id="clipEmpty" hidden>暂无记录。复制点文字或图片就会出现在这里。</p>
+      </section>
+
+      <section class="view" id="view-settings">
+        <header class="view-head"><h1>设置</h1></header>
+        <div class="card">
+          <div class="row">
+            <div>
+              <b>监听剪贴板</b>
+              <p>复制的内容自动入库，重复内容只留一条。</p>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfgWatch" /><span></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <b>保留天数</b>
+              <p>超过天数的记录在下次启动时清掉。</p>
+            </div>
+            <select id="cfgRetention">
+              <option value="1">1 天</option>
+              <option value="3">3 天</option>
+              <option value="7">7 天</option>
+              <option value="30">30 天</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row">
+            <div>
+              <b>全局热键</b>
+              <p>截图 <code>Ctrl + Alt + A</code> · 剪贴板 <code>Ctrl + Alt + V</code></p>
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <b>数据目录</b>
+              <p id="dataDir" class="mono">—</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card muted">
+          <div class="row">
+            <div>
+              <b>当前内核</b>
+              <p>Tauri 2 + WebView2 · <span id="ver2">—</span></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+
+      <section class="view" id="view-rec">
+        <header class="view-head">
+          <h1>录屏</h1>
+          <div class="tools">
+            <label class="switch" title="录制系统声音（环回）"><input type="checkbox" id="recAudio" /><span></span></label>
+            <span class="pill" id="recState">空闲</span>
+            <button id="recToggle" class="primary">开始录制</button>
+          </div>
+        </header>
+        <p class="lead">主屏全屏录制，直接落 mp4（H.264 硬件编码，不经 ffmpeg）。区域录制与系统声音在下一步接入。</p>
+        <div class="list" id="recList"></div>
+        <p class="empty" id="recEmpty" hidden>还没有录制文件。点「开始录制」，再点一次停止即可。</p>
+      </section>
+      <section class="view" id="view-diag">
+        <header class="view-head">
+          <h1>自检</h1>
+          <div class="tools">
+            <button id="diagRun" class="ghost">重新检测</button>
+            <button id="diagCopy" class="ghost">复制报告</button>
+            <button id="diagCap" class="ghost">测试屏幕捕获（3 秒）</button>
+            <button id="diagOverlay" class="ghost">覆盖层自测</button>
+            <button id="diagRec" class="ghost">录屏直出测试（5 秒）</button>
+            <button id="diagShot" class="ghost">截图链路自检</button>
+          </div>
+        </header>
+        <p class="lead">这台机器能不能录屏、覆盖层会不会错位，答案都在下面。有问题就把「复制报告」的内容发出来。</p>
+        <div class="diag" id="diagList"></div>
+        <pre class="report" id="diagReport" hidden></pre>
+      </section>
+    </main>
+
+    <div class="toast" id="toast"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

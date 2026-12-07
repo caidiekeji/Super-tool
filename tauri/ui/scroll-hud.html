@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>滚动截图</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body { font: 12px/1.4 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; color: #e8eefc; }
+  .bar {
+    display: flex; align-items: center; gap: 10px;
+    height: 46px; padding: 0 10px 0 14px; box-sizing: border-box;
+    background: rgba(22, 27, 38, .94);
+    border: 1px solid rgba(255,255,255,.12);
+    border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.38);
+    backdrop-filter: blur(10px);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #4c6bf5; box-shadow: 0 0 0 4px rgba(76,107,245,.18); flex: none; }
+  .title { font-weight: 600; white-space: nowrap; }
+  .hint { color: #93a1bd; white-space: nowrap; max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+  .count { color: #b9c6e0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  button {
+    height: 28px; padding: 0 12px; border-radius: 7px; border: 0; cursor: pointer;
+    font: inherit; color: #dbe6ff; background: rgba(255,255,255,.10);
+  }
+  button:hover { background: rgba(255,255,255,.18); }
+  #done { color: #04140d; background: #35d07f; font-weight: 600; }
+  #done:hover { background: #4ade94; }
+  .drag { -webkit-app-region: drag; }
+  .no-drag { -webkit-app-region: no-drag; }
+</style>
+</head>
+<body>
+  <div class="bar drag">
+    <span class="dot"></span>
+    <span class="title">滚动截图</span>
+    <span class="hint" id="hint">用滚轮向下滚动，完成后点“完成”</span>
+    <span class="count" id="count">1 屏</span>
+    <button id="done" class="no-drag">完成</button>
+    <button id="cancel" class="no-drag">取消</button>
+  </div>
+<script>
+  const hint = document.getElementById('hint');
+  const count = document.getElementById('count');
+  document.getElementById('done').addEventListener('click', () => window.api.scrollDone());
+  document.getElementById('cancel').addEventListener('click', () => window.api.scrollCancel());
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') window.api.scrollCancel();
+    if (e.key === 'Enter') window.api.scrollDone();
+  });
+  window.api.on('scroll:progress', (p) => {
+    if (!p) return;
+    if (p.frames) count.textContent = p.frames + ' 屏';
+    if (p.hint) hint.textContent = p.hint;
+  });
+</script>
+</body>
+</html>

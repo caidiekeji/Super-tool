@@ -252,4 +252,5 @@ mod imp {
     }
 }
 
+#[allow(unused_imports)]
 pub use imp::{probe, start, start_with, status, stop};

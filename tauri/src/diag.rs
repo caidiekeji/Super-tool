@@ -78,7 +78,7 @@ pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
     let (shots, clips, retention) = state
         .store
         .lock()
-        .map(|s| (s.db.shots.len(), s.db.clips.len(), s.db.config.retention_days))
+        .map(|s| (s.db.shots.len(), s.db.clips.len(), crate::store::cfg_u32(&s.db.config, "clipRetentionDays", 7)))
         .unwrap_or((0, 0, 0));
     let hotkeys = state
         .hotkey
