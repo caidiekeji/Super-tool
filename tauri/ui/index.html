@@ -26,6 +26,9 @@
         <button class="nav" data-view="settings">
           <span class="ico">⚙</span><span>设置</span>
         </button>
+        <button class="nav" data-view="diag">
+          <span class="ico">✓</span><span>自检</span>
+        </button>
       </nav>
       <div class="rail-foot">
         <button id="btnShot" class="primary">立即截图</button>
@@ -105,6 +108,20 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <section class="view" id="view-diag">
+        <header class="view-head">
+          <h1>自检</h1>
+          <div class="tools">
+            <button id="diagRun" class="ghost">重新检测</button>
+            <button id="diagCopy" class="ghost">复制报告</button>
+            <button id="diagCap" class="ghost">测试屏幕捕获（3 秒）</button>
+          </div>
+        </header>
+        <p class="lead">这台机器能不能录屏、覆盖层会不会错位，答案都在下面。有问题就把「复制报告」的内容发出来。</p>
+        <div class="diag" id="diagList"></div>
+        <pre class="report" id="diagReport" hidden></pre>
       </section>
     </main>
 

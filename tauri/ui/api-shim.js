@@ -80,6 +80,9 @@
 
     /* ---------------- 主界面用到 ---------------- */
     appInfo: () => safe(() => invoke('app_info')),
+    diagnose: () => safe(() => invoke('diagnose')),
+    probePng: () => safe(() => invoke('probe_png')),
+    copyText: (text) => safe(() => invoke('copy_text', { text: String(text || '') })),
     configGet: () => safe(() => invoke('config_get')),
     configSet: (config) => safe(() => invoke('config_set', { config })),
     clipList: (query, limit) => safe(() => invoke('clip_list', { query: query || '', limit: limit || 200 })),

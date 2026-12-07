@@ -2,6 +2,7 @@
 
 mod capture;
 mod clipboard;
+mod diag;
 mod overlay;
 mod paths;
 mod pin;
@@ -22,6 +23,7 @@ pub struct AppState {
     pub store: Arc<Mutex<Store>>,
     pub shots: Mutex<Vec<DisplayShot>>,
     pub pin_seq: AtomicUsize,
+    pub hotkey: Mutex<Vec<String>>,
 }
 
 /* ------------------------------ 基础信息 ------------------------------ */
@@ -232,6 +234,7 @@ fn main() {
                 store: Arc::new(Mutex::new(Store::load())),
                 shots: Mutex::new(Vec::new()),
                 pin_seq: AtomicUsize::new(0),
+                hotkey: Mutex::new(Vec::new()),
             };
             let shared = Arc::clone(&st.store);
             app.manage(st);
@@ -270,8 +273,20 @@ fn main() {
             // 全局热键
             let sc_shot = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyA);
             let sc_clip = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
-            let _ = app.global_shortcut().register(sc_shot);
-            let _ = app.global_shortcut().register(sc_clip);
+            let mut hotkey_log = Vec::new();
+            match app.global_shortcut().register(sc_shot) {
+                Ok(_) => hotkey_log.push("Ctrl+Alt+A 注册成功".to_string()),
+                Err(e) => hotkey_log.push(format!("Ctrl+Alt+A 注册失败：{e}")),
+            }
+            match app.global_shortcut().register(sc_clip) {
+                Ok(_) => hotkey_log.push("Ctrl+Alt+V 注册成功".to_string()),
+                Err(e) => hotkey_log.push(format!("Ctrl+Alt+V 注册失败：{e}")),
+            }
+            if let Some(st) = app.try_state::<AppState>() {
+                if let Ok(mut v) = st.hotkey.lock() {
+                    *v = hotkey_log;
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -291,6 +306,9 @@ fn main() {
             clip_remove,
             clip_clear,
             clip_status,
+            diag::diagnose,
+            diag::probe_png,
+            diag::copy_text,
             shot_list,
             shot_remove,
             shot_copy,

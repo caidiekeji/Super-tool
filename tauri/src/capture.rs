@@ -55,3 +55,40 @@ pub fn primary_logical_size() -> (f64, f64) {
     }
     (1280.0, 800.0)
 }
+
+/// 只枚举不抓屏：给自检页核对「系统报的物理像素 / 逻辑像素 / 缩放」是否自洽。
+#[derive(Serialize, Clone)]
+pub struct ScreenInfo {
+    pub index: usize,
+    pub x: f64,
+    pub y: f64,
+    pub width: u32,
+    pub height: u32,
+    pub logical_width: f64,
+    pub logical_height: f64,
+    pub scale: f64,
+    pub primary: bool,
+}
+
+pub fn screens_info() -> Vec<ScreenInfo> {
+    let mut out = Vec::new();
+    if let Ok(screens) = Screen::all() {
+        for (i, s) in screens.iter().enumerate() {
+            let info = &s.display_info;
+            let raw = info.scale_factor as f64;
+            let scale = if raw > 0.5 { raw } else { 1.0 };
+            out.push(ScreenInfo {
+                index: i,
+                x: info.x as f64,
+                y: info.y as f64,
+                width: info.width,
+                height: info.height,
+                logical_width: info.width as f64 / scale,
+                logical_height: info.height as f64 / scale,
+                scale,
+                primary: info.x == 0 && info.y == 0,
+            });
+        }
+    }
+    out
+}

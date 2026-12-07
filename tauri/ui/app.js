@@ -36,6 +36,7 @@
     if (view === 'shots') loadShots();
     if (view === 'clips') loadClips();
     if (view === 'settings') loadConfig();
+    if (view === 'diag' && window.__diagOpen) window.__diagOpen();
   }
   document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
 
@@ -162,4 +163,237 @@
     }
     loadShots();
   })();
+})();
+
+/* ------------------------------ 自检 ------------------------------ */
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const api = window.api || {};
+  const asset = window.__assetUrl || ((p) => p);
+  const state = { raw: null, asset: null, png: null, mimes: null, capture: null };
+  let started = false;
+
+  function mimeMatrix() {
+    if (typeof MediaRecorder === 'undefined') return { 支持: 'MediaRecorder 不存在' };
+    const list = [
+      'video/webm',
+      'video/webm;codecs=vp8',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=h264',
+      'video/mp4',
+      'video/mp4;codecs=avc1',
+      'video/mp4;codecs=avc1.640028,opus',
+    ];
+    const out = {};
+    for (const m of list) out[m] = MediaRecorder.isTypeSupported(m);
+    return out;
+  }
+
+  function assetProbe() {
+    return new Promise(async (resolve) => {
+      const r = await api.probePng();
+      if (!r || !r.ok) return resolve({ ok: false, error: (r && r.error) || '写探针图失败' });
+      const url = asset(r.path);
+      if (!url) return resolve({ ok: false, error: 'convertFileSrc 不可用', path: r.path });
+      const img = new Image();
+      const timer = setTimeout(() => resolve({ ok: false, error: '加载超时', url }), 3000);
+      img.onload = () => {
+        clearTimeout(timer);
+        resolve({ ok: true, url, w: img.naturalWidth, h: img.naturalHeight });
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        resolve({ ok: false, error: '图片加载失败', url });
+      };
+      img.src = url;
+    });
+  }
+
+  function row(k, v, status) {
+    const el = document.createElement('div');
+    el.className = 'diag-row';
+    el.innerHTML = `<span class="k"></span><span class="v"></span><span class="pill"></span>`;
+    el.querySelector('.k').textContent = k;
+    el.querySelector('.v').textContent = v;
+    const p = el.querySelector('.pill');
+    if (status) {
+      p.textContent = status[0];
+      p.classList.add(status[1]);
+    } else {
+      p.remove();
+    }
+    return el;
+  }
+
+  function screenLines(raw) {
+    const list = (raw && raw.screens) || [];
+    if (!list.length) return ['（枚举不到屏幕）'];
+    return list.map(
+      (s) =>
+        `#${s.index} ${s.width}×${s.height} @${s.scale} → 逻辑 ${s.logical_width.toFixed(1)}×${s.logical_height.toFixed(1)} 位置(${s.x}, ${s.y})${s.primary ? ' 主屏' : ''}`
+    );
+  }
+
+  function report(t) {
+    const raw = state.raw || {};
+    const os = raw.os || {};
+    const media = raw.media || {};
+    const lines = [];
+    lines.push(`DeskFlow 自检报告 v${raw.version || '?'}  ${new Date().toLocaleString()}`);
+    lines.push(`系统: ${os.product || '?'}  构建 ${os.build || '?'}  版本${os.isN ? 'N（缺 Media Foundation）' : '非 N'}  ${os.arch || ''}`);
+    lines.push(`WebView2: ${navigator.userAgent.match(/Edg\/[\d.]+/) || '未知'}`);
+    lines.push(`数据目录: ${raw.dataDir || '?'}  可写=${raw.dataWritable}`);
+    lines.push(`存储: 截图 ${(raw.store || {}).shots} 条 / 剪贴板 ${(raw.store || {}).clips} 条 / 保留 ${(raw.store || {}).retentionDays} 天`);
+    lines.push('');
+    lines.push('屏幕:');
+    for (const l of screenLines(raw)) lines.push('  ' + l);
+    lines.push('');
+    lines.push(`H.264 编码器(mfh264enc.dll): ${media.h264Encoder ? '存在' : '缺失'}`);
+    lines.push(`Media Foundation(mfplat.dll): ${media.mediaFoundation ? '存在' : '缺失'}  D3D11: ${media.d3d11 ? '存在' : '缺失'}`);
+    lines.push('');
+    lines.push('热键:');
+    for (const h of raw.hotkeys || []) lines.push('  ' + h);
+    lines.push('');
+    lines.push(`asset 协议: ${state.asset && state.asset.ok ? `可用 ${state.asset.w}×${state.asset.h}` : '不可用 ' + ((state.asset && state.asset.error) || '')}`);
+    lines.push('MediaRecorder:');
+    const mm = state.mimes || {};
+    for (const k of Object.keys(mm)) lines.push(`  ${k} = ${mm[k]}`);
+    lines.push('');
+    const cap = state.capture;
+    if (!cap) lines.push('屏幕捕获(getDisplayMedia): 未测试');
+    else if (cap.ok) lines.push(`屏幕捕获(getDisplayMedia): 成功 ${cap.w}×${cap.h} 实测 ${cap.fps} fps 首帧 ${cap.firstMs}ms 用时 ${cap.totalMs}ms`);
+    else lines.push(`屏幕捕获(getDisplayMedia): 失败 ${cap.error}`);
+    lines.push('');
+    lines.push(t ? `检测耗时: ${t} ms` : '');
+    return lines.join('\n');
+  }
+
+  function paint(elapsed) {
+    const raw = state.raw || {};
+    const os = raw.os || {};
+    const media = raw.media || {};
+    const box = $('#diagList');
+    box.innerHTML = '';
+
+    box.appendChild(row('版本', `${raw.version || '?'} · 数据目录 ${raw.dataDir || '?'}`, raw.dataWritable ? ['可写', 'ok'] : ['只读', 'bad']));
+    box.appendChild(
+      row(
+        '系统',
+        `${os.product || '?'} 构建 ${os.build || '?'} · ${os.edition || ''} · ${os.arch || ''}`,
+        os.isN ? ['N 版，缺 MF', 'bad'] : ['非 N', 'ok']
+      )
+    );
+    box.appendChild(row('屏幕', screenLines(raw).join('\n'), raw.screens && raw.screens.length ? [`${raw.screens.length} 块`, 'ok'] : ['0 块', 'bad']));
+    box.appendChild(
+      row(
+        '编码能力',
+        `mfh264enc.dll ${media.h264Encoder ? '存在' : '缺失'} · mfplat ${media.mediaFoundation ? '存在' : '缺失'} · d3d11 ${media.d3d11 ? '存在' : '缺失'}`,
+        media.h264Encoder && media.mediaFoundation ? ['可原生编码', 'ok'] : ['需兜底', 'warn']
+      )
+    );
+    box.appendChild(
+      row('热键', (raw.hotkeys || []).join('\n') || '（未记录）', (raw.hotkeys || []).every((h) => h.includes('成功')) ? ['已注册', 'ok'] : ['有失败', 'warn'])
+    );
+    box.appendChild(
+      row('asset 协议', state.asset && state.asset.ok ? `${state.asset.url}\n加载成功 ${state.asset.w}×${state.asset.h}` : `失败：${(state.asset && state.asset.error) || ''}`, state.asset && state.asset.ok ? ['可用', 'ok'] : ['不可用', 'bad'])
+    );
+    const mm = state.mimes || {};
+    const mp4 = mm['video/mp4;codecs=avc1'];
+    box.appendChild(
+      row(
+        'MediaRecorder',
+        Object.keys(mm).map((k) => `${k} = ${mm[k]}`).join('\n'),
+        mp4 ? ['支持 avc1 容器', 'ok'] : ['只出 webm', 'warn']
+      )
+    );
+    const cap = state.capture;
+    box.appendChild(
+      row(
+        '屏幕捕获',
+        cap ? (cap.ok ? `${cap.w}×${cap.h} · ${cap.fps} fps · 首帧 ${cap.firstMs}ms · 用时 ${cap.totalMs}ms` : `失败：${cap.error}`) : '未测试（点右上角按钮，会弹系统选择器）',
+        cap ? (cap.ok ? ['可用', 'ok'] : ['不可用', 'bad']) : null
+      )
+    );
+    box.appendChild(row('存储', `截图 ${(raw.store || {}).shots} 条 · 剪贴板 ${(raw.store || {}).clips} 条 · 保留 ${(raw.store || {}).retentionDays} 天`, null));
+
+    const pre = $('#diagReport');
+    pre.hidden = false;
+    pre.textContent = report(elapsed);
+  }
+
+  async function run() {
+    const t0 = performance.now();
+    state.mimes = mimeMatrix();
+    const [raw, probe] = await Promise.all([api.diagnose(), assetProbe()]);
+    state.raw = raw && raw.ok ? raw : null;
+    state.asset = probe;
+    paint(Math.round(performance.now() - t0));
+  }
+
+  async function testCapture() {
+    const btn = $('#diagCap');
+    btn.disabled = true;
+    btn.textContent = '捕获中…';
+    const t0 = performance.now();
+    state.capture = null;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        throw new Error('navigator.mediaDevices.getDisplayMedia 不存在');
+      }
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+      const track = stream.getVideoTracks()[0];
+      const settings = track.getSettings ? track.getSettings() : {};
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+      let frames = 0;
+      let firstMs = 0;
+      const start = performance.now();
+      await new Promise((resolve) => {
+        const tick = () => {
+          if (!firstMs) firstMs = Math.round(performance.now() - start);
+          frames += 1;
+          if (performance.now() - start < 3000) {
+            if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(tick);
+            else requestAnimationFrame(tick);
+          } else resolve();
+        };
+        tick();
+      });
+      const secs = (performance.now() - start) / 1000;
+      stream.getTracks().forEach((tr) => tr.stop());
+      state.capture = {
+        ok: true,
+        w: settings.width || video.videoWidth,
+        h: settings.height || video.videoHeight,
+        fps: Math.round((frames / secs) * 10) / 10,
+        firstMs,
+        totalMs: Math.round(performance.now() - t0),
+      };
+    } catch (e) {
+      state.capture = { ok: false, error: (e && (e.name + ': ' + e.message)) || String(e) };
+    }
+    btn.disabled = false;
+    btn.textContent = '测试屏幕捕获（3 秒）';
+    paint(null);
+  }
+
+  $('#diagRun').addEventListener('click', run);
+  $('#diagCap').addEventListener('click', testCapture);
+  $('#diagCopy').addEventListener('click', async () => {
+    const text = $('#diagReport').textContent || report(null);
+    const r = await api.copyText(text);
+    const toast = $('#toast');
+    toast.textContent = r && r.ok ? '自检报告已复制' : '复制失败';
+    toast.classList.toggle('err', !(r && r.ok));
+    toast.classList.add('on');
+    setTimeout(() => toast.classList.remove('on'), 1800);
+  });
+
+  window.__diagOpen = () => {
+    if (started) return;
+    started = true;
+    run();
+  };
 })();

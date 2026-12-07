@@ -1,4 +1,5 @@
-//! 路径约定：全部落在 %APPDATA%\DeskFlow 下，和 Electron 版保持同一套目录语义。
+//! 路径约定：全部落在 %APPDATA%\DeskFlow-Next 下。
+//! 刻意不与 Electron 版共用 %APPDATA%\DeskFlow：两边 store 语义不同，同名文件会互相覆盖。
 
 use std::path::PathBuf;
 
@@ -11,7 +12,7 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    ensure(base.join("DeskFlow"))
+    ensure(base.join("DeskFlow-Next"))
 }
 
 pub fn shots_dir() -> PathBuf {
