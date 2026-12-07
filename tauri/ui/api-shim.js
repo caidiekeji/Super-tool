@@ -184,6 +184,8 @@
   const api = {
     info: call('app_info'),
     takeStartupFile: () => call('take_startup_file')(),
+    // 后端按 args[0] 取字符串（call() 把实参依次塞进 payload.args），不是 {text:...}
+    copyText: (t) => call('copy_text')(String(t || '')),
     probeWindowCaps: () => call('probe_window_caps')(),
     setConfig: call('config_set'),
     setTitleTheme: call('win_set_theme'),

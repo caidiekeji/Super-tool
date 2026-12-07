@@ -336,7 +336,8 @@ fn rec_pause_toggle(app: AppHandle) -> Value {
     let r = rec::pause_toggle();
     let paused = r["paused"].as_bool().unwrap_or(false);
     let _ = app.emit("rec:pauseState", json!({ "paused": paused }));
-    let _ = app.emit("rec:tick", json!({ "ms": rec::status()["seconds"].as_f64().unwrap_or(0.0) as i64 * 1000, "paused": paused }));
+    // 先乘再取整：秒是带一位小数的 f64，先 as i64 会把 8.5s 截成 8s，计时器每次跳 1 秒
+    let _ = app.emit("rec:tick", json!({ "ms": (rec::status()["seconds"].as_f64().unwrap_or(0.0) * 1000.0) as i64, "paused": paused }));
     r
 }
 

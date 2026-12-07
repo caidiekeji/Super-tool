@@ -113,6 +113,12 @@ async function checkPage(browser, file, opts = {}) {
   await page.waitForTimeout(opts.wait ?? 1200);
 
   const hasApi = await page.evaluate(() => typeof window.api === 'object' && window.api !== null);
+  // 光有 window.api 不够：曾被调用但没映射的方法会在点上才炸（copyText 就属于这类）
+  const missingMembers = await page.evaluate(() => {
+    if (!window.api) return [];
+    const need = ['copyText', 'clipList', 'shotList', 'remList', 'vfCaps', 'probeWindowCaps'];
+    return need.filter((k) => typeof window.api[k] !== 'function');
+  });
 
   let detail = null;
   if (opts.main) {
@@ -164,7 +170,7 @@ async function checkPage(browser, file, opts = {}) {
   const raw = await page.evaluate(() => window.__rawErrs || []);
   const boot = await page.evaluate(() => (window.__bootErrors || []).slice());
   await page.close();
-  return { file, hasApi, errs, raw, boot, fired, detail };
+  return { file, hasApi, missingMembers, errs, raw, boot, fired, detail };
 }
 
 (async () => {
@@ -184,6 +190,7 @@ async function checkPage(browser, file, opts = {}) {
     const r = await checkPage(browser, p.file, p);
     const problems = [];
     if (!r.hasApi) problems.push('window.api 不存在（页面没引 api-shim.js，或 shim 自己崩在挂载前）');
+    if (r.missingMembers && r.missingMembers.length) problems.push('shim 缺方法: ' + r.missingMembers.join(', '));
     if (r.raw.length) problems.push(...r.raw.map((e) => '未捕获: ' + String(e).split('\n')[0]));
     if (r.boot.length) problems.push(...r.boot.map((e) => 'boot-guard: ' + e));
     if (r.fired.errs.length) problems.push(...r.fired.errs.map((e) => '事件处理器: ' + String(e).split('\n')[0]));

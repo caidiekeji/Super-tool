@@ -267,3 +267,35 @@ fn board_add_items_and_entries() {
     let again = boards::add_items(&mut st, &json!({ "id": id, "paths": [f1.to_string_lossy()] }));
     assert_eq!(again["added"], json!(0), "同一路径不该重复加入：{again}");
 }
+
+/// 归档目标只允许 root 下的纯相对路径。
+/// 规则 target 可被编辑、也可能导入，`..` 或盘符会把文件搬到完全没预期的地方。
+#[test]
+fn organize_target_cannot_escape_root() {
+    use deskflow_core_tests::organize::safe_target;
+    use std::path::Path;
+
+    let root = Path::new("C:/Users/k/Downloads/DeskFlow");
+
+    // 正常层级照常拼接
+    assert_eq!(
+        safe_target(root, "图片/截图").unwrap(),
+        root.join("图片").join("截图")
+    );
+    // 反斜杠也认
+    assert_eq!(
+        safe_target(root, "文档\\合同").unwrap(),
+        root.join("文档").join("合同")
+    );
+    // 空串、点号不该造出多余层级
+    assert_eq!(safe_target(root, "").unwrap(), root.to_path_buf());
+    assert_eq!(safe_target(root, "./a/./b").unwrap(), root.join("a").join("b"));
+
+    // 越界一律拒绝
+    assert!(safe_target(root, "..").is_none());
+    assert!(safe_target(root, "../../Windows").is_none());
+    assert!(safe_target(root, "a/../../b").is_none());
+    assert!(safe_target(root, "/etc").is_none());
+    assert!(safe_target(root, "D:/elsewhere").is_none());
+    assert!(safe_target(root, "C:evil").is_none());
+}

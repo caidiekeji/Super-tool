@@ -76,21 +76,32 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
             if PAUSED.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            self.frames.fetch_add(1, Ordering::Relaxed);
             let cropped = self.crop;
             if let Some(enc) = self.enc.as_mut() {
                 match cropped {
-                    None => enc.send_frame(frame)?,
+                    None => {
+                        self.frames.fetch_add(1, Ordering::Relaxed);
+                        enc.send_frame(frame)?;
+                    }
                     Some((cx, cy, cw, ch)) => {
                         let ts = frame.timestamp()?.Duration;
                         // 裁剪 → 转 BGRA + 翻转行序（MF buffer 通道要求 bottom-up）
-                        let out = {
-                            let mut scratch = Vec::new();
-                            let fb = frame.buffer_crop(cx, cy, cx + cw, cy + ch)?;
-                            let src = fb.as_nopadding_buffer(&mut scratch);
-                            flip_rgba_to_bgra(src, cw, ch)
-                        };
-                        enc.send_frame_buffer(&out, ts)?;
+                        let mut scratch = Vec::new();
+                        let fb = frame.buffer_crop(cx, cy, cx + cw, cy + ch)?;
+                        let src = fb.as_nopadding_buffer(&mut scratch);
+                        let need = (cw as usize) * 4 * (ch as usize);
+                        // 贴边、缩放或驱动少给像素时缓冲会比申请的小。
+                        // 直接分行切片会越界 panic，整场录制当场断掉，所以丢掉这一帧。
+                        if src.len() < need {
+                            crate::log::error(&format!(
+                                "帧尺寸不足：要 {need} 字节、实得 {}，已跳过该帧",
+                                src.len()
+                            ));
+                        } else {
+                            let out = flip_rgba_to_bgra(src, cw, ch);
+                            self.frames.fetch_add(1, Ordering::Relaxed);
+                            enc.send_frame_buffer(&out, ts)?;
+                        }
                     }
                 }
             }
@@ -163,7 +174,7 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 
     /// 开始录制主屏或选区。rect 是归一化的 (nx, ny, nw, nh)，None = 整屏。
     pub fn start_with_rect(
-        app: &tauri::AppHandle,
+        _app: &tauri::AppHandle,
         audio: bool,
         rect: Option<(f64, f64, f64, f64)>,
         fps: u32,
@@ -174,11 +185,11 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
                 return Err("已经在录制中".into());
             }
         }
-        let (sw, sh) = crate::capture::screens_info(app)
-            .first()
-            .map(|s| (s.width, s.height))
-            .ok_or_else(|| "枚举不到屏幕".to_string())?;
         let monitor = Monitor::primary().map_err(|e| format!("拿不到主屏：{e}"))?;
+        // 宽高必须和 monitor 同源：之前取自 screens_info().first()，
+        // 多屏且枚举顺序第一个不是主屏时，选区会按错的屏幕尺寸换算，录到别的位置。
+        let sw = monitor.width().map_err(|e| format!("读不到主屏宽度：{e}"))?;
+        let sh = monitor.height().map_err(|e| format!("读不到主屏高度：{e}"))?;
         // 选区换算成物理像素并对齐偶数（H.264 要求 4:2:0 的宽高都是偶数）
         let crop = rect.map(|(nx, ny, nw, nh)| {
             let mut x = (nx.clamp(0.0, 1.0) * sw as f64).round() as u32;

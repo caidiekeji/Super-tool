@@ -283,6 +283,24 @@ pub fn scan(root: &str, depth: usize) -> Value {
 
 /* ------------------------------ 计划 ------------------------------ */
 
+/// 把规则的 target 拼到 root 下，只接受纯相对路径。
+/// target 可被用户编辑、也可能从别处导入，出现 `..`、盘符或绝对路径就会把文件
+/// 搬到用户完全没预期的地方（这是数据丢失级别的后果，不只是安全问题）。
+pub fn safe_target(root: &Path, target: &str) -> Option<PathBuf> {
+    let t = target.replace('\\', "/");
+    if t.contains("..") || t.starts_with('/') || t.contains(':') {
+        return None;
+    }
+    let mut p = root.to_path_buf();
+    for seg in t.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        p.push(seg);
+    }
+    Some(p)
+}
+
 fn unique_dst(dst: &Path, taken: &mut std::collections::HashSet<String>) -> PathBuf {
     let key = dst.to_string_lossy().to_lowercase();
     if !dst.exists() && !taken.contains(&key) {
@@ -309,6 +327,7 @@ pub fn plan(root: &str, files: &Value, rules_v: &Value, mode: &str) -> Value {
     let mut items = Vec::new();
     let mut by_target: serde_json::Map<String, Value> = serde_json::Map::new();
     let (mut matched, mut unmatched, mut conflicts) = (0, 0, 0);
+    let mut unsafe_targets: Vec<String> = Vec::new();
 
     for f in files.as_array().cloned().unwrap_or_default() {
         let src = f.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -324,10 +343,19 @@ pub fn plan(root: &str, files: &Value, rules_v: &Value, mode: &str) -> Value {
         }
         let mut dst = Value::Null;
         if let Some(r) = rule {
-            let d = unique_dst(&Path::new(root).join(&r.target).join(&name), &mut taken);
-            *by_target.entry(r.target.clone()).or_insert(json!(0)) =
-                json!(by_target.get(&r.target).and_then(|v| v.as_u64()).unwrap_or(0) + 1);
-            dst = json!(d.to_string_lossy());
+            match safe_target(Path::new(root), &r.target) {
+                Some(base) => {
+                    let d = unique_dst(&base.join(&name), &mut taken);
+                    *by_target.entry(r.target.clone()).or_insert(json!(0)) =
+                        json!(by_target.get(&r.target).and_then(|v| v.as_u64()).unwrap_or(0) + 1);
+                    dst = json!(d.to_string_lossy());
+                }
+                None => {
+                    // 不在这里打日志：organize 是纯逻辑模块，被 core-tests 直接引用，
+                    // 依赖 crate::log 会把测试日志写进用户真实数据目录。
+                    unsafe_targets.push(r.target.clone());
+                }
+            }
         }
         if matched_rule {
             matched += 1;
@@ -359,6 +387,8 @@ pub fn plan(root: &str, files: &Value, rules_v: &Value, mode: &str) -> Value {
             "matched": matched,
             "unmatched": unmatched,
             "conflicts": conflicts,
+            // 规则 target 含 .. / 盘符而被跳过的目标：界面据此提示，不用猜为什么少了文件
+            "unsafeTargets": unsafe_targets,
             "byTarget": Value::Object(by_target),
         },
         "ruleErrors": rule_errors,

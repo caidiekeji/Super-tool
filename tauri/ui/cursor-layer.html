@@ -125,9 +125,6 @@
     if (p.style) style = p.style;
     if (p.click) clicks.push({ x: cur.x, y: cur.y, t: performance.now(), button: p.click });
   });
-  window.api.on('cur:style', (s) => {
-    if (s) style = s;
-  });
   window.api.info().then((r) => {
     if (r && r.config && r.config.recCursorStyle) style = r.config.recCursorStyle;
   }).catch(() => {});

@@ -1,6 +1,6 @@
 [package]
 name = "deskflow-tauri"
-version = "0.9.9"
+version = "0.9.10"
 description = "DeskFlow 桌面效率工作台（Tauri 版）"
 edition = "2021"
 rust-version = "1.77"

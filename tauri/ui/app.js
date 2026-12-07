@@ -3770,6 +3770,13 @@ async function init() {
     }
   });
   API.on('rec:compress', onCmpEvent);
+  // 后端一直在发这两个事件，但前端从没接：复制完东西、截完图都得手动切页才看得到。
+  API.on('clip:changed', () => {
+    if (state.view === 'clipboard') loadClipboard();
+  });
+  API.on('shots:changed', () => {
+    if (state.view === 'shots') loadHistory();
+  });
   setTimeout(maybeShowOnboarding, 500);
   API.on('pin:through', (on) => {
     if (on) toast(`钉图已开启鼠标穿透（${PIN_KEY} 取消）`, 'info');
