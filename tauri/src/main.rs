@@ -9,6 +9,9 @@ mod paths;
 mod rec;
 mod pin;
 mod store;
+mod hotkeys;
+mod shotx;
+mod compress;
 mod organize;
 mod boards;
 mod memo;
@@ -19,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 use capture::DisplayShot;
 use store::Store;
@@ -30,6 +33,11 @@ pub struct AppState {
     pub pin_seq: AtomicUsize,
     pub hotkey: Mutex<Vec<String>>,
     pub probe: Arc<Mutex<Vec<Value>>>,
+    /// 生效中的热键 → 动作名
+    pub hk_map: Mutex<Vec<(Shortcut, String)>>,
+    pub hk_status: Mutex<Value>,
+    /// 等用户框选结果的通道（截图命令靠它同步返回）
+    pub cap_tx: Mutex<Option<tokio::sync::oneshot::Sender<Value>>>,
 }
 
 /* ------------------------------ 基础信息 ------------------------------ */
@@ -917,9 +925,87 @@ fn dialog_save_file(payload: Value) -> Value {
 /* ------------------------------ 热键 / 开机自启 ------------------------------ */
 
 #[tauri::command]
-fn hotkey_get(state: State<'_, AppState>) -> Value {
-    let cfg = state.store.lock().map(|s| s.config()).unwrap_or(json!({}));
-    json!({ "ok": true, "hotkeys": cfg.get("hotkeys").cloned().unwrap_or(json!({})) })
+fn hotkey_get(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
+    let refresh = arg(&payload, 0).as_bool().unwrap_or(false);
+    let cfg = state
+        .store
+        .lock()
+        .map(|s| s.db.config.get("hotkeys").cloned().unwrap_or(json!({})))
+        .unwrap_or(json!({}));
+    let status = hotkeys::status_of(&app);
+    let empty = status.as_object().map(|o| o.is_empty()).unwrap_or(true);
+    if refresh || empty {
+        return hotkeys::apply(&app, &cfg);
+    }
+    json!({ "ok": true, "hotkeys": cfg, "status": status })
+}
+
+/// 改键：合并进配置 → 重新注册 → 如实回报每个键的结果
+#[tauri::command]
+fn hotkey_set(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
+    let patch = arg(&payload, 0).clone();
+    let mut merged = {
+        let s = match state.store.lock() {
+            Ok(s) => s,
+            Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+        };
+        s.db.config.get("hotkeys").cloned().unwrap_or(json!({}))
+    };
+    if let (Some(dst), Some(src)) = (merged.as_object_mut(), patch.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    if let Ok(mut s) = state.store.lock() {
+        s.patch_config(&json!({ "hotkeys": merged.clone() }));
+    }
+    let r = hotkeys::apply(&app, &merged);
+    let blocked: Vec<String> = r
+        .get("status")
+        .and_then(|v| v.as_object())
+        .map(|m| {
+            m.iter()
+                .filter(|(_, v)| v.get("ok").and_then(|x| x.as_bool()) != Some(true))
+                .map(|(k, v)| {
+                    format!(
+                        "{}（{}）",
+                        k,
+                        v.get("reason").and_then(|x| x.as_str()).unwrap_or("被占用")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let fallback: Vec<String> = r
+        .get("status")
+        .and_then(|v| v.as_object())
+        .map(|m| {
+            m.iter()
+                .filter(|(_, v)| v.get("fallback").and_then(|x| x.as_bool()) == Some(true))
+                .map(|(k, v)| {
+                    format!(
+                        "{} 改成 {}",
+                        k,
+                        v.get("accel").and_then(|x| x.as_str()).unwrap_or("")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let warning = if !blocked.is_empty() {
+        format!("这些键位没注册成功：{}", blocked.join("、"))
+    } else if !fallback.is_empty() {
+        format!("{}", fallback.join("、"))
+    } else {
+        String::new()
+    };
+    json!({
+        "ok": blocked.is_empty(),
+        "status": r.get("status").cloned().unwrap_or(json!({})),
+        "hotkeys": r.get("hotkeys").cloned().unwrap_or(json!({})),
+        "warning": warning,
+        "error": if blocked.is_empty() { String::new() } else { warning.clone() },
+    })
 }
 
 #[cfg(windows)]
@@ -1037,10 +1123,24 @@ fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
                 width: first.width,
                 height: first.height,
                 at,
+                layers: String::new(),
+                ocr_text: String::new(),
+                ocr_status: "none".into(),
+                indexed: false,
             });
             // 顺手放进剪贴板，符合原版「截完就能粘」的习惯
             let dst_str = dst.to_string_lossy().to_string();
             let _ = clipboard::copy_image(&dst_str);
+            let after = s
+                .db
+                .config
+                .get("shotAfterAction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("done")
+                .to_string();
+            if after == "editor" {
+                let _ = shotx::shot_open_editor(app.clone(), json!({ "args": [id.clone()] }));
+            }
             json!({
                 "ok": true,
                 "shot": {
@@ -1077,6 +1177,46 @@ fn shot_clear(state: State<'_, AppState>) -> Value {
     }
 }
 
+
+/* ------------------------------ 视频压缩 ------------------------------ */
+
+fn cfg_now(state: &State<'_, AppState>) -> Value {
+    state.store.lock().map(|s| s.config()).unwrap_or(json!({}))
+}
+
+#[tauri::command]
+fn rec_compress_caps(state: State<'_, AppState>) -> Value {
+    compress::caps(&cfg_now(&state))
+}
+
+#[tauri::command]
+fn rec_compress_plan(state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let preset = a.get("preset").and_then(|v| v.as_str()).unwrap_or("std");
+    let custom = a.get("custom").cloned().unwrap_or(json!({}));
+    compress::plan(&cfg_now(&state), id, preset, &custom)
+}
+
+#[tauri::command]
+fn rec_compress_start(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let preset = a.get("preset").and_then(|v| v.as_str()).unwrap_or("std");
+    let custom = a.get("custom").cloned().unwrap_or(json!({}));
+    let del = a.get("deleteOriginal").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !std::path::Path::new(id).is_file() {
+        return json!({ "ok": false, "code": "bad-input", "error": "录制文件不在了" });
+    }
+    compress::start(app, &cfg_now(&state), id, id, preset, &custom, del)
+}
+
+#[tauri::command]
+fn rec_compress_cancel(payload: Value) -> Value {
+    let id = arg(&payload, 0).get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+    compress::cancel(id)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(
@@ -1085,15 +1225,18 @@ fn main() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    if shortcut.key == Code::KeyA && shortcut.mods.contains(Modifiers::CONTROL) && shortcut.mods.contains(Modifiers::ALT) {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = overlay::overlay_start(app, None).await;
-                        });
-                    } else if shortcut.key == Code::KeyR && shortcut.mods.contains(Modifiers::CONTROL) && shortcut.mods.contains(Modifiers::ALT) {
-                        toggle_record(app.clone());
-                    } else if shortcut.key == Code::KeyV && shortcut.mods.contains(Modifiers::CONTROL) && shortcut.mods.contains(Modifiers::ALT) {
-                        let _ = open_main(app.clone(), Some("clipboard".into()));
+                    match hotkeys::action_of(app, shortcut).as_deref() {
+                        Some("capture") => {
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = overlay::overlay_start(app, None).await;
+                            });
+                        }
+                        Some("stopRec") => toggle_record(app.clone()),
+                        Some("pin") => {
+                            let _ = app.emit("toast", json!({ "text": "先用区域截图把图钉到屏幕上", "kind": "info" }));
+                        }
+                        _ => {}
                     }
                 })
                 .build(),
@@ -1105,6 +1248,9 @@ fn main() {
                 pin_seq: AtomicUsize::new(0),
                 hotkey: Mutex::new(Vec::new()),
                 probe: Arc::new(Mutex::new(Vec::new())),
+                hk_map: Mutex::new(Vec::new()),
+                hk_status: Mutex::new(json!({})),
+                cap_tx: Mutex::new(None),
             };
             let shared = Arc::clone(&st.store);
             app.manage(st);
@@ -1164,31 +1310,30 @@ fn main() {
                 })
                 .build(app)?;
 
-            // 全局热键
-            let sc_shot = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyA);
-            let sc_clip = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
-            let sc_rec = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
-            let mut hotkey_log = Vec::new();
-            match app.global_shortcut().register(sc_shot) {
-                Ok(_) => hotkey_log.push("Ctrl+Alt+A 注册成功".to_string()),
-                Err(e) => hotkey_log.push(format!("Ctrl+Alt+A 注册失败：{e}")),
-            }
-            match app.global_shortcut().register(sc_rec) {
-                Ok(_) => hotkey_log.push("Ctrl+Alt+R 注册成功".to_string()),
-                Err(e) => hotkey_log.push(format!("Ctrl+Alt+R 注册失败：{e}")),
-            }
-            match app.global_shortcut().register(sc_clip) {
-                Ok(_) => hotkey_log.push("Ctrl+Alt+V 注册成功".to_string()),
-                Err(e) => hotkey_log.push(format!("Ctrl+Alt+V 注册失败：{e}")),
-            }
-            for line in &hotkey_log {
-                log::info(line);
-            }
-            if let Some(st) = app.try_state::<AppState>() {
-                if let Ok(mut v) = st.hotkey.lock() {
-                    *v = hotkey_log;
-                }
-            }
+            // 全局热键：按配置真实注册，失败走降级链
+            let hk_cfg = app
+                .state::<AppState>()
+                .store
+                .lock()
+                .map(|s| s.db.config.get("hotkeys").cloned().unwrap_or(json!({})))
+                .unwrap_or(json!({}));
+            let hk_res = hotkeys::apply(app.handle(), &hk_cfg);
+            let hk_line = hk_res
+                .get("status")
+                .and_then(|v| v.as_object())
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, v)| {
+                            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                            let accel = v.get("accel").and_then(|x| x.as_str()).unwrap_or("");
+                            let fb = v.get("fallback").and_then(|x| x.as_bool()).unwrap_or(false);
+                            format!("{k}={accel}:{}{}", if ok { "ok" } else { "failed" }, if fb { "(fallback)" } else { "" })
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            log::info(&format!("热键：{hk_line}"));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1264,6 +1409,17 @@ fn main() {
             dialog_pick_folder,
             dialog_save_file,
             hotkey_get,
+            hotkey_set,
+            shotx::shot_get,
+            shotx::shot_save,
+            shotx::shot_set_index,
+            shotx::shot_ocr,
+            shotx::shot_open_editor,
+            shotx::pin_from_shot,
+            shotx::shot_windows,
+            shotx::shot_capture_window,
+            shotx::desk_icons,
+            shotx::desk_toggle,
             autolaunch_set,
             win_bounds,
             win_toggle_max,
@@ -1274,6 +1430,10 @@ fn main() {
             rec_status,
             rec_list,
             rec_remove,
+            rec_compress_caps,
+            rec_compress_plan,
+            rec_compress_start,
+            rec_compress_cancel,
             open_path,
             record_probe,
             overlay::overlay_start,

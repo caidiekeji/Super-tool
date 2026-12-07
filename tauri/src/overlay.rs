@@ -66,7 +66,25 @@ pub async fn overlay_start(app: AppHandle, mode: Option<String>) -> Result<Value
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.hide();
     }
-    Ok(json!({ "ok": true, "count": shots.len() }))
+
+    // 等用户框选结束：overlay_action / overlay_cancel 会把结果塞回这条通道
+    let (tx, rx) = tokio::sync::oneshot::channel::<Value>();
+    {
+        let state = app.state::<AppState>();
+        let mut guard = state.cap_tx.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(tx);
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(180), rx).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(_)) => Ok(json!({ "ok": false, "error": "CANCELLED" })),
+        Err(_) => {
+            close_overlays(&app);
+            if let Some(m) = app.get_webview_window("main") {
+                let _ = m.show();
+            }
+            Ok(json!({ "ok": false, "error": "TIMEOUT" }))
+        }
+    }
 }
 
 fn shot_of(window: &Window, shots: &[DisplayShot]) -> Option<DisplayShot> {
@@ -125,6 +143,11 @@ fn decode_data_url(s: &str) -> Option<Vec<u8>> {
 pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
     let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("done").to_string();
     if action == "cancel" {
+        if let Ok(mut slot) = app.state::<AppState>().cap_tx.lock() {
+            if let Some(tx) = slot.take() {
+                let _ = tx.send(json!({ "ok": false, "error": "CANCELLED" }));
+            }
+        }
         close_overlays(&app);
         if let Some(m) = app.get_webview_window("main") {
             let _ = m.show();
@@ -177,6 +200,10 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
                 width,
                 height,
                 at: paths::now_ms(),
+                layers: String::new(),
+                ocr_text: String::new(),
+                ocr_status: "none".into(),
+                indexed: false,
             })
         });
         let _ = added;
@@ -193,11 +220,39 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
         let _ = pin::create_pin_window(&app, &file.to_string_lossy(), width as f64, height as f64);
     }
 
+    // 按设置决定截图后的动作
+    let after = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .map(|s| crate::store::cfg_str(&s.db.config, "shotAfterAction", "done"))
+        .unwrap_or_else(|_| "done".to_string());
+    if after == "editor" {
+        let _ = crate::shotx::shot_open_editor(app.clone(), json!({ "args": [id.clone()] }));
+    }
+
     close_overlays(&app);
     if let Some(m) = app.get_webview_window("main") {
         let _ = m.show();
     }
     let _ = app.emit("shots:changed", ());
+    if let Ok(mut slot) = app.state::<AppState>().cap_tx.lock() {
+        if let Some(tx) = slot.take() {
+            let shot = json!({
+                "id": id,
+                "created_at": paths::now_ms(),
+                "thumb": file.to_string_lossy(),
+                "original": file.to_string_lossy(),
+                "path": file.to_string_lossy(),
+                "source": "screen",
+                "ocr_status": "none",
+                "ocr_ms": 0,
+                "width": width,
+                "height": height,
+            });
+            let _ = tx.send(json!({ "ok": true, "shot": shot, "savedTo": saved_to }));
+        }
+    }
     Ok(json!({
         "ok": true,
         "shotId": id,
@@ -212,6 +267,11 @@ pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
 #[tauri::command]
 pub fn overlay_cancel(app: AppHandle) -> Value {
     log::info("overlay_cancel");
+    if let Ok(mut slot) = app.state::<AppState>().cap_tx.lock() {
+        if let Some(tx) = slot.take() {
+            let _ = tx.send(json!({ "ok": false, "error": "CANCELLED" }));
+        }
+    }
     close_overlays(&app);
     if let Some(m) = app.get_webview_window("main") {
         let _ = m.show();
@@ -219,15 +279,38 @@ pub fn overlay_cancel(app: AppHandle) -> Value {
     json!({ "ok": true })
 }
 
-/// 窗口吸附：Electron 版用 UIAutomation 枚举，这里先留空壳，后续接 PowerShell 同一个脚本
+/// 窗口吸附：走 windows.ps1 枚举可见顶层窗口（物理像素）
 #[tauri::command]
 pub fn overlay_windows() -> Value {
-    json!({ "ok": true, "windows": [] })
+    let pid = std::process::id().to_string();
+    match crate::shotx::run("windows.ps1", &["-ExcludePid", &pid]) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Array(a)) => json!({ "ok": true, "windows": a }),
+            Ok(_) => json!({ "ok": true, "windows": [] }),
+            Err(_) => json!({ "ok": true, "windows": [] }),
+        },
+        Err(e) => json!({ "ok": false, "error": e, "windows": [] }),
+    }
 }
 
+/// 元素吸附：给定屏幕物理坐标，返回由内到外的控件矩形
 #[tauri::command]
-pub fn overlay_elements(_at: Option<Value>) -> Value {
-    json!({ "ok": true, "rects": [] })
+pub fn overlay_elements(at: Option<Value>) -> Value {
+    let (x, y) = match &at {
+        Some(v) => (
+            v.get("x").and_then(|n| n.as_i64()).unwrap_or(0),
+            v.get("y").and_then(|n| n.as_i64()).unwrap_or(0),
+        ),
+        None => (0, 0),
+    };
+    match crate::shotx::run("uielements.ps1", &["-X", &x.to_string(), "-Y", &y.to_string(), "-Max", "6"]) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Array(a)) => json!({ "ok": true, "rects": a }),
+            Ok(_) => json!({ "ok": true, "rects": [] }),
+            Err(_) => json!({ "ok": true, "rects": [] }),
+        },
+        Err(e) => json!({ "ok": false, "error": e, "rects": [] }),
+    }
 }
 
 #[tauri::command]
@@ -365,6 +448,10 @@ pub async fn shot_selftest(app: AppHandle) -> Result<Value, String> {
                 width: cw,
                 height: ch,
                 at: paths::now_ms(),
+                layers: String::new(),
+                ocr_text: String::new(),
+                ocr_status: "none".into(),
+                indexed: false,
             })
         });
         let _ = added;

@@ -7,10 +7,10 @@
     <link rel="stylesheet" href="styles.css" />
   <style>
   /* 无边框窗：自绘窗口按钮，跟原版一致 */
-  .titlebar { display: flex; align-items: center; }
+  .titlebar { display: flex; align-items: center; padding-right: 4px !important; }
   .titlebar .tb-brand { flex: 0 0 auto; }
-  .tb-drag { flex: 1 1 auto; height: 100%; }
-  .tb-ctl { display: flex; gap: 2px; padding-right: 6px; }
+  .tb-drag { flex: 1 1 auto; height: 100%; position: relative; z-index: 1; }
+  .tb-ctl { position: relative; z-index: 5; display: flex; gap: 2px; padding-right: 4px; pointer-events: auto; }
   .tb-ctl button {
     width: 34px; height: 26px; border: 0; border-radius: 6px; cursor: default;
     background: transparent; color: var(--text-dim, #9aa4b2); font-size: 13px; line-height: 1;

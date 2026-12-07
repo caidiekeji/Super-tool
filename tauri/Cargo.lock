@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "deskflow-tauri"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -910,6 +910,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
+ "tokio",
  "windows-capture",
  "winreg 0.52.0",
 ]

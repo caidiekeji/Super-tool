@@ -12,8 +12,8 @@ pub fn default_config() -> serde_json::Value {
         "rules": [],
         "mode": "move",
         "theme": "dark",
-        "hotkey": "Ctrl+Alt+A",
-        "hotkeys": { "capture": "Ctrl+Alt+A", "pin": "Ctrl+Alt+V", "stopRec": "Ctrl+Alt+R" },
+        "hotkey": "Alt+A",
+        "hotkeys": { "capture": "Alt+A", "pin": "Alt+W", "stopRec": "Alt+R" },
         "clipWatch": true,
         "clipRetentionDays": 7,
         "checkUpdates": false,
@@ -57,6 +57,20 @@ pub struct Shot {
     pub width: u32,
     pub height: u32,
     pub at: i64,
+    /// 编辑器图层（JSON 字符串，原样回传给前端）
+    #[serde(default)]
+    pub layers: String,
+    #[serde(default)]
+    pub ocr_text: String,
+    #[serde(default = "default_ocr_status")]
+    pub ocr_status: String,
+    /// 是否进搜索索引
+    #[serde(default)]
+    pub indexed: bool,
+}
+
+fn default_ocr_status() -> String {
+    "none".into()
 }
 
 #[derive(Serialize, Deserialize, Clone)]
