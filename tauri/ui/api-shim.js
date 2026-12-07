@@ -188,13 +188,29 @@
     setConfig: call('config_set'),
     setTitleTheme: call('win_set_theme'),
     autoLaunch: call('autolaunch_set'),
-    rendererReady: () =>
-      call('boot_report')({
+    rendererReady: () => {
+      // 首帧与 DOM 就绪耗时：诊断页要用它回答「为什么启动慢」，
+      // 只报一个"已连上"是测不出慢在哪的。
+      let firstPaint = null;
+      let didFinishLoad = null;
+      try {
+        const paints = performance.getEntriesByType ? performance.getEntriesByType('paint') : [];
+        const fcp = paints.find((p) => p.name === 'first-contentful-paint');
+        if (fcp) firstPaint = Math.round(fcp.startTime);
+        const t = performance.timing;
+        if (t && t.navigationStart > 0 && t.domContentLoadedEventEnd > 0) {
+          didFinishLoad = Math.round(t.domContentLoadedEventEnd - t.navigationStart);
+        }
+      } catch (_) {}
+      return call('boot_report')({
         mode: IN ? 'internals' : G ? 'global' : 'none',
         hasInternals: !!IN,
         hasGlobal: !!G,
         ua: (navigator && navigator.userAgent) || '',
-      }),
+        firstPaint,
+        didFinishLoad,
+      });
+    },
     pathForFile: (f) => {
       if (!f) return '';
       if (f.path) return f.path;

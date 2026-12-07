@@ -888,6 +888,24 @@ fn memo_clear_done(app: AppHandle, state: State<'_, AppState>) -> Value {
 
 /* ------------------------------ 外壳 / 系统 ------------------------------ */
 
+/// 启动耗时：后端 setup 完成时刻，供诊断页回答「窗口多长时间才起来」
+static SETUP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 前端自报的首帧 / 载入完成耗时，诊断页直接展示
+static BOOT_INFO: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+pub(crate) fn boot_snapshot() -> Value {
+    let setup = SETUP_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let front = BOOT_INFO.lock().ok().and_then(|g| g.clone());
+    match front {
+        Some(f) => json!({
+            "firstPaint": f.get("firstPaint").cloned().unwrap_or(Value::Null),
+            "didFinishLoad": f.get("didFinishLoad").cloned().unwrap_or(Value::Null),
+            "window+tray": if setup > 0 { json!(setup) } else { Value::Null },
+        }),
+        None => Value::Null,
+    }
+}
+
 /// 生成一份可试用的示例目录（与原版 demo:seed 一致，只写自己的数据目录，不碰用户桌面）
 /// 前端启动自报：把 IPC 通道与运行时信息落进 app.log。
 /// 日志里没有这一行 = 前端根本没连上内核，不用再猜。
@@ -901,6 +919,9 @@ fn boot_report(app: AppHandle, payload: Value) -> Value {
         a.get("hasGlobal").and_then(|v| v.as_bool()).unwrap_or(false),
         a.get("ua").and_then(|v| v.as_str()).unwrap_or("").chars().take(80).collect::<String>()
     ));
+    if let Ok(mut g) = BOOT_INFO.lock() {
+        *g = Some(a.clone());
+    }
     let _ = app.emit("boot:ack", json!({ "version": env!("CARGO_PKG_VERSION") }));
     json!({ "ok": true, "version": env!("CARGO_PKG_VERSION"), "dataDir": paths::data_dir().to_string_lossy() })
 }
@@ -1456,6 +1477,8 @@ fn rec_compress_cancel(payload: Value) -> Value {
 }
 
 fn main() {
+    // 进程内起点：诊断页用它回答「窗口创建+托盘花了多久」
+    let t_begin = std::time::Instant::now();
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1479,7 +1502,7 @@ fn main() {
                 })
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
             let st = AppState {
                 store: Arc::new(Mutex::new(Store::load())),
                 shots: Mutex::new(Vec::new()),
@@ -1602,6 +1625,7 @@ fn main() {
                 })
                 .unwrap_or_default();
             log::info(&format!("热键：{hk_line}"));
+            SETUP_MS.store(t_begin.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         })
         .on_window_event(|window, event| {

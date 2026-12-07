@@ -204,7 +204,7 @@ pub fn diagnose(app: AppHandle, state: State<'_, AppState>) -> Value {
             "detail": "系统 OCR，需实际截图才会计时"
         },
         "compress": compress,
-        "boot": Value::Null,
+        "boot": crate::boot_snapshot(),
         // 运行时版本：Tauri 版没有 Electron/Node，之前这里填的是原版占位符，
         // 诊断页会显示「Electron — · Chromium — · Node —」，属于误导性信息
         "versions": {
