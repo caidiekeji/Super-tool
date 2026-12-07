@@ -884,6 +884,43 @@ fn memo_clear_done(app: AppHandle, state: State<'_, AppState>) -> Value {
 /* ------------------------------ 外壳 / 系统 ------------------------------ */
 
 /// 生成一份可试用的示例目录（与原版 demo:seed 一致，只写自己的数据目录，不碰用户桌面）
+/// 前端启动自报：把 IPC 通道与运行时信息落进 app.log。
+/// 日志里没有这一行 = 前端根本没连上内核，不用再猜。
+#[tauri::command]
+fn boot_report(app: AppHandle, payload: Value) -> Value {
+    let a = arg(&payload, 0);
+    log::info(&format!(
+        "前端已连上：通道={} internals={} global={} ua={}",
+        a.get("mode").and_then(|v| v.as_str()).unwrap_or("?"),
+        a.get("hasInternals").and_then(|v| v.as_bool()).unwrap_or(false),
+        a.get("hasGlobal").and_then(|v| v.as_bool()).unwrap_or(false),
+        a.get("ua").and_then(|v| v.as_str()).unwrap_or("").chars().take(80).collect::<String>()
+    ));
+    let _ = app.emit("boot:ack", json!({ "version": env!("CARGO_PKG_VERSION") }));
+    json!({ "ok": true, "version": env!("CARGO_PKG_VERSION"), "dataDir": paths::data_dir().to_string_lossy() })
+}
+
+/// 前端放弃本次录制（开始失败/用户取消）：真的把会话停掉并删掉半成品
+#[tauri::command]
+fn rec_abort() -> Value {
+    match rec::status()["running"].as_bool().unwrap_or(false) {
+        true => {
+            let path = rec::status()["path"].as_str().unwrap_or("").to_string();
+            let stopped = rec::stop();
+            match stopped {
+                Ok(r) => {
+                    let p = r["path"].as_str().unwrap_or(&path).to_string();
+                    let _ = std::fs::remove_file(&p);
+                    log::info(&format!("rec_abort 已取消并删除 {p}"));
+                    json!({ "ok": true, "removed": p })
+                }
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        false => json!({ "ok": true, "idle": true }),
+    }
+}
+
 #[tauri::command]
 fn seed_demo() -> Value {
     let dir = paths::data_dir().join("demo-desktop");
@@ -1599,6 +1636,8 @@ fn main() {
             extras::update_download,
             update_skip,
             seed_demo,
+            boot_report,
+            rec_abort,
             extras::ctx_install,
             extras::ctx_status,
             extras::ctx_export,

@@ -1,10 +1,33 @@
 /* Tauri 版 window.api —— 与 Electron 版 preload.js 同名同参，
    前端 app.js 一行不改即可跑。未接的命令返回可诊断的 ok:false，不静默、不抛错。 */
 (function () {
-  const T = window.__TAURI__ || {};
-  const invoke = T.core ? T.core.invoke : null;
-  const listen = T.event ? T.event.listen : null;
-  const convertFileSrc = T.core ? T.core.convertFileSrc : null;
+  /* 运行时通道：__TAURI__ 只有在 withGlobalTauri 生效时才存在，属于「可选全局」；
+     __TAURI_INTERNALS__ 是 Tauri 2 必然注入的内部对象。以前只认前者，一旦它没注入，
+     所有调用都退化成「Tauri 运行时没就绪」——界面在、功能全死。这里改成 internals 优先。 */
+  const IN = window.__TAURI_INTERNALS__ || null;
+  const G = window.__TAURI__ || null;
+  const invoke = IN && IN.invoke ? IN.invoke.bind(IN) : G && G.core ? G.core.invoke : null;
+  const convertFileSrc = IN && IN.convertFileSrc ? IN.convertFileSrc.bind(IN) : G && G.core ? G.core.convertFileSrc : null;
+
+  function ipcBanner(text) {
+    try {
+      if (document.getElementById('ipcFail')) return;
+      const d = document.createElement('div');
+      d.id = 'ipcFail';
+      d.textContent = text;
+      d.style.cssText =
+        'position:fixed;left:0;right:0;top:0;z-index:2147483647;background:#b91c1c;color:#fff;' +
+        'font:12px/1.6 system-ui,sans-serif;padding:6px 10px;white-space:pre-wrap;pointer-events:none';
+      (document.body || document.documentElement).appendChild(d);
+    } catch (_) {}
+  }
+  if (!invoke) {
+    ipcBanner(
+      'DeskFlow 没能连上内核：__TAURI_INTERNALS__=' + !!IN + ' / __TAURI__=' + !!G +
+      '\n请把这一整行发给开发者，或看 %APPDATA%\\DeskFlow-Next\\logs\\app.log'
+    );
+    console.error('[api] IPC 通道不可用', { hasInternals: !!IN, hasGlobal: !!G });
+  }
 
   window.__assetUrl = function (p) {
     try {
@@ -15,6 +38,26 @@
   };
 
   const handlers = {};
+
+  /* 事件通道：internals 走 plugin:event|listen（要把 JS 回调换成 callback id），
+     没有 internals 时才退回 __TAURI__.event.listen。 */
+  function listenNative(ch, cb) {
+    if (IN && IN.invoke && IN.transformCallback) {
+      const handler = IN.transformCallback((e) => cb(e && e.payload));
+      return IN.invoke('plugin:event|listen', { event: ch, target: { kind: 'Any' }, handler })
+        .then(() => () => {
+          Promise.resolve(IN.invoke('plugin:event|unlisten', { event: ch, eventId: handler })).catch(() => {});
+        })
+        .catch((e) => {
+          console.warn('[api] 订阅失败 ' + ch, e);
+          return () => {};
+        });
+    }
+    if (G && G.event && G.event.listen) {
+      return G.event.listen(ch, (e) => cb(e && e.payload)).catch(() => () => {});
+    }
+    return Promise.resolve(() => {});
+  }
 
   /* WebView2 不给 File 真实路径（原版靠 Electron 的 webUtils），改成：
      接 Tauri 的 tauri://drag-drop，拿到 paths 后合成一次 DOM drop 派发到光标下的元素——
@@ -51,7 +94,7 @@
   function dragDropBridge() {
     // 首选 webview 级事件（Tauri 2 的官方入口）
     try {
-      const wv = T.webview && T.webview.getCurrentWebview ? T.webview.getCurrentWebview() : null;
+      const wv = G && G.webview && G.webview.getCurrentWebview ? G.webview.getCurrentWebview() : null;
       if (wv && wv.onDragDropEvent) {
         wv.onDragDropEvent((ev) => {
           const p = (ev && ev.payload) || {};
@@ -60,36 +103,11 @@
         return;
       }
     } catch (_) {}
-    if (!listen) return;
-    listen('tauri://drag-drop', (e) => {
-      const p = (e && e.payload) || {};
-      const paths = (p.paths || []).filter(Boolean);
-      if (!paths.length) return;
-      lastDropPaths = paths;
-      const sf = window.devicePixelRatio || 1;
-      const pos = p.position || {};
-      const x = (Number(pos.x) || 0) / sf;
-      const y = (Number(pos.y) || 0) / sf;
-      const el = document.elementFromPoint(x, y) || document.body;
-      let dt = null;
-      try {
-        dt = new DataTransfer();
-        paths.forEach((path) => {
-          const name = path.split(/[\\/]/).pop() || path;
-          const f = new File([], name);
-          try { f.path = path; } catch (_) {}
-          dt.items.add(f);
-        });
-      } catch (err) {
-        console.warn('[api] 合成拖放数据失败', err);
-        return;
-      }
-      ['dragenter', 'dragover', 'drop'].forEach((type) => {
-        try {
-          el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
-        } catch (_) {}
-      });
-    }).catch(() => {});
+    listenNative('tauri://drag-drop', (p) => {
+      const payload = p || {};
+      if (payload.type && payload.type !== 'drop') return;
+      synthDrop((payload.paths || []).filter(Boolean), payload.position);
+    });
   }
   dragDropBridge();
 
@@ -105,18 +123,32 @@
 
   function on(ch, cb) {
     (handlers[ch] = handlers[ch] || []).push(cb);
-    if (listen) listen(ch, (e) => cb(e.payload)).catch(() => {});
+    listenNative(ch, (payload) => cb(payload));
     return () => {
       handlers[ch] = (handlers[ch] || []).filter((x) => x !== cb);
     };
   }
 
+  let firstFailShown = false;
+  function reportFail(cmd, msg) {
+    if (firstFailShown) return;
+    firstFailShown = true;
+    ipcBanner('接口调用失败（' + cmd + '）：' + msg + '\n把这一行发给开发者即可定位。');
+  }
+
   function call(cmd) {
     return function () {
-      if (!invoke) return Promise.resolve({ ok: false, error: 'Tauri 运行时没就绪' });
+      if (!invoke) {
+        reportFail(cmd, 'IPC 通道为空（__TAURI_INTERNALS__ 未注入）');
+        return Promise.resolve({ ok: false, error: 'Tauri 运行时没就绪' });
+      }
       return invoke(cmd, { payload: { args: Array.prototype.slice.call(arguments) } })
         .then((r) => (r === undefined || r === null ? { ok: true } : r))
-        .catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
+        .catch((e) => {
+          const msg = String((e && e.message) || e);
+          reportFail(cmd, msg);
+          return { ok: false, error: msg };
+        });
     };
   }
 
@@ -134,7 +166,13 @@
     setConfig: call('config_set'),
     setTitleTheme: call('win_set_theme'),
     autoLaunch: call('autolaunch_set'),
-    rendererReady: () => Promise.resolve({ ok: true }),
+    rendererReady: () =>
+      call('boot_report')({
+        mode: IN ? 'internals' : G ? 'global' : 'none',
+        hasInternals: !!IN,
+        hasGlobal: !!G,
+        ua: (navigator && navigator.userAgent) || '',
+      }),
     pathForFile: (f) => {
       if (!f) return '';
       if (f.path) return f.path;
@@ -195,9 +233,10 @@
     clipRetention: (days) => call('config_set')({ clipRetentionDays: days }),
 
     winBounds: call('win_bounds'),
-    winMoveStart: () => Promise.resolve({ ok: true }),
-    winMoveBy: () => Promise.resolve({ ok: true }),
-    winMoveEnd: () => Promise.resolve({ ok: true }),
+    // 标题栏拖动由 data-tauri-drag-region 交给系统处理（更跟手），这三个只是契约占位
+    winMoveStart: () => Promise.resolve({ ok: true, native: true }),
+    winMoveBy: () => Promise.resolve({ ok: true, native: true }),
+    winMoveEnd: () => Promise.resolve({ ok: true, native: true }),
     winToggleMax: call('win_toggle_max'),
     ctxMenuInstall: call('ctx_install'),
     ctxMenuStatus: call('ctx_status'),
@@ -213,9 +252,10 @@
       }),
     recCountdown: (p) => call('rec_countdown')(p || {}),
     recCountdownCancel: () => call('rec_countdown_cancel')(),
-    recAbort: () => Promise.resolve({ ok: true }),
+    recAbort: () => call('rec_abort')(),
     recPauseToggle: call('rec_pause_toggle'),
-    recChunk: () => Promise.resolve({ ok: true }),
+    // 原生录制直接写 mp4，没有分片上传这回事；保留空实参与 preload 契约对齐
+    recChunk: () => Promise.resolve({ ok: true, native: true }),
     recEnd: call('rec_stop'),
     recCancel: call('rec_stop'),
     recList: call('rec_list'),
@@ -263,7 +303,9 @@
     overlayPull: call('overlay_pull'),
     overlayWindows: call('overlay_windows'),
     overlayElements: call('overlay_elements'),
+    // overlay.html 加载完的握手：主进程靠 overlayPull 取图，这里只需回 ok
     overlayReady: () => Promise.resolve({ ok: true }),
+    // 确认动作统一走 overlayAction，这个入口保持幂等
     overlayConfirm: () => Promise.resolve({ ok: true }),
     overlayCancel: call('overlay_cancel'),
     scrollStart: call('scroll_start'),
