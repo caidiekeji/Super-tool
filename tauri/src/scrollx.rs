@@ -200,6 +200,7 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
             return Ok(json!({ "ok": false, "error": "滚动截图已在进行中" }));
         }
     }
+    let payload = payload.get("args").and_then(|a| a.get(0)).cloned().unwrap_or(payload);
     let r = payload.get("rect").cloned().unwrap_or(json!({}));
     let num = |k: &str| r.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
     let (nx, ny, nw, nh) = (num("nx"), num("ny"), num("nw"), num("nh"));

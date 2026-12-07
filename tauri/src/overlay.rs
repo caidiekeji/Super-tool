@@ -141,6 +141,9 @@ fn decode_data_url(s: &str) -> Option<Vec<u8>> {
 /// overlay.html 里所有"完成/保存/钉图/取消"都收敛到这一个入口
 #[tauri::command]
 pub fn overlay_action(app: AppHandle, payload: Value) -> Result<Value, String> {
+    // 前端 invoke 把参数包在 { args: [...] } 里，这里先解包再读字段，
+    // 否则 action 永远读成默认值 "done"（保存/钉图/归档全部失效）
+    let payload = payload.get("args").and_then(|a| a.get(0)).cloned().unwrap_or(payload);
     let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("done").to_string();
     if action == "cancel" {
         if let Ok(mut slot) = app.state::<AppState>().cap_tx.lock() {
@@ -394,6 +397,7 @@ fn archive_into(app: &AppHandle, kind: &str, id: &str, path: &str) -> Value {
 
 #[tauri::command]
 pub fn overlay_probe_report(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Value {
+    let payload = payload.get("args").and_then(|a| a.get(0)).cloned().unwrap_or(payload);
     if let Ok(mut v) = state.probe.lock() {
         v.push(payload.clone());
     }

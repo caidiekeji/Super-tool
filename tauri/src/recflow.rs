@@ -112,7 +112,12 @@ static CD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 
 #[tauri::command]
 pub fn rec_countdown(app: AppHandle, payload: Option<Value>) -> Value {
-    let p = payload.unwrap_or(json!({}));
+    let p = payload
+        .unwrap_or(json!({}))
+        .get("args")
+        .and_then(|a| a.get(0))
+        .cloned()
+        .unwrap_or(json!({}));
     let mode = p.get("mode").and_then(|v| v.as_str()).unwrap_or("full").to_string();
     let rect = p.get("rect").cloned().unwrap_or(Value::Null);
     if let Some(w) = app.get_webview_window("countdown") {
@@ -170,6 +175,8 @@ pub fn rec_countdown_cancel(app: AppHandle) -> Value {
 pub fn rec_hud_mode(app: AppHandle, payload: Option<Value>) -> Value {
     let mini = payload
         .as_ref()
+        .and_then(|p| p.get("args"))
+        .and_then(|a| a.get(0))
         .and_then(|p| p.get("mode"))
         .and_then(|m| m.as_str())
         .map(|m| m == "mini")
