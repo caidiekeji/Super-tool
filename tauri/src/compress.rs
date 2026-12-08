@@ -169,6 +169,18 @@ pub fn plan(cfg: &Value, rec_file: &str, preset: &str, custom: &Value) -> Value 
         "high" => 22,
         _ => custom.get("crf").and_then(|v| v.as_u64()).unwrap_or(26) as u32,
     };
+    // 帧率上限：原版 custom.fpsCap（0 表示不限）。之前这里完全没读，
+    // 估算按死 30fps，出片也不会降帧
+    let fps_cap: u32 = if preset == "custom" {
+        custom
+            .get("fpsCap")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(120) as u32
+    } else {
+        0
+    };
+    let fps_eff: u32 = if fps_cap > 0 { fps_cap.min(30) } else { 30 };
     let (tw, th) = if h > max_h {
         let nh = max_h - (max_h % 2);
         let nw = ((w as f64 * nh as f64 / h as f64) / 2.0).round() as u32 * 2;
@@ -176,14 +188,14 @@ pub fn plan(cfg: &Value, rec_file: &str, preset: &str, custom: &Value) -> Value 
     } else {
         (w - (w % 2), h - (h % 2))
     };
-    // 经验估算：H.264 在 crf26 下约 0.06 bit/像素/帧 × 30fps
-    let est_bps = (tw as f64 * th as f64 * 30.0 * 0.05) as u64;
+    // 经验估算：H.264 在 crf26 下约 0.05 bit/像素/帧
+    let est_bps = (tw as f64 * th as f64 * fps_eff as f64 * 0.05) as u64;
     let estimate = ((est_bps / 8) as f64 * secs.max(1.0)) as u64 + (bytes / 40);
     let estimate = estimate.min(bytes.saturating_sub(1)).max(bytes / 20);
     json!({
         "ok": true,
         "source": { "width": w, "height": h, "bytes": bytes, "seconds": secs },
-        "target": { "width": tw, "height": th, "crf": crf },
+        "target": { "width": tw, "height": th, "crf": crf, "fpsCap": fps_cap },
         "estimateBytes": estimate,
         "estimateRatio": if bytes > 0 { 1.0 - (estimate as f64 / bytes as f64) } else { 0.0 },
     })
@@ -422,6 +434,7 @@ pub fn start_as(
     let tw = plan_v["target"]["width"].as_u64().unwrap_or(1280);
     let th = plan_v["target"]["height"].as_u64().unwrap_or(720);
     let crf = plan_v["target"]["crf"].as_u64().unwrap_or(26);
+    let fps_cap = plan_v["target"]["fpsCap"].as_u64().unwrap_or(0);
     let secs = plan_v["source"]["seconds"].as_f64().unwrap_or(0.0);
 
     let job_id = format!("J{}", paths::now_ms());
@@ -441,8 +454,12 @@ pub fn start_as(
     std::thread::spawn(move || {
         let mut cmd = Command::new(&exe);
         cmd.args(["-hide_banner", "-y", "-i", &src])
-            .args(["-vf", &format!("scale={tw}:{th}")])
-            .args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf.to_string()])
+            .args(["-vf", &format!("scale={tw}:{th}")]);
+        // 帧率上限只在用户显式选「自定义」并给了值时生效（0 = 不限）
+        if fps_cap > 0 {
+            cmd.args(["-r", &fps_cap.to_string()]);
+        }
+        cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf.to_string()])
             .args(["-c:a", "aac", "-b:a", "128k"])
             .args(["-movflags", "+faststart"])
             .arg(&out_s)
