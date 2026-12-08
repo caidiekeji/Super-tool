@@ -1,7 +1,7 @@
 {
   "name": "deskflow-tauri",
   "private": true,
-  "version": "0.9.5",
+  "version": "0.9.17",
   "scripts": {
     "build": "tauri build"
   },

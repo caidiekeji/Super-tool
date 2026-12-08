@@ -74,6 +74,22 @@ jobs:
 
       # 免安装单文件：NSIS 在部分机器上会被 Windows 的 .NET 3.5 按需功能拦住，
       # 这个 exe 双击就能跑，不经过安装器
+      # 坐实安装钩子真的被注入：Tauri 会把 installer.nsi 生成到 bundle 目录，
+      # 里面应当出现我们 nsh 宏里的 taskkill。看不到就说明 hooks 没生效，
+      # 不能靠"配置字段写对了"就认为修好了。
+      - name: Verify installer hook injected
+        shell: pwsh
+        run: |
+          $hit = $false
+          Get-ChildItem -Recurse tauri/target/release/bundle -Filter *.nsi -ErrorAction SilentlyContinue | ForEach-Object {
+            $m = Select-String -Path $_.FullName -Pattern 'taskkill' -SimpleMatch -ErrorAction SilentlyContinue
+            if ($m) { $hit = $true; Write-Host "FOUND taskkill in $($_.Name)"; $m | ForEach-Object { Write-Host $_.Line.Trim() } }
+          }
+          if (-not $hit) {
+            Get-ChildItem -Recurse tauri/target/release/bundle -ErrorAction SilentlyContinue | Select-Object -First 30 FullName
+            Write-Host "::warning::installer.nsh 的 taskkill 未出现在生成的 nsi 里，钩子可能没生效"
+          }
+
       - name: Package portable exe
         shell: pwsh
         run: |

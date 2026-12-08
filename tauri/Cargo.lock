@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "deskflow-tauri"
-version = "0.9.15"
+version = "0.9.17"
 dependencies = [
  "arboard",
  "base64 0.22.1",
