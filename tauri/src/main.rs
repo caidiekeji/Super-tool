@@ -16,6 +16,7 @@ mod hotkeys;
 mod shotx;
 mod compress;
 mod extras;
+mod scroll_stitch;
 mod scrollx;
 mod organize;
 mod boards;

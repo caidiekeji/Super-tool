@@ -14,13 +14,12 @@ use crate::paths;
 use crate::store::{self, Shot};
 use crate::AppState;
 
+use crate::scroll_stitch;
+
 const MIN_OFF: u32 = 16;
 const MAX_OFF: u32 = 1400;
-const SIG_COLS: u32 = 32;
 const INTERVAL_MS: u64 = 360;
 const MAX_HEIGHT: u32 = 20000;
-/// 行签名平均绝对差（0–255）低于它才算"这两段是同一片内容"
-const MATCH: f32 = 9.0;
 
 pub struct Job {
     rect: (i32, i32, u32, u32),
@@ -30,141 +29,144 @@ pub struct Job {
     stopped: AtomicBool,
     done: AtomicBool,
     max_h: u32,
+    /// 首帧先压着：等第二帧比对出吸顶栏/固定底栏再入图。
+    /// 否则这两条会被永久烙在长图开头，后面每帧的「长图末尾 ↔ 新帧」对应关系都会被顶偏
+    pending: Mutex<Option<Vec<u8>>>,
+    /// (top, bottom) 判定出的固定栏行数
+    fixed: Mutex<(u32, u32)>,
+    seeded: AtomicBool,
+    /// 因重复纹理不可信而丢掉的帧数（自检用）
+    ambiguous: AtomicU32,
 }
 
-static SESS: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+impl Job {
+    fn span(&self, h: u32) -> (u32, u32) {
+        let (t, b) = *self.fixed.lock().unwrap_or_else(|e| e.into_inner());
+        let t = t.min(h.saturating_sub(2));
+        let b = b.min(h.saturating_sub(t + 2));
+        (t, b)
+    }
 
-fn sig_of_row(buf: &[u8], w: u32, row: u32, cols: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity(cols as usize);
-    let base = (row * w * 4) as usize;
-    let step = (w / cols).max(1);
-    let mut c = 0u32;
-    while c < cols {
-        let idx = base + ((c * step) as usize).min((w - 1) as usize) * 4;
-        if idx + 2 < buf.len() {
-            let g = (0.114 * buf[idx] as f32 + 0.587 * buf[idx + 1] as f32 + 0.299 * buf[idx + 2] as f32) as u8;
-            out.push(g);
-        } else {
-            out.push(0);
+    /// 把 frame 的 [skip_top, h-skip_bottom) 行接到画布末尾
+    fn push_rows(&self, frame: &[u8], w: u32, h: u32, skip_top: u32, skip_bottom: u32) -> bool {
+        let row_bytes = w as usize * 4;
+        let from = skip_top as usize * row_bytes;
+        let to = h.saturating_sub(skip_bottom) as usize * row_bytes;
+        if to <= from || frame.len() < to {
+            return false;
         }
-        c += 1;
-    }
-    out
-}
-
-fn row_sigs(buf: &[u8], w: u32, from: u32, rows: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity((rows * SIG_COLS) as usize);
-    for r in 0..rows {
-        out.extend_from_slice(&sig_of_row(buf, w, from + r, SIG_COLS));
-    }
-    out
-}
-
-/// 返回重叠行数：长图末尾的 off 行 == 新帧开头 off 行
-fn find_overlap(canvas: &[u8], w: u32, used: u32, frame: &[u8], h: u32) -> Option<u32> {
-    let max_off = MAX_OFF.min(h / 2 + h / 4).min(used).min(h - 8);
-    if max_off <= MIN_OFF {
-        return None;
-    }
-    let tail_from = used - max_off;
-    let tail = row_sigs(canvas, w, tail_from, max_off);
-    let top = row_sigs(frame, w, 0, max_off);
-    let cols = SIG_COLS as usize;
-
-    let mut best = (u32::MAX, f32::MAX);
-    let mut off = MIN_OFF;
-    while off <= max_off {
-        let mut sum: u64 = 0;
-        // tail 的最后 off 行 vs 帧的前 off 行
-        for r in 0..off {
-            let a = ((max_off - off + r) as usize) * cols;
-            let b = (r as usize) * cols;
-            for c in 0..cols {
-                let x = tail.get(a + c).copied().unwrap_or(0) as i32;
-                let y = top.get(b + c).copied().unwrap_or(0) as i32;
-                sum += (x - y).unsigned_abs() as u64;
-            }
+        let mut canvas = match self.canvas.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let mut used = match self.used.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let rows = ((to - from) / row_bytes) as u32;
+        let allow = self.max_h.saturating_sub(*used).min(rows);
+        if allow < 2 {
+            return false;
         }
-        let mean = sum as f32 / (off as f32 * cols as f32);
-        if mean < best.1 {
-            best = (off, mean);
-        }
-        off += 2;
-    }
-    if best.0 == u32::MAX || best.1 > MATCH {
-        return None;
-    }
-    // 邻域细化到单行
-    let lo = best.0.saturating_sub(4).max(MIN_OFF);
-    let hi = (best.0 + 4).min(max_off);
-    let mut fine = (best.0, best.1);
-    for off in lo..=hi {
-        let mut sum: u64 = 0;
-        for r in 0..off {
-            let a = ((max_off - off + r) as usize) * cols;
-            let b = (r as usize) * cols;
-            for c in 0..cols {
-                let x = tail.get(a + c).copied().unwrap_or(0) as i32;
-                let y = top.get(b + c).copied().unwrap_or(0) as i32;
-                sum += (x - y).unsigned_abs() as u64;
-            }
-        }
-        let mean = sum as f32 / (off as f32 * cols as f32);
-        if mean < fine.1 {
-            fine = (off, mean);
-        }
-    }
-    if fine.1 > MATCH {
-        None
-    } else {
-        Some(fine.0)
+        canvas.extend_from_slice(&frame[from..from + allow as usize * row_bytes]);
+        *used += allow;
+        true
     }
 }
 
 fn append(job: &Job, frame: &[u8], w: u32, h: u32) -> bool {
-    let mut canvas = match job.canvas.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    let mut used = match job.used.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    if *used == 0 {
-        canvas.extend_from_slice(frame);
-        *used = h;
-        return true;
-    }
-    let off = match find_overlap(&canvas, w, *used, frame, h) {
-        Some(o) => o,
-        None => return false,
-    };
-    let new_rows = h.saturating_sub(off);
-    if new_rows < 2 {
+    let row_bytes = w as usize * 4;
+    if w == 0 || h < 8 || frame.len() < row_bytes * h as usize {
         return false;
     }
-    if *used + new_rows > job.max_h {
-        let allow = job.max_h.saturating_sub(*used);
-        if allow < 2 {
-            return false;
-        }
-        let from = (off * w * 4) as usize;
-        let to = ((off + allow) * w * 4) as usize;
-        if to <= frame.len() {
-            canvas.extend_from_slice(&frame[from..to]);
-            *used += allow;
-        }
+    // 第一帧只暂存，不入图
+    if !job.seeded.load(Ordering::Relaxed) {
+        let mut p = match job.pending.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        *p = Some(frame.to_vec());
+        job.seeded.store(true, Ordering::Relaxed);
         return true;
     }
-    let from = (off * w * 4) as usize;
-    canvas.extend_from_slice(&frame[from..]);
-    *used += new_rows;
-    true
+    // 第二帧到达：先判定固定栏，再把首帧的内容区补进画布
+    {
+        let mut p = match job.pending.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if let Some(first) = p.take() {
+            let (t, b) = scroll_stitch::static_bands(&first, frame, w, h);
+            if let Ok(mut f) = job.fixed.lock() {
+                *f = (t, b);
+            }
+            log::info(&format!("scroll 固定栏 top={t} bottom={b}"));
+            let first_h = (first.len() / row_bytes) as u32;
+            if !job.push_rows(&first, w, first_h, t, b) {
+                return false;
+            }
+        }
+    }
+
+    let (t, b) = job.span(h);
+    let content_h = h.saturating_sub(t + b);
+    if content_h < scroll_stitch::STRIP_MIN * 2 {
+        return false;
+    }
+    let used_now = *job.used.lock().unwrap_or_else(|e| e.into_inner());
+    if used_now == 0 {
+        return job.push_rows(frame, w, h, t, b);
+    }
+
+    let tail_rows = h.min(used_now);
+    let canvas = match job.canvas.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => e.into_inner().clone(),
+    };
+    let from = (used_now - tail_rows) as usize * row_bytes;
+    let tail = &canvas[from..];
+    match scroll_stitch::find_overlap(tail, w, tail_rows, frame, h, t, b, MIN_OFF, MAX_OFF) {
+        Some(r) if r.ambiguous => {
+            // 表格/代码这类重复纹理：找到的不是唯一解，宁可丢帧也不错拼
+            job.ambiguous.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+        Some(r) => {
+            let new_rows = content_h.saturating_sub(r.rows);
+            if new_rows < 2 {
+                return false;
+            }
+            let start = (t + r.rows) as usize * row_bytes;
+            let end = h.saturating_sub(b) as usize * row_bytes;
+            if end <= start || frame.len() < end {
+                return false;
+            }
+            let mut cs = match job.canvas.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            let mut us = match job.used.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            let allow = job.max_h.saturating_sub(*us).min(new_rows);
+            if allow < 2 {
+                return false;
+            }
+            cs.extend_from_slice(&frame[start..start + allow as usize * row_bytes]);
+            *us += allow;
+            true
+        }
+        None => false,
+    }
 }
 
+
+static SESS: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+
 /// 当前鼠标在哪块屏（物理虚拟桌面坐标）。
-/// 滚动截图的起点由覆盖层传归一化选区，但覆盖层是「每屏一个窗口」，
-/// 只有鼠标位置能唯一确定用户是在哪块屏上框选的，否则副屏会按主屏几何换算导致偏移全错。
+/// 滚动截图的起点由覆盖层传归一化选区，而覆盖层是「每屏一个窗口」，
+/// 只有鼠标位置能唯一确定用户是在哪块屏上框选的，否则副屏会按主屏几何换算导致整体偏移。
 #[cfg(windows)]
 fn cursor_pos() -> Option<(i32, i32)> {
     use windows::Win32::Foundation::POINT;
@@ -270,6 +272,10 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
         stopped: AtomicBool::new(false),
         done: AtomicBool::new(false),
         max_h,
+        pending: Mutex::new(None),
+        fixed: Mutex::new((0, 0)),
+        seeded: AtomicBool::new(false),
+        ambiguous: AtomicU32::new(0),
     });
     if let Ok(mut g) = SESS.lock() {
         *g = Some(job.clone());

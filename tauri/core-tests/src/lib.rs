@@ -16,6 +16,9 @@ pub mod organize;
 #[path = "../../src/memo.rs"]
 pub mod memo;
 
+#[path = "../../src/scroll_stitch.rs"]
+pub mod scroll_stitch;
+
 #[path = "../../src/boards.rs"]
 pub mod boards;
 

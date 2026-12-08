@@ -1,6 +1,7 @@
 //! 纯逻辑回归测试：规则引擎 / 剪辑板存储 / 提醒调度 / 桌面格子。
 //! 全部在本机（任何平台）可跑，不依赖 tauri 运行时。
 
+use deskflow_core_tests::scroll_stitch as logic_scroll;
 use deskflow_core_tests::{boards, memo, organize, paths, store};
 use deskflow_core_tests::{tmp_dir, tmp_store};
 use serde_json::json;
@@ -335,4 +336,80 @@ fn inside_blocks_escape_and_missing() {
     assert!(!paths::inside(&root, &root.join("../outside.mp4")));
     // 不存在的路径一律拒绝（canonicalize 失败）
     assert!(!paths::inside(&root, &root.join("nope.mp4")));
+}
+
+/* ---------------- 滚动长截图对齐（固定栏 / 重复纹理） ---------------- */
+
+fn synth_frame(w: u32, h: u32, f: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+    let mut v = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let g = f(x, y);
+            v[i] = g;
+            v[i + 1] = g;
+            v[i + 2] = g;
+            v[i + 3] = 255;
+        }
+    }
+    v
+}
+
+/// 吸顶栏 + 固定底栏必须被识别出来：它们每帧一样，参与匹配会把整段内容顶偏。
+#[test]
+fn static_bands_finds_fixed_header_and_footer() {
+    let (w, h) = (200u32, 600u32);
+    let mk = |off: u32| {
+        synth_frame(w, h, move |_x, y| {
+            if y < 40 {
+                250 // 吸顶栏
+            } else if y >= h - 30 {
+                10 // 固定底栏
+            } else {
+                (40u32.wrapping_add(y + off) % 200) as u8 + 20
+            }
+        })
+    };
+    let (t, b) = logic_scroll::static_bands(&mk(0), &mk(57), w, h);
+    assert_eq!((t, b), (40, 30), "应识别出顶部 40 行、底部 30 行为固定栏");
+}
+
+/// 正常滚动：新帧内容区顶部与长图末尾有 150 行重叠，必须算出来且不判 ambiguous。
+#[test]
+fn find_overlap_detects_known_shift() {
+    let (w, h) = (200u32, 600u32);
+    let frame = synth_frame(w, h, |x, y| ((y / 4 + x / 7) % 200) as u8);
+    // tail：前 250 行用另一套纹理，后 150 行原样复制 frame 的前 150 行
+    let mut tail = synth_frame(w, 400, |x, y| (255 - ((y / 5 + x / 3) % 180)) as u8);
+    let rb = (w * 4) as usize;
+    for y in 0..150usize {
+        let src = y * rb;
+        let dst = (250 + y) * rb;
+        tail[dst..dst + rb].copy_from_slice(&frame[src..src + rb]);
+    }
+    let r = logic_scroll::find_overlap(&tail, w, 400, &frame, h, 0, 0, 16, 1400)
+        .expect("应当找得到重叠");
+    assert_eq!(r.rows, 150, "重叠行数应为 150");
+    assert!(!r.ambiguous, "唯一解不应被判为不可信");
+}
+
+/// 纯色/重复纹理：任何位移都"看着像"，必须判 ambiguous 让调用方丢帧，而不是错拼。
+#[test]
+fn find_overlap_flags_repetitive_texture() {
+    let (w, h) = (200u32, 600u32);
+    let flat = synth_frame(w, h, |_x, _y| 128);
+    let r = logic_scroll::find_overlap(&flat, w, 400, &flat, h, 0, 0, 16, 1400);
+    match r {
+        Some(x) => assert!(x.ambiguous, "纯色内容必须被判为不可信"),
+        None => {} // 直接拒接也等价于「不可信」
+    }
+}
+
+/// 完全接不上时必须返回 None，不能硬拼。
+#[test]
+fn find_overlap_returns_none_when_no_match() {
+    let (w, h) = (200u32, 600u32);
+    let a = synth_frame(w, h, |x, y| ((y / 3 + x / 5) % 200) as u8);
+    let b = synth_frame(w, h, |x, y| (255 - ((y / 7 + x / 11) % 200)) as u8);
+    assert!(logic_scroll::find_overlap(&a, w, 400, &b, h, 0, 0, 16, 1400).is_none());
 }
