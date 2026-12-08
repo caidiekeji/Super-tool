@@ -167,10 +167,44 @@ async function checkPage(browser, file, opts = {}) {
   }, PAYLOADS);
   await page.waitForTimeout(400);
 
+  // canvas 污染回归：asset 协议载图 → 画进 canvas → toDataURL 必抛
+  // SecurityError: Tainted canvases may not be exported。
+  // 这里真的调用一次导出，脏了就报错，避免「页面不崩但保存必失败」再漏出去。
+  let taint = null;
+  if (opts.taint) {
+    taint = await page.evaluate(async (sel) => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const el = document.querySelector(sel);
+      for (let i = 0; i < 60; i++) {
+        if (el && (sel === '#cv' ? el.width > 1 : el.complete && el.naturalWidth)) break;
+        await wait(50);
+      }
+      try {
+        if (sel === '#cv') {
+          el.toDataURL('image/png');
+        } else {
+          const c = document.createElement('canvas');
+          c.width = 8;
+          c.height = 8;
+          const ctx = c.getContext('2d');
+          if (el && el.naturalWidth) ctx.drawImage(el, 0, 0, 8, 8);
+          c.toDataURL('image/png');
+        }
+        return { ok: true, src: String((el && el.src) || '').slice(0, 26) };
+      } catch (e) {
+        return {
+          ok: false,
+          err: e.name + ': ' + e.message,
+          src: String((el && el.src) || '').slice(0, 26),
+        };
+      }
+    }, opts.taint);
+  }
+
   const raw = await page.evaluate(() => window.__rawErrs || []);
   const boot = await page.evaluate(() => (window.__bootErrors || []).slice());
   await page.close();
-  return { file, hasApi, missingMembers, errs, raw, boot, fired, detail };
+  return { file, hasApi, missingMembers, errs, raw, boot, fired, detail, taint };
 }
 
 (async () => {
@@ -181,7 +215,7 @@ async function checkPage(browser, file, opts = {}) {
     { file: 'index.html', main: true, wait: 2500 },
     { file: 'board.html?id=B1' }, { file: 'desktop.html' }, { file: 'rec-hud.html' },
     { file: 'scroll-hud.html' }, { file: 'countdown.html' }, { file: 'reminder.html' },
-    { file: 'editor.html?id=x' }, { file: 'pin.html?id=x' }, { file: 'overlay.html' },
+    { file: 'editor.html?id=x', taint: '#cv' }, { file: 'pin.html?id=x&src=/x/a.png', taint: '#img' }, { file: 'overlay.html', taint: '#bg' },
     { file: 'overlay-probe.html' }, { file: 'cursor-layer.html' },
   ];
 
@@ -194,6 +228,12 @@ async function checkPage(browser, file, opts = {}) {
     if (r.raw.length) problems.push(...r.raw.map((e) => '未捕获: ' + String(e).split('\n')[0]));
     if (r.boot.length) problems.push(...r.boot.map((e) => 'boot-guard: ' + e));
     if (r.fired.errs.length) problems.push(...r.fired.errs.map((e) => '事件处理器: ' + String(e).split('\n')[0]));
+    if (r.taint && !r.taint.ok) problems.push('canvas 被污染(' + r.taint.src + '): ' + r.taint.err);
+    // 底图必须是 data: —— asset 协议跨源，生产环境一画进 canvas 就脏，
+    // 保存/复制/钉图时 toDataURL 抛 SecurityError。这里直接查协议，能抓回退。
+    if (p.taint && p.taint !== '#cv' && r.taint && !String(r.taint.src).startsWith('data:')) {
+      problems.push('底图没走 data URL（src=' + (r.taint.src || '空') + '），生产环境导出会被跨域污染');
+    }
     const httpErrs = r.errs.filter((e) => e.startsWith('[HTTP') && !e.includes('favicon'));
     const other = r.errs.filter((e) => !e.startsWith('[HTTP') && !e.includes('favicon'));
     if (other.length) problems.push(...other.map((e) => e.slice(0, 200)));

@@ -79,9 +79,9 @@
  "media_data_url": {
   "ok": true,
   "error": "",
-  "bytes": 0,
-  "mime": "",
-  "dataUrl": ""
+  "bytes": 68,
+  "mime": "image/png",
+  "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
  },
  "vf_caps": {
   "ok": true,
@@ -674,16 +674,18 @@
  },
  "overlay_pull": {
   "ok": true,
-  "error": "",
-  "height": 0,
-  "width": 0,
-  "sw": {},
-  "path": "",
-  "sh": {}
+  "path": "/home/user/Doubao/chats/38458566856609026/DeskFlow-0.9.14.png",
+  "sw": 8,
+  "sh": 8,
+  "width": 8,
+  "height": 8,
+  "src": "native"
  },
  "overlay_image_data": {
   "ok": true,
-  "dataUrl": ""
+  "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "width": 8,
+  "height": 8
  },
  "overlay_action": {
   "ok": true,
@@ -828,7 +830,10 @@
   "error": "",
   "manifest": {},
   "ocr": {},
-  "shot": {},
+  "shot": {
+   "id": "x",
+   "original": "/home/user/Doubao/chats/38458566856609026/DeskFlow-0.9.14.png"
+  },
   "layers": []
  },
  "shot_save": {

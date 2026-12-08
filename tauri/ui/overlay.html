@@ -1902,7 +1902,8 @@
         // WebView2 必拦，于是每次截图都弹一条「资源加载失败 <img>」。现在就地换算。
         const url = (payload && payload.url) || (p && window.__assetUrl ? window.__assetUrl(p) : '');
         const errMsg = (payload && payload.error) || '';
-        if (!p && !url) {
+        const hasData = !!(payload && payload.dataUrl);
+        if (!p && !url && !hasData) {
           // 抓屏失败：明确告诉用户，而不是留一块可以继续框选的黑屏
           if (errMsg && !shotApplied) showShotError(errMsg);
           if (window.api && window.api.overlayReady) window.api.overlayReady();
@@ -1951,19 +1952,29 @@
           bg.src = payload.dataUrl;
           return;
         }
-        if (!url) {
-          // 连 asset URL 都拼不出来：直接走 data URL 兜底，绝不碰 file:///
-          if (window.api && window.api.overlayImageData) {
-            window.api.overlayImageData().then((r) => {
-              if (r && r.ok && r.dataUrl) bg.src = r.dataUrl;
-              else showShotError('抓屏地址无法解析，且 data URL 读取失败');
-            }).catch(() => showShotError('抓屏地址无法解析'));
-          } else {
-            showShotError('抓屏地址无法解析（convertFileSrc 未就绪）');
+        // 底图必须走 data URL。asset 协议（asset.localhost）与页面（tauri.localhost）不同源，
+        // drawImage 画进 canvas 后画布会被标记为跨域，保存/复制/钉图/归档时
+        // toDataURL 直接抛 SecurityError: Tainted canvases may not be exported。
+        // 协议 URL 只在 data URL 读不出来时兜底显示——那条路上导出功能是不可用的。
+        const fallbackToUrl = () => {
+          if (!url) {
+            showShotError('抓屏地址无法解析，且 data URL 读取失败');
+            return;
           }
-          return;
+          bg.src = url;
+        };
+        if (window.api && window.api.overlayImageData) {
+          window.api
+            .overlayImageData()
+            .then((r) => {
+              if (r && r.ok && r.dataUrl) bg.src = r.dataUrl;
+              else fallbackToUrl();
+            })
+            .catch(fallbackToUrl);
+        } else {
+          fallbackToUrl();
         }
-        bg.src = url;
+        return;
       }
 
       // 主进程先把窗口建好并加载本页，抓屏完成后通过 IPC 把图推过来（省掉"抓完再建窗"的等待）

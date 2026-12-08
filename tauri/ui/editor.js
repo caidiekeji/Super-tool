@@ -703,7 +703,22 @@ async function load() {
     draw();
   };
   img.onerror = () => toast('原图加载失败');
-  img.src = toFileUrl(res.shot.original);
+  // 必须走 data URL：asset 协议（asset.localhost）与页面（tauri.localhost）不同源，
+  // 图一旦画进 canvas，画布就被标记为跨域，保存时 toDataURL 会抛
+  // SecurityError: Tainted canvases may not be exported。
+  const fallback = () => {
+    img.src = toFileUrl(res.shot.original);
+  };
+  if (API.mediaDataUrl) {
+    API.mediaDataUrl(res.shot.original)
+      .then((d) => {
+        if (d && d.ok && d.dataUrl) img.src = d.dataUrl;
+        else fallback();
+      })
+      .catch(fallback);
+  } else {
+    fallback();
+  }
 }
 
 function renderOcr(ocr) {

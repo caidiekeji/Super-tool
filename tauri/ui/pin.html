@@ -88,12 +88,26 @@
       if (kind === 'text') document.body.classList.add('kind-text');
       if (kind === 'text') textBox.textContent = rawText;
       else if (src) {
-        // 钉图只走 asset 协议；拼不出 URL 就留空占位，不再退 file:///（WebView2 必拦）
-        const u = window.__assetUrl ? window.__assetUrl(src) : '';
-        if (u) img.src = u;
-        else {
-          img.style.display = 'none';
-          badge.textContent = '图片地址无法解析';
+        // 钉图同样必须走 data URL：asset 协议跨源，图进 canvas 后画布变「脏」，
+        // 复制/翻转/保存时 toDataURL 会抛 SecurityError
+        const useUrl = () => {
+          const u = window.__assetUrl ? window.__assetUrl(src) : '';
+          if (u) img.src = u;
+          else {
+            img.style.display = 'none';
+            badge.textContent = '图片地址无法解析';
+          }
+        };
+        if (window.api && window.api.mediaDataUrl) {
+          window.api
+            .mediaDataUrl(src)
+            .then((r) => {
+              if (r && r.ok && r.dataUrl) img.src = r.dataUrl;
+              else useUrl();
+            })
+            .catch(useUrl);
+        } else {
+          useUrl();
         }
       }
 
