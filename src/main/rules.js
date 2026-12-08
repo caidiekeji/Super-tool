@@ -17,13 +17,14 @@ const EXT_GROUPS = {
   音频: ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'wma', 'ape'],
   压缩包: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso'],
   安装包: ['exe', 'msi', 'msix', 'appx', 'dmg', 'pkg', 'deb', 'rpm'],
-  快捷方式: ['lnk', 'url', 'website'],
+  快捷方式: ['lnk', 'url', 'website', 'appref-ms'],
   代码: ['js', 'mjs', 'cjs', 'ts', 'tsx', 'json', 'py', 'rs', 'go', 'java', 'c', 'h', 'cpp', 'html', 'css', 'sh', 'yml', 'yaml', 'toml', 'sql'],
 };
 
-// 桌面快捷方式（.lnk/.url/.website）默认不参与整理：
-// 它们指向的是程序，挪走就等于把桌面图标收了，用户找不到东西。
-const KEEP_EXTS = new Set(['lnk', 'url', 'website']);
+// 桌面快捷方式一律不参与整理：它们指向的是程序或网页，
+// 挪走就等于把桌面图标收了，用户找不到东西。
+// .appref-ms 是 ClickOnce 快捷方式（Teams / 旧版 Office 常见），同属这一类。
+const KEEP_EXTS = new Set(['lnk', 'url', 'website', 'appref-ms']);
 
 let rid = 0;
 function newRuleId() {
@@ -167,10 +168,10 @@ function pickRule(file, rules) {
     return a.index - b.index; // 同数量按列表顺序
   });
   let winner = matched[0].rule;
-  // 快捷方式：兜底规则和内置的「快捷方式归档」都不接，留在桌面上
+  // 快捷方式一律留在桌面上，不管命中的是兜底规则、内置 D 系列，还是用户自建规则。
+  // 之前只拦了「兜底 + 内置」，用户自定义规则一旦匹配到 lnk，照样会把桌面图标搬走。
   if (winner && KEEP_EXTS.has(normalizeExt(file.ext))) {
-    const builtin = String(winner.id || '').startsWith('D') || winner.target === '快捷方式';
-    if (winner.fallback || builtin) winner = null;
+    return { rule: null, conflicts: [], skipped: 'shortcut' };
   }
   // 兜底规则只负责接住没命中任何具体规则的文件，不应在 UI 上显示成“冲突”
   const conflicts = matched.slice(1).filter((m) => !m.rule.fallback).map((m) => m.rule.name);

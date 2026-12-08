@@ -113,6 +113,30 @@ function write(p, content) {
     assert.deepStrictEqual(pdf.conflicts, [], '兜底规则不应显示成冲突');
   });
 
+  await test('A-2 快捷方式一律不整理：内置规则 / 兜底 / 用户自定义规则都不许搬走桌面图标', () => {
+    const list = rules.defaultRules();
+    // 1) 内置规则 + 兜底规则都不接
+    ['a.lnk', 'b.url', 'c.website', 'd.appref-ms'].forEach((name) => {
+      const ext = name.split('.').pop();
+      const r = rules.pickRule({ name, ext, size: 1, mtime: 1 }, list);
+      assert.strictEqual(r.rule, null, name + ' 不该被默认规则整理');
+      assert.deepStrictEqual(r.conflicts, [], name + ' 不该报冲突');
+    });
+    // 2) 用户自建规则明确写了 lnk，也不许接（这正是以前漏掉的口子）
+    const custom = [{
+      id: 'R1', name: '快捷方式归档', target: '快捷方式', enabled: true, matchMode: 'all',
+      conditions: [{ type: 'ext', values: ['lnk', 'url'] }],
+    }];
+    const r2 = rules.pickRule({ name: '微信.lnk', ext: 'lnk', size: 1, mtime: 1 }, custom);
+    assert.strictEqual(r2.rule, null, '用户自定义规则也不能搬走快捷方式');
+    assert.strictEqual(r2.skipped, 'shortcut');
+    // 3) 同一条规则对普通文件仍然生效，别把功能一起关了
+    const r3 = rules.pickRule({ name: 'x.lnk.txt', ext: 'txt', size: 1, mtime: 1 }, [
+      { id: 'R2', name: '文档', target: '文档', enabled: true, matchMode: 'all', conditions: [{ type: 'ext', values: ['txt'] }] },
+    ]);
+    assert.strictEqual(r3.rule.target, '文档');
+  });
+
   /* ---------------- 扫描 / dry-run ---------------- */
   const root = tmpDir('root');
   const appData = tmpDir('data');
