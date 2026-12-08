@@ -703,22 +703,24 @@ async function load() {
     draw();
   };
   img.onerror = () => toast('原图加载失败');
-  // 必须走 data URL：asset 协议（asset.localhost）与页面（tauri.localhost）不同源，
-  // 图一旦画进 canvas，画布就被标记为跨域，保存时 toDataURL 会抛
-  // SecurityError: Tainted canvases may not be exported。
-  const fallback = () => {
-    img.src = toFileUrl(res.shot.original);
+  // crossOrigin 必须在设 src 之前。asset 协议响应带
+  // Access-Control-Allow-Origin: <window_origin>，带上它之后图仍然走文件流加载，
+  // 但 drawImage 不再污染 canvas，保存时不会抛 Tainted canvases。
+  // 直接传 base64 会多付「读文件 + base64 编码 + 几 MB IPC」的钱，大图打开明显更慢。
+  img.crossOrigin = 'anonymous';
+  const useAsset = () => {
+    const u = toFileUrl(res.shot.original);
+    if (u) img.src = u;
+    else if (API.mediaDataUrl) {
+      API.mediaDataUrl(res.shot.original)
+        .then((d) => {
+          if (d && d.ok && d.dataUrl) img.src = d.dataUrl;
+          else toast('原图地址无法解析');
+        })
+        .catch(() => toast('原图加载失败'));
+    } else toast('原图地址无法解析');
   };
-  if (API.mediaDataUrl) {
-    API.mediaDataUrl(res.shot.original)
-      .then((d) => {
-        if (d && d.ok && d.dataUrl) img.src = d.dataUrl;
-        else fallback();
-      })
-      .catch(fallback);
-  } else {
-    fallback();
-  }
+  useAsset();
 }
 
 function renderOcr(ocr) {

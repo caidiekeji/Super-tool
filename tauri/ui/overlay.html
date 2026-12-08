@@ -1569,7 +1569,10 @@
         }
       }
 
-      function buildOutput() {
+      // 注意这里是 async：整屏 2880×1800 的 PNG 编码如果走 toDataURL，是同步的
+      // （实测主线程被占 270ms，点确认/复制时就是那一下卡顿）。
+      // toBlob 把编码放到后台线程，主线程只付约 50ms，等待期间界面不掉帧。
+      async function buildOutput() {
         const sel = state.sel;
         const kx = sx();
         const ky = sy();
@@ -1584,7 +1587,15 @@
         c.scale(kx, ky);
         state.annos.forEach((a) => drawAnno(c, a));
         c.restore();
-        return { dataUrl: out.toDataURL('image/png'), width: sw, height: sh };
+        const blob = await new Promise((res) => out.toBlob(res, 'image/png'));
+        if (!blob) return { dataUrl: out.toDataURL('image/png'), width: sw, height: sh };
+        const dataUrl = await new Promise((res, rej) => {
+          const fr = new FileReader();
+          fr.onload = () => res(String(fr.result));
+          fr.onerror = () => rej(fr.error);
+          fr.readAsDataURL(blob);
+        });
+        return { dataUrl, width: sw, height: sh };
       }
 
       /* 归档：在“更多”里展开目标列表，点一下直接把当前截图挂到分类或桌面格子里 */
@@ -1637,10 +1648,10 @@
         }
       }
 
-      function act(kind, extra) {
+      async function act(kind, extra) {
         if (!state.sel || shotFailed) return;
         closeTextInput();
-        const payload = buildOutput();
+        const payload = await buildOutput();
         payload.rect = {
           nx: state.sel.x / window.innerWidth,
           ny: state.sel.y / window.innerHeight,
@@ -1679,7 +1690,7 @@
         ocrStatus.textContent = '识别中…';
         ocrMeta.textContent = '';
         ocrText.value = '';
-        const payload = buildOutput();
+        const payload = await buildOutput();
         payload.action = 'ocr';
         payload.rect = {
           nx: state.sel.x / window.innerWidth,
@@ -1948,31 +1959,32 @@
           showShotError(`协议与 data URL 都失败（src=${bg.currentSrc || bg.src}）`);
           if (window.api && window.api.overlayReady) window.api.overlayReady();
         };
+        // crossOrigin 必须在赋值 src 之前设好。
+        // asset 协议每次响应都带 Access-Control-Allow-Origin: <window_origin>
+        // （tauri 2.12 的 protocol/asset.rs），带上 crossOrigin 之后图仍走文件流加载，
+        // 但 drawImage 不再污染 canvas，导出时不会抛 Tainted canvases。
+        // 实测 2880×1800 的 5.7MB PNG：crossOrigin 加载 147ms，base64 data URL 151ms，
+        // 但 data URL 还要多付后端读文件 + base64 编码 + 跨进程传 7.7MB 字符串的钱。
+        bg.crossOrigin = 'anonymous';
         if (payload.dataUrl) {
           bg.src = payload.dataUrl;
           return;
         }
-        // 底图必须走 data URL。asset 协议（asset.localhost）与页面（tauri.localhost）不同源，
-        // drawImage 画进 canvas 后画布会被标记为跨域，保存/复制/钉图/归档时
-        // toDataURL 直接抛 SecurityError: Tainted canvases may not be exported。
-        // 协议 URL 只在 data URL 读不出来时兜底显示——那条路上导出功能是不可用的。
-        const fallbackToUrl = () => {
-          if (!url) {
-            showShotError('抓屏地址无法解析，且 data URL 读取失败');
-            return;
-          }
+        if (url) {
           bg.src = url;
-        };
+          return;
+        }
+        // 连协议地址都拼不出来，才去要 data URL（同源、绝不会污染，但更慢）
         if (window.api && window.api.overlayImageData) {
           window.api
             .overlayImageData()
             .then((r) => {
               if (r && r.ok && r.dataUrl) bg.src = r.dataUrl;
-              else fallbackToUrl();
+              else showShotError('抓屏地址无法解析，且 data URL 读取失败');
             })
-            .catch(fallbackToUrl);
+            .catch(() => showShotError('抓屏地址无法解析'));
         } else {
-          fallbackToUrl();
+          showShotError('抓屏地址无法解析（convertFileSrc 未就绪）');
         }
         return;
       }

@@ -41,8 +41,23 @@ const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 };
 
+// 假扮 Tauri 的 asset 协议：跨源 host + 回显 origin 的 CORS 头。
+// 只有这样才能真实覆盖「crossOrigin + 文件流」这条主路径，
+// 否则 __assetUrl 返回 asset:// 时 chromium 直接加载失败，永远只走 data URL 兜底。
+const PX = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(req.url.split('?')[0]);
+  if (p === '/fake-asset') {
+    res.writeHead(200, {
+      'content-type': 'image/png',
+      'access-control-allow-origin': req.headers.origin || '*',
+      'cache-control': 'no-store',
+    });
+    return res.end(PX);
+  }
   if (p === '/') p = '/index.html';
   const fp = path.join(ROOT, p);
   if (!fp.startsWith(ROOT) || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) {
@@ -86,6 +101,20 @@ function initScript(mock) {
     }
   };
   window.__listeners = () => Object.keys(listeners);
+  // 把 asset 地址指向跨源 http（127.0.0.1 与页面 localhost 不同源），
+  // 模拟真实环境里 asset.localhost 与 tauri.localhost 不同源的情形。
+  // 用只读属性挡住 api-shim.js 的赋值（shim 不是严格模式，赋值静默失败）。
+  Object.defineProperty(window, '__assetUrl', {
+    configurable: false,
+    get: () =>
+      (p) => {
+        const s = String(p == null ? '' : p).trim();
+        if (!s) return '';
+        if (/^(data:|blob:|https?:)/i.test(s)) return s;
+        return 'http://127.0.0.1:' + location.port + '/fake-asset?p=' + encodeURIComponent(s);
+      },
+    set: () => {},
+  });
   window.__rawErrs = [];
   window.addEventListener('error', (ev) => {
     window.__rawErrs.push((ev.error && ev.error.stack) || (ev.message + ' @ ' + ev.filename + ':' + ev.lineno));
@@ -229,10 +258,10 @@ async function checkPage(browser, file, opts = {}) {
     if (r.boot.length) problems.push(...r.boot.map((e) => 'boot-guard: ' + e));
     if (r.fired.errs.length) problems.push(...r.fired.errs.map((e) => '事件处理器: ' + String(e).split('\n')[0]));
     if (r.taint && !r.taint.ok) problems.push('canvas 被污染(' + r.taint.src + '): ' + r.taint.err);
-    // 底图必须是 data: —— asset 协议跨源，生产环境一画进 canvas 就脏，
-    // 保存/复制/钉图时 toDataURL 抛 SecurityError。这里直接查协议，能抓回退。
-    if (p.taint && p.taint !== '#cv' && r.taint && !String(r.taint.src).startsWith('data:')) {
-      problems.push('底图没走 data URL（src=' + (r.taint.src || '空') + '），生产环境导出会被跨域污染');
+    // 底图必须真的加载进来。至于是 asset 协议还是 data URL 都行，
+    // 关键是上面的 taint 检查——画进 canvas 后必须还能导出。
+    if (p.taint && p.taint !== '#cv' && r.taint && !r.taint.src) {
+      problems.push('底图没有加载到任何 src');
     }
     const httpErrs = r.errs.filter((e) => e.startsWith('[HTTP') && !e.includes('favicon'));
     const other = r.errs.filter((e) => !e.startsWith('[HTTP') && !e.includes('favicon'));
