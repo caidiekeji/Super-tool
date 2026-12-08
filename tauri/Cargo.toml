@@ -1,6 +1,6 @@
 [package]
 name = "deskflow-tauri"
-version = "0.9.15"
+version = "0.9.16"
 description = "DeskFlow 桌面效率工作台（Tauri 版）"
 edition = "2021"
 rust-version = "1.77"
@@ -30,15 +30,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
-    # 视频压缩兜底：没有 ffmpeg 时用系统自带 Media Foundation 转码
-    "Media_Transcoding",
-    "Media_MediaProperties",
-    "Media_Core",
-    "Storage",
-    "Storage_Streams",
     "Foundation",
-    "Foundation_Collections",
-    "Win32_System_WinRT",
 ] }
 
 [profile.release]

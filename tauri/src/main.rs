@@ -21,8 +21,6 @@ mod scrollx;
 mod organize;
 mod boards;
 mod memo;
-#[cfg(windows)]
-mod mfx;
 
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicUsize;

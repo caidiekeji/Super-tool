@@ -3103,10 +3103,10 @@ function renderCmpSetup() {
       small: '最高 480p，优先省空间，适合发微信、塞进邮件。',
       custom: '自己定分辨率上限和画质，数值越小体积越小、细节越少。',
     };
-    // 用系统自带转码器时，帧率和画质滑杆是不生效的——不能让人以为调了有用
-    const fixed = vf.caps && vf.caps.quality === 'fixed';
-    const tail = fixed
-      ? '（当前走系统自带转码器：分辨率按 1080p / 720p / 480p 落档，帧率和画质滑杆不生效；装上 ffmpeg 后两者才会精确生效）'
+    // 没有 ffmpeg 就压不了，帧率和画质滑杆都不会生效——不能让人以为调了有用
+    const noFfmpeg = !!vf.caps && vf.caps.available === false;
+    const tail = noFfmpeg
+      ? '（未检测到 ffmpeg，压缩暂不可用；装好 ffmpeg 或在设置页指定 ffmpeg.exe 路径后即可用）'
       : '';
     if (hint) hint.textContent = (map[sel.preset] || '') + tail;
   };
@@ -3377,10 +3377,8 @@ async function runDiag() {
       d.compress ? !!d.compress.available : null,
       d.compress
         ? d.compress.available
-          ? d.compress.backend === 'mediacomponent'
-            ? '系统转码器（Media Foundation）· 档位固定 1080p / 720p / 480p，无需安装任何组件'
-            : `ffmpeg ${d.compress.version} · ${d.compress.path || ''}`
-          : d.compress.hint || '压缩功能不可用'
+          ? `ffmpeg ${d.compress.version} · ${d.compress.path || ''}`
+          : d.compress.hint || '未检测到 ffmpeg，压缩不可用'
         : '未知'
     ),
     diagRow(
