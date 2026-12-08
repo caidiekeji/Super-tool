@@ -497,6 +497,20 @@ pub fn start_as(
         let ok = status.map(|s| s.success()).unwrap_or(false);
         if let (true, Ok(md)) = (ok, std::fs::metadata(&out_s)) {
             let src_bytes = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+            let bytes = md.len();
+            // 产物必须挪到源文件同目录：留在 task_dir 里用户根本找不到，tmp 迟早被清
+            let final_path = output_path_for(&src);
+            let out_final = match move_file(Path::new(&out_s), &final_path) {
+                Ok(_) => final_path.to_string_lossy().to_string(),
+                Err(e) => {
+                    if mode_s == "vf" {
+                        let _ = handle.emit("vf:compress", json!({ "type": "error", "message": e }));
+                    } else {
+                        let _ = handle.emit("rec:compress", json!({ "jobId": jid, "state": "error", "error": e }));
+                    }
+                    return;
+                }
+            };
             if delete_original {
                 let _ = std::fs::remove_file(&src);
             }
@@ -505,8 +519,8 @@ pub fn start_as(
                     "vf:compress",
                     json!({
                         "type": "done",
-                        "file": out_s,
-                        "bytes": md.len(),
+                        "file": out_final,
+                        "bytes": bytes,
                         "source": { "bytes": src_bytes },
                     }),
                 );
@@ -518,12 +532,12 @@ pub fn start_as(
                     "jobId": jid,
                     "state": "done",
                     "pct": 100,
-                    "ratio": 0.0,
+                    "ratio": if src_bytes > 0 { 1.0 - (bytes as f64 / src_bytes as f64) } else { 0.0 },
                     "recording": {
-                        "id": out_s,
-                        "file": out_s,
-                        "path": out_s,
-                        "bytes": md.len(),
+                        "id": out_final,
+                        "file": out_final,
+                        "path": out_final,
+                        "bytes": bytes,
                         "exists": true,
                         "broken": false,
                         "mime": "video/mp4",
@@ -547,12 +561,17 @@ pub fn start_as(
 
 pub fn cancel(job_id: &str) -> Value {
     if let Ok(mut slot) = CANCEL.lock() {
-        if let Some((id, flag)) = slot.as_ref() {
-            if job_id.is_empty() || id == job_id {
+        let matched = slot
+            .as_ref()
+            .map(|(id, _)| job_id.is_empty() || id == job_id)
+            .unwrap_or(false);
+        if matched {
+            if let Some((_, flag)) = slot.as_ref() {
                 flag.store(true, Ordering::Relaxed);
             }
+            // 只清掉被取消的那一单；不匹配就保留，否则会把正在跑的另一单记录抹掉
+            *slot = None;
         }
-        *slot = None;
     }
     json!({ "ok": true })
 }
