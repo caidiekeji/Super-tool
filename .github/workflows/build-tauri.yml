@@ -74,21 +74,33 @@ jobs:
 
       # 免安装单文件：NSIS 在部分机器上会被 Windows 的 .NET 3.5 按需功能拦住，
       # 这个 exe 双击就能跑，不经过安装器
-      # 坐实安装钩子真的被注入：Tauri 会把 installer.nsi 生成到 bundle 目录，
-      # 里面应当出现我们 nsh 宏里的 taskkill。看不到就说明 hooks 没生效，
-      # 不能靠"配置字段写对了"就认为修好了。
+      # 坐实安装钩子真的被注入：Tauri 打包后会删掉中间 .nsi，所以直接拆 setup.exe，
+      # 从里面把 NSIS 脚本抽出来搜 taskkill。搜不到就让这一步红，不能靠
+      # "配置字段写对了" 就认为修好。
       - name: Verify installer hook injected
         shell: pwsh
         run: |
-          $hit = $false
-          Get-ChildItem -Recurse target/release/bundle -Filter *.nsi -ErrorAction SilentlyContinue | ForEach-Object {
-            $m = Select-String -Path $_.FullName -Pattern 'taskkill' -SimpleMatch -ErrorAction SilentlyContinue
-            if ($m) { $hit = $true; Write-Host "FOUND taskkill in $($_.Name)"; $m | ForEach-Object { Write-Host $_.Line.Trim() } }
+          $setup = Get-ChildItem target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          if (-not $setup) { Write-Host "::error::没找到 setup.exe"; exit 1 }
+          $out = Join-Path $env:RUNNER_TEMP 'nsisx'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $sz = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $sz) { $sz = "C:\Program Files\7-Zip\7z.exe" }
+          Write-Host "7z = $sz"
+          & $sz x $setup.FullName "-o$out" -y | Out-Null
+          $nsi = Get-ChildItem -Recurse $out -Filter *.nsi | Select-Object -First 1
+          if (-not $nsi) {
+            Get-ChildItem -Recurse $out | Select-Object -First 20 Name
+            Write-Host "::error::7z 没能从 setup.exe 里解出 NSIS 脚本"
+            exit 1
           }
-          if (-not $hit) {
-            Get-ChildItem -Recurse target/release/bundle -ErrorAction SilentlyContinue | Select-Object -First 30 FullName
-            Write-Host "::warning::installer.nsh 的 taskkill 未出现在生成的 nsi 里，钩子可能没生效"
+          $m = Select-String -Path $nsi.FullName -Pattern 'taskkill' -SimpleMatch
+          if (-not $m) {
+            Write-Host "::error::installerHooks 未生效：生成的 NSIS 脚本里没有 taskkill"
+            exit 1
           }
+          Write-Host "OK: 钩子已注入，NSIS 脚本中命中 $($m.Count) 处 taskkill"
+          $m | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
 
       - name: Package portable exe
         shell: pwsh
