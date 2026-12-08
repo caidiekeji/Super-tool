@@ -81,12 +81,12 @@ jobs:
         shell: pwsh
         run: |
           $hit = $false
-          Get-ChildItem -Recurse tauri/target/release/bundle -Filter *.nsi -ErrorAction SilentlyContinue | ForEach-Object {
+          Get-ChildItem -Recurse target/release/bundle -Filter *.nsi -ErrorAction SilentlyContinue | ForEach-Object {
             $m = Select-String -Path $_.FullName -Pattern 'taskkill' -SimpleMatch -ErrorAction SilentlyContinue
             if ($m) { $hit = $true; Write-Host "FOUND taskkill in $($_.Name)"; $m | ForEach-Object { Write-Host $_.Line.Trim() } }
           }
           if (-not $hit) {
-            Get-ChildItem -Recurse tauri/target/release/bundle -ErrorAction SilentlyContinue | Select-Object -First 30 FullName
+            Get-ChildItem -Recurse target/release/bundle -ErrorAction SilentlyContinue | Select-Object -First 30 FullName
             Write-Host "::warning::installer.nsh 的 taskkill 未出现在生成的 nsi 里，钩子可能没生效"
           }
 
