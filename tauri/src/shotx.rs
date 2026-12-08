@@ -151,8 +151,16 @@ pub fn shot_save(state: State<'_, AppState>, payload: Value) -> Value {
     };
     if !flat.is_empty() {
         let b64 = flat.split(',').nth(1).unwrap_or("");
+        // 没有 base64 正文时 decode("") 会成功返回空 Vec，直接把原图写成 0 字节。
+        // 这里必须先拦住，宁可报错也不能毁用户的图。
+        if b64.is_empty() {
+            return json!({ "ok": false, "error": "图片数据为空，已取消保存（原图未改动）" });
+        }
         match base64::engine::general_purpose::STANDARD.decode(b64) {
             Ok(bytes) => {
+                if bytes.is_empty() {
+                    return json!({ "ok": false, "error": "图片数据为空，已取消保存（原图未改动）" });
+                }
                 if let Err(e) = std::fs::write(&shot.path, &bytes) {
                     return json!({ "ok": false, "error": format!("写入失败：{e}") });
                 }
@@ -225,6 +233,13 @@ pub fn shot_open_editor(app: AppHandle, payload: Value) -> Value {
     }
     let label = "editor";
     if let Some(w) = app.get_webview_window(label) {
+        // 复用窗口时必须换 URL：原来只 set_focus，结果从列表点第二张图，
+        // 编辑器还停在上一次那张（用户会以为保存错了图）
+        if let Ok(mut u) = w.url() {
+            u.set_path("/editor.html");
+            u.set_query(Some(&format!("id={id}")));
+            let _ = w.navigate(u);
+        }
         let _ = w.set_focus();
         return json!({ "ok": true, "reused": true });
     }

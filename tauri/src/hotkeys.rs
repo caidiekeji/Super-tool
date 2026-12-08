@@ -12,8 +12,22 @@ fn candidates(accel: &str) -> Vec<String> {
     if !lower.contains("ctrl") && !lower.contains("control") {
         out.push(format!("Ctrl+{accel}"));
         out.push(format!("Ctrl+Shift+{accel}"));
-    } else if !lower.contains("shift") {
-        out.push(format!("Shift+{accel}"));
+    } else {
+        // 已带 Ctrl：先退到去掉 Ctrl 的裸组合（更像人的直觉），再退到加 Shift
+        let bare = accel
+            .split('+')
+            .filter(|p| {
+                let p = p.to_lowercase();
+                p != "ctrl" && p != "control" && !p.is_empty()
+            })
+            .collect::<Vec<_>>()
+            .join("+");
+        if !bare.is_empty() && !lower.contains("shift") {
+            out.push(bare);
+        }
+        if !lower.contains("shift") {
+            out.push(format!("Shift+{accel}"));
+        }
     }
     out
 }
@@ -32,9 +46,9 @@ pub fn apply(app: &AppHandle, want: &Value) -> Value {
     let mut effective = serde_json::Map::new();
 
     let pairs = [
-        ("capture", ["Alt+A", "Ctrl+Alt+A"]),
-        ("pin", ["Alt+W", "Ctrl+Alt+W"]),
-        ("stopRec", ["Alt+R", "Ctrl+Alt+R"]),
+        ("capture", ["Ctrl+Alt+A", "Alt+A"]),
+        ("pin", ["Ctrl+Alt+W", "Alt+W"]),
+        ("stopRec", ["Ctrl+Alt+R", "Alt+R"]),
     ];
 
     for (key, defaults) in pairs {

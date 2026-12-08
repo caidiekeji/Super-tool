@@ -31,6 +31,11 @@ pub async fn overlay_start(app: AppHandle, payload: Option<Value>) -> Result<Val
         .filter(|s| !s.is_empty())
         .unwrap_or("capture")
         .to_string();
+    // 先把主窗藏起来、等 DWM 撤掉，再抓屏：否则底图里会带着 DeskFlow 自己的窗口
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     let app_for_cap = app.clone();
     let shots = tauri::async_runtime::spawn_blocking(move || capture::capture_all(&app_for_cap))
         .await
@@ -69,10 +74,7 @@ pub async fn overlay_start(app: AppHandle, payload: Option<Value>) -> Result<Val
             label, s.width, s.height, s.px, s.py, s.scale, s.logical_width, s.logical_height, pos_ok, size_ok
         ));
     }
-    // 主窗先藏起来，别挡住框选
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
-    }
+    // 主窗已在抓屏前藏好（见上），这里不再重复 hide
 
     // 等用户框选结束：overlay_action / overlay_cancel 会把结果塞回这条通道
     let (tx, rx) = tokio::sync::oneshot::channel::<Value>();

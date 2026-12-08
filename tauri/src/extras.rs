@@ -83,14 +83,18 @@ pub fn vf_cancel(payload: Value) -> Value {
 #[tauri::command]
 pub fn vf_reveal(payload: Value) -> Value {
     let p = arg(&payload, 0).get("file").and_then(|v| v.as_str()).unwrap_or("");
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{p}")).spawn();
+    // 路径必须加引号，否则含空格时 explorer 会切开参数
+    let _ = std::process::Command::new("explorer").arg(format!("/select,\"{p}\"")).spawn();
     json!({ "ok": true })
 }
 
 #[tauri::command]
 pub fn vf_open(payload: Value) -> Value {
     let p = arg(&payload, 0).get("file").and_then(|v| v.as_str()).unwrap_or("");
-    let _ = std::process::Command::new("cmd").args(["/C", "start", "", p]).spawn();
+    // start 的第二个参数是目标，整体加引号才能带空格
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &format!("\"{p}\"")])
+        .spawn();
     json!({ "ok": true })
 }
 

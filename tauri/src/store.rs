@@ -12,8 +12,9 @@ pub fn default_config() -> serde_json::Value {
         "rules": [],
         "mode": "move",
         "theme": "dark",
-        "hotkey": "Alt+A",
-        "hotkeys": { "capture": "Alt+A", "pin": "Alt+W", "stopRec": "Alt+R" },
+        // 与托盘菜单文案保持一致（早先这里是 Alt+A，菜单却写 Ctrl+Alt+A，用户按了没反应）
+        "hotkey": "Ctrl+Alt+A",
+        "hotkeys": { "capture": "Ctrl+Alt+A", "pin": "Ctrl+Alt+W", "stopRec": "Ctrl+Alt+R" },
         "clipWatch": true,
         "clipRetentionDays": 7,
         "checkUpdates": false,

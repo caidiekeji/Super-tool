@@ -2,8 +2,9 @@
 //! 对齐不做"比例缩放"，直接把「长图末尾若干行的行签名」和「当前帧顶部的行签名」逐行比，
 //! 取平均差最小的位移当作重叠行数——这样不会因为每帧取整误差累积出重复条带。
 
-use image::{RgbaImage, ImageEncoder};
+use image::{ImageEncoder, RgbaImage};
 use serde_json::{json, Value};
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -161,6 +162,22 @@ fn append(job: &Job, frame: &[u8], w: u32, h: u32) -> bool {
     true
 }
 
+/// 当前鼠标在哪块屏（物理虚拟桌面坐标）。
+/// 滚动截图的起点由覆盖层传归一化选区，但覆盖层是「每屏一个窗口」，
+/// 只有鼠标位置能唯一确定用户是在哪块屏上框选的，否则副屏会按主屏几何换算导致偏移全错。
+#[cfg(windows)]
+fn cursor_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p).ok().map(|_| (p.x, p.y)) }
+}
+
+#[cfg(not(windows))]
+fn cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
 fn close_hud(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("scroll-hud") {
         let _ = w.close();
@@ -173,10 +190,16 @@ fn clear_session() {
     }
 }
 
-fn make_hud(app: &AppHandle, x: f64, y: f64, h: f64) {
+/// `screen_bottom` 是这块屏底边的绝对逻辑 y。
+/// 早先这里拿 4000.0 当屏高，HUD 会跑到屏幕外，用户看不到「完成/取消」。
+fn make_hud(app: &AppHandle, x: f64, y: f64, h: f64, screen_bottom: f64) {
     close_hud(app);
     let hx = x;
-    let hy = if y + h + 60.0 < 4000.0 { y + h + 12.0 } else { (y - 68.0).max(0.0) };
+    let hy = if y + h + 68.0 <= screen_bottom {
+        y + h + 12.0
+    } else {
+        (y - 68.0).max(0.0)
+    };
     let b = WebviewWindowBuilder::new(app, "scroll-hud", WebviewUrl::App("scroll-hud.html".into()))
         .title("滚动截图")
         .inner_size(340.0, 56.0)
@@ -207,9 +230,18 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
         return Ok(json!({ "ok": false, "error": "请先框选要滚动截图的区域" }));
     }
 
-    // 用覆盖层那块屏的物理几何换算选区
+    // 用「鼠标所在那块屏」的物理几何换算选区（早先固定取 first()，副屏框选会整体偏掉）
     let shots = state.shots.lock().map(|g| g.clone()).unwrap_or_default();
-    let shot = match shots.first().cloned() {
+    let cur = cursor_pos();
+    let picked = cur.and_then(|(cx, cy)| {
+        shots.iter().find(|s| {
+            cx >= s.px
+                && cx < s.px + s.width as i32
+                && cy >= s.py
+                && cy < s.py + s.height as i32
+        })
+    });
+    let shot = match picked.or_else(|| shots.first()).cloned() {
         Some(s) => s,
         None => return Ok(json!({ "ok": false, "error": "屏幕信息未就绪" })),
     };
@@ -221,7 +253,12 @@ pub async fn scroll_start(app: AppHandle, state: State<'_, AppState>, payload: V
     let max_h = MAX_HEIGHT.min(fh.max((40_000_000f64 / fw as f64) as u32));
 
     crate::overlay::close_overlays(&app);
-    make_hud(&app, shot.logical_width * nx, shot.logical_height * ny, shot.logical_height * nh);
+    // 覆盖层坐标是该屏内的归一化值，换算成虚拟桌面的绝对逻辑坐标，
+    // 这样副屏（含负原点）上的 HUD 也能落对位置
+    let hx = shot.px as f64 / sc + shot.logical_width * nx;
+    let hy = shot.py as f64 / sc + shot.logical_height * ny;
+    let screen_bottom = shot.py as f64 / sc + shot.logical_height;
+    make_hud(&app, hx, hy, shot.logical_height * nh, screen_bottom);
     // 等 DWM 把覆盖层摘掉，否则第一帧拍到半透明遮罩
     tokio::time::sleep(std::time::Duration::from_millis(240)).await;
 
@@ -343,11 +380,17 @@ pub fn scroll_done(app: AppHandle, state: State<'_, AppState>) -> Value {
         None => return json!({ "ok": false, "error": "没有进行中的滚动截图" }),
     };
     job.done.store(true, Ordering::Relaxed);
-    let w = job.rect.2;
     let used = *job.used.lock().unwrap_or_else(|x| x.into_inner());
     let canvas = match job.canvas.lock() {
         Ok(g) => g.clone(),
         Err(e) => e.into_inner().clone(),
+    };
+    // 行宽以缓冲实际内容为准：capture_region 返回的像素宽可能与请求值差 1px，
+    // 用 job.rect.2 硬拼 from_raw 会直接报「拼接缓冲尺寸不一致」
+    let w = if used > 0 && !canvas.is_empty() {
+        (canvas.len() as u32) / used / 4
+    } else {
+        job.rect.2
     };
     close_hud(&app);
     if used < 16 {
@@ -364,8 +407,16 @@ pub fn scroll_done(app: AppHandle, state: State<'_, AppState>) -> Value {
         Ok(f) => f,
         Err(e) => return json!({ "ok": false, "error": format!("保存长图失败：{e}") }),
     };
-    let enc = image::codecs::png::PngEncoder::new(std::io::BufWriter::new(f));
-    if let Err(e) = enc.write_image(img.as_raw(), w, used, image::ColorType::Rgba8) {
+    let mut bw = std::io::BufWriter::new(f);
+    {
+        let enc = image::codecs::png::PngEncoder::new(&mut bw);
+        if let Err(e) = enc.write_image(img.as_raw(), w, used, image::ColorType::Rgba8) {
+            return json!({ "ok": false, "error": format!("写 PNG 失败：{e}") });
+        }
+    }
+    // 必须显式 flush：BufWriter 在 drop 时刷盘失败会被静默吞掉，
+    // 磁盘满的情况下会留下一个截断的 PNG 却照样返回成功
+    if let Err(e) = bw.flush() {
         return json!({ "ok": false, "error": format!("写 PNG 失败：{e}") });
     }
     // 剪贴板

@@ -10,7 +10,20 @@ pub fn create_pin_window(app: &AppHandle, src: &str, w: f64, h: f64) -> Result<S
     let st = app.state::<AppState>();
     let n = st.pin_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let label = format!("pin-{n}");
-    let (sw, sh) = if w > 0.0 && h > 0.0 { (w, h) } else { (420.0, 300.0) };
+    // 调用方传进来的是截图的物理像素；窗口尺寸是逻辑单位，
+    // 不折算会在 1.75 缩放的屏上贴出一张 1.75 倍大的图（直接超出屏幕）
+    let sf = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0)
+        .max(0.5);
+    let (sw, sh) = if w > 0.0 && h > 0.0 {
+        ((w / sf).round(), (h / sf).round())
+    } else {
+        (420.0, 300.0)
+    };
     let query = format!("src={}&w={}&h={}", urlencode(src), sw, sh);
     let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(format!("pin.html?{query}").into()))
         .title("钉图")

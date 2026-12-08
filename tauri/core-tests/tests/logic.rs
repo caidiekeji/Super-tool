@@ -299,3 +299,20 @@ fn organize_target_cannot_escape_root() {
     assert!(safe_target(root, "D:/elsewhere").is_none());
     assert!(safe_target(root, "C:evil").is_none());
 }
+
+/// 默认热键必须和托盘菜单文案一致。
+/// 曾经默认是 Alt+A、菜单写 Ctrl+Alt+A，用户照着菜单按完全没反应。
+#[test]
+fn default_hotkeys_match_tray_labels() {
+    let c = store::default_config();
+    assert_eq!(c["hotkey"], "Ctrl+Alt+A");
+    assert_eq!(c["hotkeys"]["capture"], "Ctrl+Alt+A");
+    assert_eq!(c["hotkeys"]["pin"], "Ctrl+Alt+W");
+    assert_eq!(c["hotkeys"]["stopRec"], "Ctrl+Alt+R");
+}
+
+/// 关闭主窗口的默认行为是驻留托盘（设置页那句「关闭主窗口后仍在托盘运行」）。
+#[test]
+fn default_close_to_tray_is_true() {
+    assert_eq!(store::default_config()["closeToTray"], true);
+}

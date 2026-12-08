@@ -264,7 +264,8 @@ fn shot_reveal(payload: Value) -> Value {
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new("explorer.exe");
-        cmd.arg(format!("/select,{}", path));
+        // /select 的路径必须带引号，否则含空格的路径会被 explorer 当成多个参数
+        cmd.arg(format!("/select,\"{}\"", path));
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let _ = cmd.spawn();
     }
@@ -396,7 +397,14 @@ fn rec_list() -> Value {
             }));
         }
     }
-    items.sort_by(|a, b| b["at"].as_i64().unwrap_or(0).cmp(&a["at"].as_i64().unwrap_or(0)));
+    // 字段名是 created_at；早先这里写成 at（恒 None）导致排序完全没生效
+    let ts = |v: &Value| {
+        v.get("created_at")
+            .or_else(|| v.get("at"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0)
+    };
+    items.sort_by_key(|v| std::cmp::Reverse(ts(v)));
     json!({ "ok": true, "items": items, "recordings": items })
 }
 
@@ -415,7 +423,9 @@ fn open_path(payload: Value) -> Value {
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/C", "start", "", &path]);
+        // start 的第一个参数是窗口标题（空串占位），第二个参数才是目标；
+        // 目标必须整体加引号，否则含空格的路径会被拆成多段
+        cmd.args(["/C", "start", "", &format!("\"{path}\"")]);
         cmd.creation_flags(0x0800_0000);
         let _ = cmd.spawn();
     }
@@ -855,7 +865,7 @@ fn show_reminder_card(app: &AppHandle, item: &Value) {
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
         }
     }
-    log::info(&format!("reminder 卡片弹出：{}", item.get("title").and_then(|v| v.as_str()).unwrap_or("")));
+    log::info(&format!("reminder 卡片弹出：{}", item.get("text").and_then(|v| v.as_str()).unwrap_or("")));
 }
 
 #[tauri::command]
@@ -909,7 +919,6 @@ pub(crate) fn boot_snapshot() -> Value {
     }
 }
 
-/// 生成一份可试用的示例目录（与原版 demo:seed 一致，只写自己的数据目录，不碰用户桌面）
 /// 前端启动自报：把 IPC 通道与运行时信息落进 app.log。
 /// 日志里没有这一行 = 前端根本没连上内核，不用再猜。
 #[tauri::command]
@@ -1009,7 +1018,7 @@ fn shell_open(payload: Value) -> Value {
 #[tauri::command]
 fn shell_reveal(payload: Value) -> Value {
     let p = astr(&payload, 0);
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{p}")).spawn();
+    let _ = std::process::Command::new("explorer").arg(format!("/select,\"{p}\"")).spawn();
     json!({ "ok": true })
 }
 
@@ -1376,11 +1385,12 @@ fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
         return json!({ "ok": false, "error": format!("保存失败：{e}") });
     }
     let at = paths::now_ms();
-    match state.store.lock() {
+    let dst_str = dst.to_string_lossy().to_string();
+    let after = match state.store.lock() {
         Ok(mut s) => {
             s.add_shot(store::Shot {
                 id: id.clone(),
-                path: dst.to_string_lossy().to_string(),
+                path: dst_str.clone(),
                 name: format!("{id}.png"),
                 width: first.width,
                 height: first.height,
@@ -1390,36 +1400,34 @@ fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
                 ocr_status: "none".into(),
                 indexed: false,
             });
-            // 顺手放进剪贴板，符合原版「截完就能粘」的习惯
-            let dst_str = dst.to_string_lossy().to_string();
-            let _ = clipboard::copy_image(&dst_str);
-            let after = s
-                .db
-                .config
+            s.db.config
                 .get("shotAfterAction")
                 .and_then(|v| v.as_str())
                 .unwrap_or("done")
-                .to_string();
-            if after == "editor" {
-                let _ = shotx::shot_open_editor(app.clone(), json!({ "args": [id.clone()] }));
-            }
-            json!({
-                "ok": true,
-                "shot": {
-                    "id": id,
-                    "created_at": at,
-                    "thumb": dst.to_string_lossy(),
-                    "original": dst.to_string_lossy(),
-                    "source": "screen",
-                    "ocr_status": "none",
-                    "ocr_ms": 0,
-                    "width": first.width,
-                    "height": first.height,
-                }
-            })
+                .to_string()
         }
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    // 剪贴板写入是几十~几百毫秒的 I/O，必须放到锁外：
+    // 早先持着 store 锁做，会把 700ms 一次的剪贴板轮询和其他所有 store 访问一起卡住
+    let _ = clipboard::copy_image(&dst_str);
+    if after == "editor" {
+        let _ = shotx::shot_open_editor(app.clone(), json!({ "args": [id.clone()] }));
     }
+    json!({
+        "ok": true,
+        "shot": {
+            "id": id,
+            "created_at": at,
+            "thumb": dst_str.clone(),
+            "original": dst_str,
+            "source": "screen",
+            "ocr_status": "none",
+            "ocr_ms": 0,
+            "width": first.width,
+            "height": first.height,
+        }
+    })
 }
 
 #[tauri::command]
@@ -1634,8 +1642,20 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    // 读真实配置：closeToTray=false 时用户明确要求「关闭即退出」，
+                    // 早先这里无条件 hide，导致那个设置项形同虚设
+                    let to_tray = window
+                        .app_handle()
+                        .try_state::<AppState>()
+                        .and_then(|st| st.store.lock().ok().map(|s| crate::store::cfg_bool(&s.db.config, "closeToTray", true)))
+                        .unwrap_or(true);
+                    if to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        // 不驻留托盘 = 关窗就真的结束进程，否则会留一个看不见的后台
+                        window.app_handle().exit(0);
+                    }
                 }
             }
         })

@@ -496,6 +496,8 @@
          指针停稳 180ms 才去问主进程，避免拖动时每个 move 都起一次 PowerShell。 */
       let hoverEl = null;
       let elTimer = 0;
+      /* PowerShell 起一次要 100~400ms，上一次没回来就别再起新的 */
+      let elBusy = false;
       let elPoint = null;
 
       // 用"实际显示的宽高"换算，而不是 innerWidth：万一窗口被系统压缩，
@@ -1461,10 +1463,17 @@
         if (!window.api || !window.api.overlayElements) return;
         elPoint = p;
         clearTimeout(elTimer);
+        // 上一次 PowerShell 还没返回：先只记位置，等它回来再按最新位置补一次。
+        // 早先没有这个闸门，鼠标一动就有 3~4 个 powershell.exe 同时在跑，截图明显卡。
+        if (elBusy) {
+          elTimer = setTimeout(() => queueElement(elPoint), 320);
+          return;
+        }
         elTimer = setTimeout(async () => {
           const at = elPoint;
           if (!at || state.sel || state.drag) return;
           let rects = [];
+          elBusy = true;
           try {
             const r = await window.api.overlayElements({ x: Math.round(at.x), y: Math.round(at.y) });
             // 后端若返回非数组（字段缺失/结构变化），这里必须兜住：
@@ -1472,6 +1481,8 @@
             rects = r && r.ok && Array.isArray(r.rects) ? r.rects : [];
           } catch (_) {
             rects = [];
+          } finally {
+            elBusy = false;
           }
           if (state.sel || state.drag) return;
           // 里面到外：取第一个真的能贴住的小元素
@@ -1482,7 +1493,7 @@
           hoverEl = next;
           syncCursor(at);
           render();
-        }, 180);
+        }, 300);
       }
 
       function updateHover(p) {
