@@ -353,9 +353,21 @@ pub fn update_download(app: AppHandle, payload: Value) -> Value {
     let _ = app.emit("update:state", json!({ "downloading": true, "progress": 0 }));
     match cmd.status() {
         Ok(s) if s.success() && out.is_file() => {
+            // 校验是不是真的 PE 安装包：GitHub 限流/重定向出错时会返回 JSON 或 HTML，
+            // curl -sL 照样写进文件且 exit 0，不校验就会把错误页当安装包直接执行
+            let bytes = std::fs::read(&out).unwrap_or_default();
+            let looks_pe = bytes.len() > 1024 * 1024 && bytes.starts_with(b"MZ");
+            if !looks_pe {
+                let _ = std::fs::remove_file(&out);
+                let _ = app.emit("update:state", json!({ "downloading": false, "progress": 0 }));
+                return json!({ "ok": false, "error": "下载到的不是安装包（可能是网络或限流返回的错误页）" });
+            }
+            use sha2::{Digest, Sha256};
+            let hex: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            crate::log::info(&format!("update_download 完成 {}B sha256={hex}", bytes.len()));
             let _ = app.emit("update:state", json!({ "downloading": false, "progress": 100 }));
             let _ = std::process::Command::new(&out).spawn();
-            json!({ "ok": true, "path": out.to_string_lossy() })
+            json!({ "ok": true, "path": out.to_string_lossy(), "sha256": hex })
         }
         _ => json!({ "ok": false, "error": "下载安装包失败" }),
     }

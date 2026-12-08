@@ -1,7 +1,7 @@
 //! 纯逻辑回归测试：规则引擎 / 剪辑板存储 / 提醒调度 / 桌面格子。
 //! 全部在本机（任何平台）可跑，不依赖 tauri 运行时。
 
-use deskflow_core_tests::{boards, memo, organize, store};
+use deskflow_core_tests::{boards, memo, organize, paths, store};
 use deskflow_core_tests::{tmp_dir, tmp_store};
 use serde_json::json;
 
@@ -315,4 +315,24 @@ fn default_hotkeys_match_tray_labels() {
 #[test]
 fn default_close_to_tray_is_true() {
     assert_eq!(store::default_config()["closeToTray"], true);
+}
+
+/// 删除类命令的越界守卫：只放行 root 之内的真实路径。
+#[test]
+fn inside_blocks_escape_and_missing() {
+    let root = tmp_dir("inside").join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let f = root.join("a.mp4");
+    std::fs::write(&f, b"x").unwrap();
+    assert!(paths::inside(&root, &f));
+
+    let out = tmp_dir("inside-out").join("outside.mp4");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(&out, b"x").unwrap();
+    assert!(!paths::inside(&root, &out));
+
+    // 用 .. 绕出去也必须挡住
+    assert!(!paths::inside(&root, &root.join("../outside.mp4")));
+    // 不存在的路径一律拒绝（canonicalize 失败）
+    assert!(!paths::inside(&root, &root.join("nope.mp4")));
 }

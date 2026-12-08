@@ -25,6 +25,28 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
         MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
     };
 
+    /// 录像元信息 sidecar：紧挨着 .mp4 的 {stem}.json。
+    /// 列表页要显示时长和分辨率，但扫目录只能拿到文件大小，
+    /// 不记下来就永远是 0×0 / 0.0s（列表里全是假数据）。
+    fn meta_path_for(mp4: &str) -> std::path::PathBuf {
+        std::path::Path::new(mp4).with_extension("json")
+    }
+
+    /// 局部合并写入，start 写尺寸、stop 补时长字节数，互不覆盖
+    fn write_meta(mp4: &str, extra: Value) {
+        let p = meta_path_for(mp4);
+        let mut base = match std::fs::read_to_string(&p) {
+            Ok(s) => serde_json::from_str::<Value>(&s).unwrap_or_else(|_| json!({})),
+            Err(_) => json!({}),
+        };
+        if let (Some(dst), Some(src)) = (base.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let _ = std::fs::write(&p, base.to_string());
+    }
+
     struct Flags {
         /// 输出尺寸（区域录制时是选区尺寸）
         w: u32,
@@ -244,6 +266,18 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
             frames,
             done,
         });
+        // 先放开 SESSION 锁再落 sidecar：写盘是 I/O，不该持锁做
+        drop(guard);
+        write_meta(
+            &path_str,
+            json!({
+                "width": w,
+                "height": h,
+                "mode": if crop.is_some() { "region" } else { "fullscreen" },
+                "fps": fps,
+                "created_at": started_at,
+            }),
+        );
         Ok(json!({ "ok": true, "path": path_str, "width": w, "height": h, "startedAt": started_at }))
     }
 
@@ -319,6 +353,16 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
         let n = frames.load(Ordering::Relaxed);
         let secs = (seconds * 10.0).round() / 10.0;
         let fps = if secs > 0.0 { (n as f64 / secs * 10.0).round() / 10.0 } else { 0.0 };
+        // 补上时长/字节/实际帧率，列表页要靠它显示真实数值（锁已释放，这里是纯 I/O）
+        write_meta(
+            &path,
+            json!({
+                "bytes": bytes,
+                "ms": (secs * 1000.0) as i64,
+                "fps": fps,
+                "frames": n,
+            }),
+        );
         crate::log::info(&format!("rec_stop {path} {n}帧 {secs}s {bytes}B"));
         Ok(json!({
             "ok": bytes > 0,

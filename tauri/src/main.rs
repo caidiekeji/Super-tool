@@ -374,22 +374,43 @@ fn rec_list() -> Value {
                 .unwrap_or(0);
             let file = p.to_string_lossy().to_string();
             let name = p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string();
+            // 读录制时写下的 sidecar，补齐时长/分辨率；
+            // 没读到时（老录像、异常中断）才落到 0，并在 UI 上显示成未知
+            let meta = std::fs::read_to_string(p.with_extension("json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or_else(|| json!({}));
+            let mnum = |k: &str| meta.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+            let ms = mnum("ms");
+            let mw = mnum("width").max(0) as u32;
+            let mh = mnum("height").max(0) as u32;
+            let mode = meta
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("fullscreen")
+                .to_string();
+            // 与 rec:finished 的 rec.id 对齐（那边取的是 file_stem）
+            let stem = p.file_stem().and_then(|x| x.to_str()).unwrap_or("").to_string();
+            let created = {
+                let c = mnum("created_at");
+                if c > 0 { c } else { at }
+            };
             // 小于 1KB 基本是写坏的（没写 moov）；正在录制的那个同理：
             // 还没收尾、没有 moov，浏览器解不了，列表里必须标成不可播放。
             let recording = crate::rec::active_path().as_deref() == Some(file.as_str());
             let broken = bytes < 1024 || recording;
             items.push(json!({
-                "id": name,
+                "id": stem,
                 "name": name,
                 "file": file,
                 "path": file,
                 "bytes": bytes,
-                "ms": 0,
-                "width": 0,
-                "height": 0,
-                "mode": "fullscreen",
+                "ms": ms,
+                "width": mw,
+                "height": mh,
+                "mode": mode,
                 "mime": "video/mp4",
-                "created_at": at,
+                "created_at": created,
                 "exists": true,
                 "broken": broken,
                 "recording": recording,
@@ -411,7 +432,15 @@ fn rec_list() -> Value {
 #[tauri::command]
 fn rec_remove(payload: Value) -> Value {
     let path = astr(&payload, 0);
+    let p = std::path::Path::new(&path);
+    // 只允许删录制目录里的文件：前端传错路径、或将来被注入，都不能碰到别处
+    if !paths::inside(&paths::records_dir(), p) {
+        log::error(&format!("rec_remove 拒绝越界路径：{path}"));
+        return json!({ "ok": false, "error": "只能删除录制目录里的文件" });
+    }
     let _ = std::fs::remove_file(&path);
+    // 元信息 sidecar 一起清，否则会留下一堆孤儿 json
+    let _ = std::fs::remove_file(p.with_extension("json"));
     log::info(&format!("rec_remove {path}"));
     json!({ "ok": true })
 }
@@ -1369,21 +1398,35 @@ fn win_set_theme(app: AppHandle, payload: Value) -> Value {
 
 /* ------------------------------ 整屏截图（直出，不走覆盖层） ------------------------------ */
 
+/// 整屏截图直出（托盘/热键路径，不走覆盖层）。
+/// 和覆盖层一样，抓屏前必须先把主窗藏掉，否则截出来的图里带着 DeskFlow 自己。
 #[tauri::command]
-fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
-    let shots = match capture::capture_all(&app) {
-        Ok(v) => v,
-        Err(e) => return json!({ "ok": false, "error": e }),
+async fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let a = app.clone();
+    let shots = match tauri::async_runtime::spawn_blocking(move || capture::capture_all(&a)).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Ok(json!({ "ok": false, "error": e })),
+        Err(e) => return Ok(json!({ "ok": false, "error": e.to_string() })),
     };
+    // 截完把主窗还回来：用户是「截一张继续干活」，窗口不该消失
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+    }
     let first = match shots.first() {
         Some(s) => s,
-        None => return json!({ "ok": false, "error": "没有抓到屏幕" }),
+        None => return Ok(json!({ "ok": false, "error": "没有抓到屏幕" })),
     };
     let id = store::shot_id();
     let dst = paths::shots_dir().join(format!("{id}.png"));
     if let Err(e) = std::fs::copy(&first.path, &dst) {
-        return json!({ "ok": false, "error": format!("保存失败：{e}") });
+        return Ok(json!({ "ok": false, "error": format!("保存失败：{e}") }));
     }
+    // 抓屏用的临时图已经复制走了，删掉避免 tmp 里常驻一份全屏 PNG（4K 下 5~10MB）
+    let _ = std::fs::remove_file(&first.path);
     let at = paths::now_ms();
     let dst_str = dst.to_string_lossy().to_string();
     let after = match state.store.lock() {
@@ -1406,7 +1449,7 @@ fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
                 .unwrap_or("done")
                 .to_string()
         }
-        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+        Err(e) => return Ok(json!({ "ok": false, "error": e.to_string() })),
     };
     // 剪贴板写入是几十~几百毫秒的 I/O，必须放到锁外：
     // 早先持着 store 锁做，会把 700ms 一次的剪贴板轮询和其他所有 store 访问一起卡住
@@ -1414,7 +1457,7 @@ fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
     if after == "editor" {
         let _ = shotx::shot_open_editor(app.clone(), json!({ "args": [id.clone()] }));
     }
-    json!({
+    Ok(json!({
         "ok": true,
         "shot": {
             "id": id,
@@ -1427,21 +1470,23 @@ fn shot_fullscreen(app: AppHandle, state: State<'_, AppState>) -> Value {
             "width": first.width,
             "height": first.height,
         }
-    })
+    }))
 }
 
 #[tauri::command]
 fn shot_clear(state: State<'_, AppState>) -> Value {
     match state.store.lock() {
         Ok(mut s) => {
-            let ids: Vec<String> = s.db.shots.iter().map(|x| x.id.clone()).collect();
-            for id in &ids {
-                if let Some(p) = s.db.shots.iter().find(|x| &x.id == id).map(|x| x.path.clone()) {
-                    let _ = std::fs::remove_file(p);
-                }
+            // 一次遍历收齐，避免 for + find 的 O(n²)（截图多时清空会明显卡）
+            let pairs: Vec<(String, String)> =
+                s.db.shots.iter().map(|x| (x.id.clone(), x.path.clone())).collect();
+            for (_, p) in &pairs {
+                let _ = std::fs::remove_file(p);
             }
+            let ids: Vec<String> = pairs.into_iter().map(|(id, _)| id).collect();
+            let n = ids.len();
             s.remove_shots(&ids);
-            json!({ "ok": true, "removed": ids.len() })
+            json!({ "ok": true, "removed": n })
         }
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }

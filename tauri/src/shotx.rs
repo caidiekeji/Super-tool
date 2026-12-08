@@ -4,7 +4,7 @@
 use base64::Engine;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::paths;
@@ -36,6 +36,16 @@ fn script_path(name: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+/// 每个脚本的硬超时（秒）。PowerShell + UI Automation 偶发卡死，
+/// 不设上限的话一次卡住就把截图/OCR/窗口枚举整条链路拖死，而且没有任何提示。
+fn timeout_secs(name: &str) -> u64 {
+    match name {
+        "ocr.ps1" => 30,
+        "uielements.ps1" | "windows.ps1" => 8,
+        _ => 15,
+    }
+}
+
 pub fn run(name: &str, args: &[&str]) -> Result<String, String> {
     let file = script_path(name)?;
     let mut cmd = Command::new("powershell");
@@ -48,13 +58,36 @@ pub fn run(name: &str, args: &[&str]) -> Result<String, String> {
         "-File",
     ])
     .arg(file)
-    .args(args);
+    .args(args)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不要闪黑框
     }
-    let out = cmd.output().map_err(|e| format!("调用 PowerShell 失败：{e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("调用 PowerShell 失败：{e}"))?;
+    let limit = timeout_secs(name);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(limit);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait(); // 回收，别留僵尸
+                    return Err(format!("{name} 执行超时（{limit}s），已强制结束"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("等待 {name} 失败：{e}")),
+        }
+    }
+    // try_wait 已收割，wait_with_output 拿的是缓存状态，不会重复等待
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("读取 {name} 输出失败：{e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).trim_start_matches('\u{feff}').trim().to_string();
     if text.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
