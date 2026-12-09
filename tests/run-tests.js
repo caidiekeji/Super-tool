@@ -137,6 +137,38 @@ function write(p, content) {
     assert.strictEqual(r3.rule.target, '文档');
   });
 
+  await test('A-3 留在桌面的快捷方式必须能被桌面层画出来（图标收起后不能凭空消失）', () => {
+    const dir = tmpDir('leftover');
+    const storage = path.join(dir, 'DeskFlow 收纳');
+    fs.mkdirSync(storage, { recursive: true });
+    write(path.join(storage, '挪走的.png'), Buffer.alloc(10, 1));
+    write(path.join(dir, '微信.lnk'), 'x');
+    write(path.join(dir, '淘宝.url'), 'x');
+    write(path.join(dir, '某页.website'), 'x');
+    write(path.join(dir, 'Teams.appref-ms'), 'x');
+    write(path.join(dir, '照片.jpg'), Buffer.alloc(10, 2));
+    write(path.join(dir, '下载中.crdownload'), 'x');
+    write(path.join(dir, 'desktop.ini'), 'x');
+    fs.mkdirSync(path.join(dir, '我的项目'), { recursive: true });
+
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const r = organizer.classifyDesktopEntries(dir, entries, {
+      rootDir: storage,
+      legacyDir: path.join(dir, '旧位置的收纳'),
+    });
+    const names = r.files.map((f) => f.name);
+
+    ['微信.lnk', '淘宝.url', '某页.website', 'Teams.appref-ms'].forEach((n) => {
+      assert.ok(names.includes(n), n + ' 必须出现在「留在桌面」里，否则图标一收起用户就找不到它');
+    });
+    assert.strictEqual(r.files.filter((f) => f.shortcut).length, 4, '四个快捷方式都要标成 shortcut');
+    assert.ok(names.includes('照片.jpg'), '普通文件在被整理走之前也在桌面');
+    assert.ok(!names.includes('挪走的.png'), '收纳目录里的文件不该被当成「留在桌面」');
+    assert.ok(!names.includes('desktop.ini'), '系统文件不上桌面层');
+    assert.ok(r.transient.some((f) => f.name === '下载中.crdownload'), '临时文件单独归类，别混进普通文件');
+    assert.ok(r.folders.some((f) => f.name === '我的项目'), '文件夹留在原位，也要能画出来');
+  });
+
   /* ---------------- 扫描 / dry-run ---------------- */
   const root = tmpDir('root');
   const appData = tmpDir('data');

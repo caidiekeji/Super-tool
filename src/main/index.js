@@ -2562,6 +2562,26 @@ async function scanDesktopState() {
   return { desktop, rootDir, scan, files, folderNames, skippedFiles };
 }
 
+/**
+ * 桌面上"还留着的东西"：收纳目录之外的文件和文件夹。
+ * 快捷方式按规则一律不整理；但它们只在原生图标列表里可见，一旦图标被收起，
+ * 桌面层如果不把这些东西也画出来，用户看到的就是"快捷方式不见了"。
+ */
+async function desktopLeftovers() {
+  const desktop = app.getPath('desktop');
+  let entries;
+  try {
+    entries = await fsp.readdir(desktop, { withFileTypes: true });
+  } catch (e) {
+    return { ok: false, desktop, files: [], folders: [], transient: [], error: '读取桌面失败：' + (e.code || e.message) };
+  }
+  const r = organizer.classifyDesktopEntries(desktop, entries, {
+    rootDir: storageRoot(),
+    legacyDir: legacyStorageRoot(),
+  });
+  return { ok: true, desktop, files: r.files, folders: r.folders, transient: r.transient };
+}
+
 function desktopRuleList() {
   const saved = store.getConfig().rules;
   let list = Array.isArray(saved) && saved.length ? saved.slice() : rules.defaultRules();
@@ -4562,6 +4582,13 @@ function registerIpc() {
   ipcMain.handle('desk:rects', (_e, rects) => {
     deskHits = Array.isArray(rects) ? rects.filter((r) => r && r.id) : [];
     return ok({});
+  });
+  ipcMain.handle('desk:leftovers', async () => {
+    try {
+      return ok(await desktopLeftovers());
+    } catch (e) {
+      return fail(e);
+    }
   });
 
   ipcMain.handle('boards:unfloat', () => {

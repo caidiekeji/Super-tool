@@ -798,21 +798,12 @@ async function runDesktopOrganize(selected) {
   const d = run;
   if (d.nothing) return toast('没有选中需要整理的文件', 'warn');
 
-  let iconWarning = '';
+  // 整理只搬文件，不再顺手收起桌面原生图标。
+  // 快捷方式按规则留在桌面，一旦图标被整体收起，它们就跟着一起"看不见"，
+  // 用户会以为是被整理走了。想让桌面只剩格子，走「铺到桌面」那个主动入口。
   if (d.moved) {
-    const icons = await API.deskIcons(false);
-    if (!icons || !icons.ok) iconWarning = '；桌面图标未能收起，可手动点「显示桌面图标」';
-    if (!deskLayerOn) {
-      const layer = await API.deskToggle(true);
-      if (layer && layer.ok) {
-        deskLayerOn = true;
-        const lbtn = $('#btnDeskLayer');
-        if (lbtn) lbtn.classList.add('primary');
-      } else if (!iconWarning) {
-        iconWarning = '；桌面格子层未能铺上';
-      }
-    }
-    updateDeskActions(!!(icons && icons.ok));
+    const st = await API.deskIconsState();
+    updateDeskActions(!!(st && st.hidden));
   }
   const btn = $('#btnUndoOrganize');
   if (btn && d.moved) btn.classList.remove('hidden');
@@ -823,7 +814,7 @@ async function runDesktopOrganize(selected) {
   if (d.folderCount) bits.push(`${d.folderCount} 个文件夹保留原位`);
   if (d.remainingFiles) bits.push(`桌面仍有 ${d.remainingFiles} 个文件`);
   if (d.transientFiles) bits.push(`${d.transientFiles} 个临时文件未动`);
-  toast(bits.join('，') + iconWarning, d.failed || d.skipped ? 'warn' : 'ok', 8000);
+  toast(bits.join('，'), d.failed || d.skipped ? 'warn' : 'ok', 8000);
   if ((d.failedItems && d.failedItems.length) || (d.skippedItems && d.skippedItems.length)) {
     showOrganizeIssues(d);
   }

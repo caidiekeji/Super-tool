@@ -160,6 +160,7 @@ contextBridge.exposeInMainWorld('api', {
   deskOrganizeUndo: (batchId) => ipcRenderer.invoke('desk:organizeUndo', batchId || null),
   deskIcons: (visible) => ipcRenderer.invoke('desk:icons', visible),
   deskIconsState: () => ipcRenderer.invoke('desk:iconsState'),
+  deskLeftovers: () => ipcRenderer.invoke('desk:leftovers'),
   pathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file);

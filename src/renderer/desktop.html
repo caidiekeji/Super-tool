@@ -121,6 +121,8 @@
   let boards = [];
   let openId = '';
   let entriesByBoard = {};
+  // 留在桌面上、没被整理走的东西（快捷方式、文件夹、临时文件以外的文件）
+  let leftovers = { files: [], folders: [] };
 
   const TONES = { blue: '#4c8dff', violet: '#8b7bf0', cyan: '#2bb6c8', green: '#2fa36b', pink: '#e469a0', amber: '#e0a13b' };
 
@@ -135,12 +137,39 @@
       const r = await window.api.boardsEntries(b.id);
       entriesByBoard[b.id] = (r && (r.entries || [])) || [];
     }));
+    try {
+      const lr = await window.api.deskLeftovers();
+      leftovers = lr && lr.ok ? { files: lr.files || [], folders: lr.folders || [] } : { files: [], folders: [] };
+    } catch (_) {
+      leftovers = { files: [], folders: [] };
+    }
     render();
+  }
+
+  /** 留在桌面的条目：收纳目录里没有它们，原生图标一收起就只能从这里点 */
+  function leftoverSection(q) {
+    const all = [...leftovers.folders, ...leftovers.files];
+    if (!all.length) return '';
+    const list = q ? all.filter((x) => String(x.name).toLowerCase().includes(q)) : all;
+    if (!list.length) return '';
+    const cells = list.slice(0, 60).map((e) => `
+        <div class="cell" data-path="${esc(e.path)}" title="${esc(e.path)}">
+          <i class="cell-ph"></i>
+          <span>${esc(e.name)}</span>
+        </div>`).join('');
+    return `<section class="cap open" data-nohit="1" data-id="__leftover__" data-tone="${TONES.amber}">
+        <header class="cap-head">
+          <i class="cap-dot" style="background:${TONES.amber}"></i>
+          <span class="cap-name">留在桌面</span>
+          <span class="cap-num">${list.length}</span>
+        </header>
+        <div class="cap-body">${cells}</div>
+      </section>`;
   }
 
   function render() {
     const q = qEl.value.trim().toLowerCase();
-    capsEl.innerHTML = boards.map((b) => {
+    capsEl.innerHTML = (leftoverSection(q) + boards.map((b) => {
       let entries = entriesByBoard[b.id] || [];
       if (q) entries = entries.filter((e) => e.name.toLowerCase().includes(q));
       const cells = entries.slice(0, 48).map((e) => `
@@ -156,7 +185,7 @@
         </header>
         <div class="cap-body">${cells || `<div class="empty-cap">${q ? '没有匹配' : (b.kind === 'dir' ? '这个目录是空的' : '把文件拖进来')}</div>`}</div>
       </section>`;
-    }).join('') || '<div class="empty-cap">还没有格子，在主界面点「整理桌面」</div>';
+    }).join('')) || '<div class="empty-cap">还没有格子，在主界面点「整理桌面」</div>';
     // 有搜索词时计数归"结果面板"管，这里不能覆盖成全量条数
     if (!qEl.value.trim()) {
       const total = Object.values(entriesByBoard).reduce((n, l) => n + l.length, 0);
@@ -165,7 +194,7 @@
   }
 
   function reportRects() {
-    const rects = Array.from(document.querySelectorAll('.cap')).map((el) => {
+    const rects = Array.from(document.querySelectorAll('.cap:not([data-nohit])')).map((el) => {
       const r = el.getBoundingClientRect();
       return { id: el.dataset.id, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
     });
@@ -183,7 +212,7 @@
     const id = payload && payload.id;
     if (id === openId) return;
     openId = id || '';
-    document.querySelectorAll('.cap').forEach((el) => el.classList.toggle('open', el.dataset.id === openId));
+    document.querySelectorAll('.cap:not([data-nohit])').forEach((el) => el.classList.toggle('open', el.dataset.id === openId));
     setTimeout(reportRects, 220);
   });
 
