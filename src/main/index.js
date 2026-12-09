@@ -2562,26 +2562,6 @@ async function scanDesktopState() {
   return { desktop, rootDir, scan, files, folderNames, skippedFiles };
 }
 
-/**
- * 桌面上"还留着的东西"：收纳目录之外的文件和文件夹。
- * 快捷方式按规则一律不整理；但它们只在原生图标列表里可见，一旦图标被收起，
- * 桌面层如果不把这些东西也画出来，用户看到的就是"快捷方式不见了"。
- */
-async function desktopLeftovers() {
-  const desktop = app.getPath('desktop');
-  let entries;
-  try {
-    entries = await fsp.readdir(desktop, { withFileTypes: true });
-  } catch (e) {
-    return { ok: false, desktop, files: [], folders: [], transient: [], error: '读取桌面失败：' + (e.code || e.message) };
-  }
-  const r = organizer.classifyDesktopEntries(desktop, entries, {
-    rootDir: storageRoot(),
-    legacyDir: legacyStorageRoot(),
-  });
-  return { ok: true, desktop, files: r.files, folders: r.folders, transient: r.transient };
-}
-
 function desktopRuleList() {
   const saved = store.getConfig().rules;
   let list = Array.isArray(saved) && saved.length ? saved.slice() : rules.defaultRules();
@@ -4583,13 +4563,6 @@ function registerIpc() {
     deskHits = Array.isArray(rects) ? rects.filter((r) => r && r.id) : [];
     return ok({});
   });
-  ipcMain.handle('desk:leftovers', async () => {
-    try {
-      return ok(await desktopLeftovers());
-    } catch (e) {
-      return fail(e);
-    }
-  });
 
   ipcMain.handle('boards:unfloat', () => {
     if (boardFloatWin && !boardFloatWin.isDestroyed()) boardFloatWin.close();
@@ -4960,6 +4933,14 @@ if (!gotLock) {
     }
 
     registerIpc();
+    // 早期版本在整理/铺层时会收起桌面图标，本版不再这么做。
+    // 启动时把遗留的隐藏状态还原一次，否则用户开机会看到一张空桌面，
+    // 连快捷方式都找不到。只还原"本产品曾经收起的"那一次，之后不再自动动它。
+    if (process.platform === 'win32') {
+      queryDesktopIcons()
+        .then((s) => (s.ok && s.hidden ? setDesktopIcons(true) : null))
+        .catch(() => {});
+    }
     // 先读一次 --action=，让 createMainWindow 知道"这次是截图/录屏唤起的，别亮窗口"
     startupAction = process.env.DESKFLOW_E2E || process.env.DESKFLOW_SMOKE_OUT ? '' : readActionArgv(process.argv);
     startupHidden = !process.env.DESKFLOW_E2E && !process.env.DESKFLOW_SMOKE_OUT && process.argv.some((a) => a === '--hidden' || a === '--silent');

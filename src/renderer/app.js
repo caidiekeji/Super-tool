@@ -933,12 +933,14 @@ async function toggleDeskLayer() {
   const btn = $('#btnDeskLayer');
   if (btn) btn.classList.toggle('primary', deskLayerOn);
   if (deskLayerOn) {
-    // 铺到桌面 = 让桌面真的只有格子：顺手把原生图标收起（还原按钮会出现）
-    const icons = await API.deskIcons(false);
-    updateDeskActions(!!(icons && icons.ok));
-    toast('桌面层已铺上：原生图标已收起，鼠标移到格子上会展开，可按名字搜索', 'ok');
+    // 铺层只是多一层入口，绝不碰桌面原生图标：
+    // 桌面层本身是穿透的透明窗，原生图标照旧看得见；快捷方式这类不整理的东西
+    // 必须留在原位可见。想把图标收起来是独立动作，由用户自己决定。
+    const st = await API.deskIconsState();
+    updateDeskActions(!!(st && st.hidden));
+    toast('桌面层已铺上：原生图标照旧显示，鼠标移到格子上会展开，可按名字搜索', 'ok');
   } else {
-    toast('桌面层已收起（原生图标请点「显示桌面图标」）', 'ok');
+    toast('桌面层已收起，桌面图标未受影响', 'ok');
   }
 }
 

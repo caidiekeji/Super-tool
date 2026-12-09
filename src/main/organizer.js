@@ -18,7 +18,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { hashFile } = require('./hash');
-const { pickRule, validateRule, KEEP_EXTS } = require('./rules');
+const { pickRule, validateRule } = require('./rules');
 
 const IGNORED_NAMES = new Set(['.ds_store', 'desktop.ini', 'thumbs.db', '$recycle.bin', 'system volume information', '.git']);
 const UNMATCHED_FOLDER = '其他';
@@ -712,49 +712,6 @@ async function assignVirtual({ store, appDataDir, files, categoryName }) {
 }
 
 /**
- * 桌面上哪些东西整理会搬走、哪些必须留在原位。
- * 留下原位的有三类：文件夹、临时文件、快捷方式（KEEP_EXTS）。
- * 其中快捷方式最要紧——它只存在于原生图标列表里，图标一旦被收起，
- * 桌面层必须自己把它画出来，否则用户看到的就是"整理完快捷方式不见了"。
- */
-const DESK_IGNORED_NAMES = new Set(['desktop.ini', 'thumbs.db', '.ds_store', '$recycle.bin', 'system volume information']);
-const TRANSIENT_EXTS = new Set(['tmp', 'part', 'crdownload']);
-
-function classifyDesktopEntries(dir, entries, { rootDir = '', legacyDir = '' } = {}) {
-  const skipKeys = [rootDir, legacyDir].filter(Boolean).map((p) => path.resolve(p).toLowerCase());
-  const inSkip = (p) => {
-    const key = path.resolve(p).toLowerCase();
-    return skipKeys.some((s) => key === s || key.startsWith(s + path.sep));
-  };
-  const files = [];
-  const folders = [];
-  const transient = [];
-  (entries || []).forEach((e) => {
-    const name = e && e.name;
-    if (!name || name.startsWith('.')) return;
-    if (DESK_IGNORED_NAMES.has(name.toLowerCase())) return;
-    const full = path.join(dir || '', name);
-    if (inSkip(full)) return; // 收纳目录自身不上桌面
-    const isDir = typeof e.isDirectory === 'function' ? e.isDirectory() : Boolean(e.isDirectory);
-    if (isDir) {
-      folders.push({ name, path: full });
-      return;
-    }
-    const ext = extOf(name);
-    if (TRANSIENT_EXTS.has(ext)) {
-      transient.push({ name, path: full, ext });
-      return;
-    }
-    files.push({ name, path: full, ext, shortcut: KEEP_EXTS.has(ext) });
-  });
-  const byName = (a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN');
-  files.sort(byName);
-  folders.sort(byName);
-  transient.sort(byName);
-  return { files, folders, transient };
-}
-
-/**
  * A-6 重复候选：先按大小预过滤，再算 BLAKE3；只报告不删除
  */
 async function findDuplicates({ store, root, depth = 2, onProgress }) {
@@ -804,7 +761,6 @@ module.exports = {
   solidifyCategory,
   assignVirtual,
   findDuplicates,
-  classifyDesktopEntries,
   moveFile,
   uniqueDst,
   UNMATCHED_FOLDER,
