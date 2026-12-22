@@ -1016,6 +1016,9 @@ mark {
   background: var(--danger-soft);
   color: var(--text);
 }
+.rec-banner .hint { flex: 1; min-width: 0; }
+.rec-banner.paused .rec-dot { animation: none; background: var(--text-4); }
+.rec-ctl { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
 .rec-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); animation: pulse 1.4s var(--ease) infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
@@ -1156,7 +1159,8 @@ mark {
 .tl-time { font-size: var(--fs-micro); color: var(--text-4); font-variant-numeric: tabular-nums; line-height: 1.6; white-space: nowrap; }
 .tl-time span { color: var(--paper-400); }
 .tl-body { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; flex: 1; }
-.tl-thumb { width: 84px; height: 52px; flex: none; border-radius: 4px; background: var(--paper-150); object-fit: cover; }
+.tl-thumb { width: 84px; height: 52px; flex: none; border-radius: 4px; background: var(--paper-150); object-fit: cover; cursor: pointer; transition: box-shadow var(--dur-1) var(--ease); }
+.tl-thumb:hover { box-shadow: 0 0 0 2px var(--accent-line); }
 .tl-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .tl-title { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-meta); flex-wrap: wrap; }
 .tl-actions { display: flex; align-items: center; gap: var(--sp-1); flex: none; margin-left: auto; opacity: 0.55; transition: opacity var(--dur-1) var(--ease); }

@@ -3321,7 +3321,7 @@ function registerIpc() {
       platform: process.platform,
       e2e: !!(process.env.DESKFLOW_E2E || process.env.DESKFLOW_SMOKE_OUT),
       versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
-      paths: { appData: appDataDir, shots: path.join(appDataDir, 'shots'), journals: path.join(appDataDir, 'journals') },
+      paths: { appData: appDataDir, shots: path.join(appDataDir, 'shots'), journals: path.join(appDataDir, 'journals'), storage: storageRoot() },
       hotkeyRegistered: !!globalShortcut.isRegistered((cfg.hotkeys && cfg.hotkeys.capture) || cfg.hotkey || 'Alt+A'),
       recordings: store.listRecordings({ limit: 1 }).length,
       update: updateState,
@@ -4577,6 +4577,20 @@ function registerIpc() {
   ipcMain.handle('shell:open', async (_e, p) => {
     const err = await shell.openPath(p);
     return err ? fail(err) : ok({});
+  });
+  // 打开数据/收纳目录：目录可能还没建（没截过图、没整理过），先建再开
+  ipcMain.handle('app:openDir', async (_e, kind) => {
+    const dirs = {
+      storage: storageRoot(),
+      shots: path.join(appDataDir, 'shots'),
+      recordings: recordingsDir(),
+      appData: appDataDir,
+    };
+    const dir = dirs[kind];
+    if (!dir) return fail('未知目录');
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
+    const err = await shell.openPath(dir);
+    return err ? fail(err) : ok({ path: dir });
   });
   ipcMain.handle('shell:openPath', async (_e, p) => {
     const err = await shell.openPath(p);

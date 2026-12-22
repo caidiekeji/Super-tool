@@ -2011,9 +2011,10 @@ async function loadHistory() {
   state.shots = res.shots || [];
   const box = $('#historyList');
   if (!res.shots.length) {
+    stopHistoryPoll();
     box.innerHTML = query
       ? `<div class="empty"><p>没有匹配「${esc(query)}」的截图</p><span>搜索的是截图里 OCR 识别到的文字；刚截的图可能要等识别完成。</span></div>`
-      : '<div class="empty"><p>没有记录</p><span>截图保存后会出现在这里。</span></div>';
+      : '<div class="empty"><p>还没有截图</p><span>按 Alt + A 或点上方「区域截图」；截完会自动出现在这里，可回看、编辑、钉图。</span></div>';
     return;
   }
   box.innerHTML = res.shots
@@ -2032,7 +2033,7 @@ async function loadHistory() {
               }</span>
               ${s.width ? `<span class="dim">${s.width}×${s.height}</span>` : ''}
             </div>
-            <div class="shot-meta">${fmtTime(s.created_at)} · ${s.ocr_ms ? 'OCR ' + s.ocr_ms + ' ms' : 'OCR 待完成'}</div>
+            <div class="shot-meta">${fmtTime(s.created_at)} · ${s.ocr_status === 'skipped' ? '未建文字索引' : s.ocr_ms ? 'OCR ' + s.ocr_ms + ' ms' : s.ocr_status === 'failed' ? 'OCR 未成功' : 'OCR 待完成'}</div>
           </div>
           <div class="tl-actions">
             <button class="btn tiny ghost" data-act="edit" data-id="${esc(s.id)}">编辑</button>
@@ -2045,6 +2046,22 @@ async function loadHistory() {
       </div>`
     )
     .join('');
+  scheduleHistoryPoll();
+}
+
+/* 有截图还在 OCR 时自动轮询刷新状态，不用切视图 */
+let historyPollTimer = 0;
+function stopHistoryPoll() {
+  if (historyPollTimer) { clearTimeout(historyPollTimer); historyPollTimer = 0; }
+}
+function scheduleHistoryPoll() {
+  stopHistoryPoll();
+  const pending = (state.shots || []).some((s) => s.ocr_status === 'pending');
+  if (!pending) return;
+  historyPollTimer = setTimeout(() => {
+    historyPollTimer = 0;
+    if (state.view === 'shots' && !shotSelectMode) loadHistory();
+  }, 1500);
 }
 
 $('#historyFilter').addEventListener('change', loadHistory);
@@ -2126,7 +2143,12 @@ $('#btnShotClear').addEventListener('click', async () => {
 });
 $('#historyList').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-act]');
-  if (!btn) return;
+  if (!btn) {
+    const thumb = e.target.closest('.tl-thumb');
+    const row = thumb && thumb.closest('.tl-item');
+    if (row && !shotSelectMode) return API.shotOpenEditor(row.dataset.row);
+    return;
+  }
   const id = btn.dataset.id;
   const shot = state.shots.find((s) => s.id === id);
   if (btn.dataset.act === 'edit') return API.shotOpenEditor(id);
@@ -2314,6 +2336,13 @@ $('#btnOpenShots').addEventListener('click', async () => {
   const info = await API.info();
   if (info.ok) API.open(info.paths.shots);
 });
+async function openDir(kind, label) {
+  const r = await API.openDir(kind).catch(() => null);
+  if (!r || r.ok === false) toast(`打不开${label}：${(r && r.error) || '系统未返回原因'}`, 'err', 5000);
+}
+if ($('#btnOpenShotsDir')) $('#btnOpenShotsDir').addEventListener('click', () => openDir('shots', '截图目录'));
+if ($('#btnOpenRecDir')) $('#btnOpenRecDir').addEventListener('click', () => openDir('recordings', '录制文件夹'));
+if ($('#btnOpenStorage')) $('#btnOpenStorage').addEventListener('click', () => openDir('storage', '收纳目录'));
 $('#btnFindDupes').addEventListener('click', async () => {
   busy(true, '正在比对内容哈希…');
   try {
@@ -2928,6 +2957,7 @@ async function beginRecording(mode, rect) {
   rec.ms = 0;
   $('#recBanner').classList.remove('hide');
   $('#recBanner').classList.remove('paused');
+  setRecPauseLabel(false);
   rec.clockTimer = setInterval(() => renderRecClock(rec.ms || 0), 500);
   renderRecClock(0);
   toast(mode === 'region' ? '区域录制已开始，窗口已隐藏' : '整屏录制已开始，窗口已隐藏', 'ok');
@@ -2936,6 +2966,11 @@ async function beginRecording(mode, rect) {
 function renderRecClock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   $('#recClock').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function setRecPauseLabel(paused) {
+  const b = $('#recPauseBtn');
+  if (b) b.textContent = paused ? '继续录制' : '暂停';
 }
 
 function finishRecording(cancel) {
@@ -3356,6 +3391,8 @@ function onCmpEvent(ev) {
 if ($('#recFull')) {
   $('#recFull').addEventListener('click', () => startRecording('full'));
   $('#recRegion').addEventListener('click', () => startRecording('region'));
+  $('#recPauseBtn').addEventListener('click', () => API.recPauseToggle());
+  $('#recStopBtn').addEventListener('click', () => finishRecording(false));
   $$('#recFpsSeg .seg-item').forEach((b) =>
     b.addEventListener('click', async () => {
       $$('#recFpsSeg .seg-item').forEach((x) => x.classList.toggle('active', x === b));
@@ -3705,6 +3742,24 @@ function bindNav() {
   $$('.nav-item').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
 }
 
+let lastActiveRefresh = 0;
+async function refreshStats() {
+  try {
+    const info = await API.info();
+    if (info && info.ok) { state.stats = info.stats || {}; renderStats(); }
+  } catch (_) {}
+}
+/** 窗口重新获得焦点（比如刚截完图从托盘唤回）时，刷新当前页的列表与统计 */
+function refreshActiveView() {
+  const now = Date.now();
+  if (now - lastActiveRefresh < 400) return;
+  lastActiveRefresh = now;
+  if (state.view === 'shots') loadHistory();
+  else if (state.view === 'record') loadRecordings();
+  else if (state.view === 'desktop') loadBoards();
+  refreshStats();
+}
+
 /** 首帧就绪就通知主进程：主进程据此才 show 窗口，Windows 不会把"还没画完"的窗口标成未响应 */
 function signalFirstPaint() {
   requestAnimationFrame(() => {
@@ -3730,6 +3785,9 @@ async function init() {
     state.config = info.config || {};
     state.stats = info.stats || {};
     state.paths = info.paths || {};
+    if (state.paths.storage && $('#deskSub')) {
+      $('#deskSub').textContent = `把桌面文件收进「${state.paths.storage}\\类型」真实文件夹，每个文件夹再映射成一个格子摆在桌面上。每一步都可撤销。`;
+    }
     state.e2e = !!info.e2e;
     if (info.version) {
       APPVER = info.version;
@@ -3778,9 +3836,12 @@ async function init() {
   API.on('toast', (p) => {
     if (!p) return;
     toast(p.msg, p.type || 'ok');
-    if (state.view === 'shots') loadShots();
+    if (state.view === 'shots') { loadShots(); refreshStats(); }
     if (state.view === 'record') loadRecordings();
   });
+  // 截图/录屏时主窗口是隐藏的，回来后列表和状态栏统计要自动反映刚才产生的内容
+  window.addEventListener('focus', refreshActiveView);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshActiveView(); });
   API.on('rec:startRequest', async (p) => {
     try {
       await beginRecording((p && p.mode) || 'full', (p && p.rect) || null);
@@ -3806,8 +3867,9 @@ async function init() {
     else renderRecClock(rec.ms);
   });
   API.on('rec:pauseRequest', (p) => {
-    if (!rec.mediaRecorder) return;
     const next = !!(p && p.paused);
+    setRecPauseLabel(next);
+    if (!rec.mediaRecorder) return;
     try {
       if (next && rec.mediaRecorder.state === 'recording') rec.mediaRecorder.pause();
       if (!next && rec.mediaRecorder.state === 'paused') rec.mediaRecorder.resume();

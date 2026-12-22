@@ -90,12 +90,13 @@
             <header class="view-head">
               <div class="vh-text">
                 <h1>桌面整理</h1>
-                <p class="sub">把桌面文件收进「桌面\DeskFlow 收纳\类型」真实文件夹，每个文件夹再映射成一个格子摆在桌面上。每一步都可撤销。</p>
+                <p class="sub" id="deskSub">把桌面文件收进「用户目录\DeskFlow 收纳\类型」真实文件夹，每个文件夹再映射成一个格子摆在桌面上。每一步都可撤销。</p>
               </div>
               <div class="head-actions">
                 <button class="btn ghost" id="btnOrganizeRules" title="先预览，再决定移动哪些文件">按规则归档</button>
                 <button class="btn ghost" id="btnQuickOrganize" title="恢复推荐规则并生成一份可预览的方案">推荐整理</button>
                 <button class="btn ghost" id="btnBoardPin">新建格子</button>
+                <button class="btn ghost" id="btnOpenStorage" title="在资源管理器中打开收纳目录">打开收纳目录</button>
                 <button class="btn ghost" id="btnDeskLayer">
                   <svg viewBox="0 0 24 24"><use href="#i-layers" /></svg>
                   铺到桌面
@@ -108,7 +109,7 @@
 
             <div class="board-note">
               <i class="dot"></i>
-              <span><b>格子背后是真实文件夹。</b>整理会把文件移动进分类文件夹，格子里看到的就是那个文件夹；不想要就点「撤销整理」，文件原样回到桌面。</span>
+              <span><b>格子背后是真实文件夹。</b>整理只移动可归档的文件；<b>快捷方式、文件夹和临时文件不会动，原样留在桌面</b>。不想要就点「撤销整理」，文件原样回到桌面。</span>
             </div>
 
             <div class="board-grid" id="boardGrid"></div>
@@ -317,6 +318,7 @@
                   <option value="window">窗口截图</option>
                   <option value="scroll">滚动截图</option>
                 </select>
+                <button class="btn tiny ghost" id="btnOpenShotsDir" title="在资源管理器中打开截图目录">打开截图目录</button>
                 <button class="btn tiny ghost" id="btnShotSelect">批量管理</button>
                 <button class="btn tiny ghost hidden" id="btnShotAll">全选</button>
                 <button class="btn tiny ghost hidden danger" id="btnShotDelete">删除所选</button>
@@ -372,12 +374,17 @@
 
             <div class="rec-banner hide" id="recBanner">
               <span class="rec-dot"></span><b id="recClock">00:00</b>
-              <span class="hint">正在录制，窗口已隐藏；点击托盘图标或按 <kbd id="recStopKey">Alt+R</kbd> 停止</span>
+              <span class="hint" id="recBannerHint">正在录制，窗口已隐藏；点托盘图标、按 <kbd id="recStopKey">Alt+R</kbd> 或右侧按钮停止</span>
+              <span class="rec-ctl">
+                <button class="btn tiny" id="recPauseBtn">暂停</button>
+                <button class="btn tiny danger" id="recStopBtn">停止录制</button>
+              </span>
             </div>
 
             <div class="section-head">
               <h2>最近录制</h2>
               <span class="hint" id="recDirHint">保存在「视频 / DeskFlow」· 每条都能一键压成 MP4</span>
+              <button class="btn tiny ghost" id="btnOpenRecDir" title="在资源管理器中打开录制文件夹">打开录制文件夹</button>
             </div>
             <div class="rec-list" id="recList"></div>
           </section>

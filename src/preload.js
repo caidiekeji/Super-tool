@@ -170,6 +170,7 @@ contextBridge.exposeInMainWorld('api', {
 
   reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
   open: (p) => ipcRenderer.invoke('shell:open', p),
+  openDir: (kind) => ipcRenderer.invoke('app:openDir', kind),
   seedDemo: () => ipcRenderer.invoke('demo:seed'),
 
   on: (channel, cb) => {
