@@ -1103,6 +1103,26 @@ function write(p, content) {
     assert.ok(out2.brokenReason, '损坏要带原因，界面上要显示');
   });
 
+  await test('录制收尾：原生 MP4 直接落 .mp4，没有 ffmpeg 时原样保留', async () => {
+    const dir = tmpDir('rec-mp4');
+    const rows = {};
+    const fakeStore = {
+      addRecording: (r) => { rows[r.id] = r; },
+      updateRecording: (id, p) => Object.assign(rows[id], p),
+      removeRecording: (id) => delete rows[id],
+      getRecording: (id) => rows[id],
+    };
+    const rec = new Recorder({ store: fakeStore, getDir: () => dir, resolveFfmpeg: () => ({ bin: '' }) });
+    const job = rec.begin({ mime: 'video/mp4;codecs=avc1.42E01E' });
+    assert.ok(/\.mp4$/.test(job.file), '原生 MP4 录制应直接写 .mp4 文件');
+    const bytes = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+    rec.chunk(job.id, bytes);
+    const out = await rec.end(job.id, { ms: 800, mime: 'video/mp4;codecs=avc1.42001f' });
+    assert.strictEqual(out.status, 'done', '没有 ffmpeg 时不能误判损坏');
+    assert.strictEqual(out.file, job.file);
+    assert.deepStrictEqual(fs.readFileSync(out.file), bytes, '没有 ffmpeg 时文件字节必须保持原样');
+  });
+
   /* ---------------- 汇总 ---------------- */
   const total = results.length;
   const passed = total - failed;

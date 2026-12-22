@@ -1,20 +1,20 @@
 'use strict';
 /**
- * 模块 C：屏幕录制（原 PRD 划入 v1.1，本版补齐）
- * 编码在渲染进程用 MediaRecorder 完成（Chromium 内建 VP9/VP8），
- * 主进程只负责开文件、顺序追加分片、落库。视频不经过 base64，避免大文件爆内存。
+ * 模块 C：屏幕录制
+ * 编码在渲染进程用 MediaRecorder 完成：优先原生 MP4（H.264），直接落 .mp4 文件；
+ * 只有浏览器不支持 MP4 录制时才退回 WebM，并在收尾时用随包 ffmpeg 转成 MP4。
+ * 主进程负责开文件、顺序追加分片、收尾校验/整理封装、落库。视频不经过 base64，避免大文件爆内存。
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-/* MediaRecorder 产出的 WebM 是"直播流"封装：没有 Duration、没有 Cues（索引），
-   时长显示为无限、部分播放器拖不动。
-   以前用 fix-webm-duration 往里插 Duration，但它对"本来就没有 Duration 节点"的文件
-   会写出坏掉的 EBML（实测 0x00 at pos 434 invalid as first byte of an EBML number），
-   ffmpeg 直接报 Invalid data found → 压缩功能整条链路废掉。
-   现在改成用自带 ffmpeg 做一次 -c copy 重封装：只重写容器，不重编码，
-   既补 Duration/Cues，也顺带把写坏的文件挡在门外（读不出来就明确标坏）。 */
+/* 收尾（finalize）做三件事：
+   1) 坏文件挡在门外：用随包 ffmpeg 读一遍，读不出画面就明确标坏，不装正常；
+   2) 原生 MP4：视频流原样 copy，只把音频（MediaRecorder 只能写 Opus）转成 AAC，
+      再加 -movflags +faststart 把索引挪到文件头（微信/网页边下边播）；
+   3) 兜底 WebM（浏览器不支持 MP4 录制时）：转成 H.264 + AAC 的 MP4 并替换。
+   没有 ffmpeg 时保持原文件字节不动，绝不猜着改。 */
 const { spawnSync } = require('child_process');
 
 function probeFile(bin, file) {
@@ -52,11 +52,12 @@ class Recorder {
     this.sessions = new Map();
   }
 
-  begin({ mode = 'full', width = 0, height = 0, fps = 30 } = {}) {
+  begin({ mode = 'full', width = 0, height = 0, fps = 30, mime = 'video/webm' } = {}) {
     const id = newId();
     const dir = this.getDir();
     fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${id}.webm`);
+    const useMp4 = /mp4/i.test(String(mime || ''));
+    const file = path.join(dir, `${id}.${useMp4 ? 'mp4' : 'webm'}`);
     const fd = fs.openSync(file, 'w');
     const rec = {
       id,
@@ -65,7 +66,7 @@ class Recorder {
       width,
       height,
       fps,
-      mime: 'video/webm',
+      mime: mime || 'video/webm',
       ms: 0,
       bytes: 0,
       created_at: Date.now(),
@@ -100,12 +101,14 @@ class Recorder {
       fs.closeSync(s.fd);
     } catch (_) {}
 
-    const fin = this.finalize(s.rec.file);
+    const fin = this.finalize(s.rec);
+    const finalFile = fin.file || s.rec.file;
     let size = s.rec.bytes;
     try {
-      size = fs.statSync(s.rec.file).size;
+      size = fs.statSync(finalFile).size;
     } catch (_) {}
     const patch = {
+      file: finalFile,
       status: fin.broken ? 'broken' : 'done',
       broken: !!fin.broken,
       brokenReason: fin.reason || '',
@@ -114,7 +117,7 @@ class Recorder {
       height: meta.height || s.rec.height || fin.height || 0,
       duration: meta.ms || 0,
       bytes: size,
-      mime: meta.mime || s.rec.mime,
+      mime: fin.mime || meta.mime || s.rec.mime,
       durationPatched: !!fin.patched,
     };
     Object.assign(s.rec, patch);
@@ -124,17 +127,12 @@ class Recorder {
   }
 
   /**
-   * 收尾：用 ffmpeg 重封装成带 Duration/Cues 的 WebM，并判断文件是不是坏的。
-   * 不重编码，几 MB 的文件通常在 100ms 内完成。
+   * 收尾：用 ffmpeg 校验并整理成标准 MP4（见文件头注释）。
+   * 返回 { file, mime?, patched, broken, reason, width, height, durationMs }
    */
-  finalize(file) {
-    const out = { patched: false, broken: false, reason: '', width: 0, height: 0, durationMs: 0 };
-    let bin = '';
-    try {
-      bin = (this.resolveFfmpeg() || {}).bin || '';
-    } catch (_) {
-      bin = '';
-    }
+  finalize(rec) {
+    const out = { file: rec.file, patched: false, broken: false, reason: '', width: 0, height: 0, durationMs: 0 };
+    const file = rec.file;
     let size = 0;
     try {
       size = fs.statSync(file).size;
@@ -146,10 +144,50 @@ class Recorder {
       out.reason = '录制文件是空的（开始录制后立刻中断）';
       return out;
     }
-    if (!bin) {
-      // 没有 ffmpeg 时绝不猜着改文件：宁可不补时长，也不能把它写坏
+    let bin = '';
+    try {
+      bin = (this.resolveFfmpeg() || {}).bin || '';
+    } catch (_) {
+      bin = '';
+    }
+    const isMp4 = /\.mp4$/i.test(file);
+
+    /* 兜底：不支持原生 MP4 录制的环境录出的是 WebM。
+       有 ffmpeg 就转成 H.264 + AAC 的 MP4 并替换原文件；没有就保持原样（绝不猜着改字节）。 */
+    if (!isMp4) {
+      if (!bin) return out;
+      const before = probeFile(bin, file);
+      if (!before || !before.hasVideo || before.bad) {
+        out.broken = true;
+        out.reason = '录制数据不完整，ffmpeg 读不出画面（常见于录制中途程序被关闭或磁盘写满）';
+        return out;
+      }
+      out.width = before.width || 0;
+      out.durationMs = before.durationMs || 0;
+      const base = file.replace(/\.webm$/i, '');
+      const target = base + '.mp4';
+      const tmp = base + '.fix.mp4';
+      try {
+        const r = spawnSync(bin, ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', tmp], {
+          windowsHide: true,
+        });
+        if (r.status === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > 0) {
+          try { fs.unlinkSync(file); } catch (_) {}
+          fs.renameSync(tmp, target);
+          out.file = target;
+          out.mime = 'video/mp4';
+          out.patched = true;
+        } else {
+          try { fs.unlinkSync(tmp); } catch (_) {}
+        }
+      } catch (_) {
+        try { fs.unlinkSync(tmp); } catch (_) {}
+      }
       return out;
     }
+
+    /* 原生 MP4：先确认文件真的读得出画面 */
+    if (!bin) return out;
     const before = probeFile(bin, file);
     if (!before || !before.hasVideo || before.bad) {
       out.broken = true;
@@ -159,24 +197,25 @@ class Recorder {
     out.width = before.width || 0;
     out.durationMs = before.durationMs || 0;
 
-    const tmp = file.replace(/\.webm$/i, '') + '.fix.webm';
+    /* 音频统一成 AAC（MediaRecorder 写进 MP4 的音频是 Opus，Windows 自带播放器不认），
+       视频流原样 copy 不重编码；顺手把索引挪到文件头。 */
+    const audioCodec = (/Stream #[^\n]*Audio:\s*([^\s,]+)/.exec(before.text) || [])[1] || '';
+    const audioArgs = !audioCodec ? [] : audioCodec === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k'];
+    const tmp = file.replace(/\.mp4$/i, '') + '.fix.mp4';
     try {
-      const r = spawnSync(bin, ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0', '-c', 'copy', '-f', 'webm', tmp], {
+      const r = spawnSync(bin, ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0', '-c:v', 'copy'].concat(audioArgs, ['-movflags', '+faststart', '-f', 'mp4', tmp]), {
         windowsHide: true,
         timeout: 120000,
       });
-      if (r.status === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > size * 0.8) {
+      if (r.status === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > size * 0.5) {
         fs.renameSync(tmp, file);
         out.patched = true;
+        out.mime = 'video/mp4';
       } else {
-        try {
-          fs.unlinkSync(tmp);
-        } catch (_) {}
+        try { fs.unlinkSync(tmp); } catch (_) {}
       }
     } catch (_) {
-      try {
-        fs.unlinkSync(tmp);
-      } catch (_) {}
+      try { fs.unlinkSync(tmp); } catch (_) {}
     }
     return out;
   }

@@ -4241,32 +4241,6 @@ function registerIpc() {
 
   ipcMain.handle('rec:list', () => ok({ recordings: recorder.list({ limit: 100 }) }));
 
-  /* ---- 视频压缩 ---- */
-  ipcMain.handle('rec:compressCaps', () => ok(compressor ? compressor.capabilities() : { available: false }));
-  ipcMain.handle('rec:compressPlan', (_e, opts) => {
-    try {
-      return ok(compressor.plan(opts || {}));
-    } catch (e) {
-      return fail(e);
-    }
-  });
-  ipcMain.handle('rec:compressStart', (_e, opts) => {
-    try {
-      const req = opts || {};
-      const jobId = compressor.start(req, (ev) => send('rec:compress', ev));
-      return ok({ jobId });
-    } catch (e) {
-      return Object.assign(fail(e), { code: e.code || '', detail: e.detail || '', searched: e.searched || [] });
-    }
-  });
-  ipcMain.handle('rec:compressCancel', (_e, opts) => {
-    try {
-      const jobId = opts && opts.jobId;
-      return ok({ cancelled: compressor ? compressor.cancel(jobId) : false });
-    } catch (e) {
-      return fail(e);
-    }
-  });
   /* ---- 独立视频压缩（1.16.0：不依赖录屏，可压任意视频） ---- */
   ipcMain.handle('vf:caps', () => ok(compressor ? compressor.capabilities() : { available: false }));
   ipcMain.handle('vf:pick', async () => {

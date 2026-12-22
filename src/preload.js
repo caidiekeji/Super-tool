@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const EVENTS = ['organizer:progress', 'organizer:rollbackProgress', 'dupes:progress', 'pin:through', 'rec:stop', 'rec:cancel', 'rec:tick', 'rec:finished', 'rec:startRequest',
-    'rec:pauseRequest', 'rec:pauseState', 'rec:selectRegion', 'rec:cursor', 'rec:click', 'rec:hudCollapse', 'rec:compress', 'vf:compress', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new', 'clip:state', 'update:state', 'scroll:progress', 'rem:changed', 'rem:show'];
+    'rec:pauseRequest', 'rec:pauseState', 'rec:selectRegion', 'rec:cursor', 'rec:click', 'rec:hudCollapse', 'vf:compress', 'toast', 'board:switch', 'desk:hot', 'overlay:image', 'nav:go', 'clip:new', 'clip:state', 'update:state', 'scroll:progress', 'rem:changed', 'rem:show'];
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
@@ -99,9 +99,6 @@ contextBridge.exposeInMainWorld('api', {
   recRemove: (opts) => ipcRenderer.invoke('rec:remove', opts),
   recReveal: (opts) => ipcRenderer.invoke('rec:reveal', opts),
   recState: () => ipcRenderer.invoke('rec:state'),
-  recCompressCaps: () => ipcRenderer.invoke('rec:compressCaps'),
-  recCompressPlan: (opts) => ipcRenderer.invoke('rec:compressPlan', opts),
-  recCompressStart: (opts) => ipcRenderer.invoke('rec:compressStart', opts),
   vfCaps: () => ipcRenderer.invoke('vf:caps'),
   vfPick: () => ipcRenderer.invoke('vf:pick'),
   vfPlan: (opts) => ipcRenderer.invoke('vf:plan', opts),
