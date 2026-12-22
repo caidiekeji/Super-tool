@@ -37,7 +37,7 @@ function emptyData() {
       recFps: 30,
       recMic: false,
       recSysAudio: false,
-      recFollow: false,
+      recFollow: true,
       recCursorHi: true,
       recCursorStyle: 'ring',
       ffmpegPath: '',

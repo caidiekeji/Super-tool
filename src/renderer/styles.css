@@ -1004,6 +1004,59 @@ mark {
   color: var(--text-3);
 }
 .rec-options .check { min-height: 30px; }
+.rec-field { display: flex; flex-direction: column; gap: var(--sp-1); }
+.rec-field .hint { min-height: 20px; }
+
+/* 鼠标样式可视化选择：卡片里的 canvas 用与录制同一套绘制函数实时播放 */
+.rec-cursor-pick { margin-top: var(--sp-7); }
+.rec-pick-head { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
+.rec-pick-head h2 { flex: none; }
+.rec-pick-head .hint { flex: 1; min-width: 0; }
+.rec-cursor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+.rec-cursor-card {
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-2);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-m);
+  background: var(--surface);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.rec-cursor-card:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+.rec-cursor-card:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
+.rec-cursor-card.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.rec-cursor-card canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 8 / 5;
+  border-radius: var(--r-s);
+  background: var(--paper-150);
+}
+.rec-cursor-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--text);
+}
+.rec-cursor-name svg { width: 14px; height: 14px; flex: none; color: var(--accent); opacity: 0; transition: opacity var(--dur-1) var(--ease); }
+.rec-cursor-card.active .rec-cursor-name svg { opacity: 1; }
+.rec-cursor-desc { margin-top: 2px; font-size: var(--fs-micro); line-height: 1.55; color: var(--text-3); }
+.rec-cursor-card.active .rec-cursor-desc { color: var(--text-2); }
+@media (prefers-reduced-motion: reduce) {
+  .rec-cursor-card, .rec-cursor-name svg { transition: none; }
+}
 
 .rec-banner {
   display: flex;

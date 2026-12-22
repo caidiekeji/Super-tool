@@ -358,19 +358,28 @@
                     <button class="seg-item" data-fps="60">60</button>
                   </div>
                 </div>
-                <div class="rec-row"><span>鼠标样式</span>
-                  <div class="seg" id="recCursorSeg">
-                    <button class="seg-item active" data-cursor="ring">圆环</button>
-                    <button class="seg-item" data-cursor="spot">光斑</button>
-                    <button class="seg-item" data-cursor="arrow">箭头</button>
+                <div class="rec-field">
+                  <div class="rec-row"><span>镜头跟随</span>
+                    <div class="seg" id="recFollowSeg">
+                      <button class="seg-item" data-follow="off">关闭</button>
+                      <button class="seg-item active" data-follow="zoom">点击放大</button>
+                      <button class="seg-item" data-follow="track">持续跟随</button>
+                    </div>
                   </div>
+                  <p class="hint" id="recFollowHint">点击时推近，镜头跟住光标移动，停手约 1 秒后回到全画幅。</p>
                 </div>
                 <label class="check"><input type="checkbox" id="recMic" /> 录制麦克风</label>
                 <label class="check"><input type="checkbox" id="recSysAudio" /> 录制系统声音（Windows）</label>
-                <label class="check"><input type="checkbox" id="recFollow" /> 镜头跟随鼠标（点击时轻微推近）</label>
-                <label class="check"><input type="checkbox" id="recCursorHi" checked /> 画面里标出鼠标位置（白圈 + 点击涟漪）</label>
               </div>
             </div>
+
+            <section class="rec-cursor-pick" aria-labelledby="recCursorTitle">
+              <div class="rec-pick-head">
+                <h2 id="recCursorTitle">鼠标样式</h2>
+                <span class="hint">卡片里的动画就是录出来的样子：光标移动 + 点击回弹与涟漪，点一张即可切换</span>
+              </div>
+              <div class="rec-cursor-grid" id="recCursorGrid" role="radiogroup" aria-label="鼠标样式"></div>
+            </section>
 
             <div class="rec-banner hide" id="recBanner">
               <span class="rec-dot"></span><b id="recClock">00:00</b>

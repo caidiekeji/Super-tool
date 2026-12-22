@@ -227,7 +227,7 @@ function switchView(view) {
   if (view === 'desktop') loadBoards();
   if (view === 'categories') loadCategories();
   if (view === 'shots') loadHistory();
-  if (view === 'record') loadRecordings();
+  if (view === 'record') { loadRecordings(); startCursorPreviews(); }
   if (view === 'compress') loadVideoCompress();
   if (view === 'settings') { loadSettings(); refreshCtxState(); }
   if (view === 'clipboard') loadClipboard();
@@ -2418,73 +2418,320 @@ function pickRecMime(hasAudio) {
 }
 
 /* ---------------- 录屏里的鼠标样式 ----------------
-   三种画法，都按输出宽度等比缩放，录制 4K 也不会糊：
-   ring  细环（默认，最不挡内容）
-   spot  光斑（大范围柔光，像聚光灯）
-   arrow 真箭头（最还原系统指针，汇报视频更自然）
-*/
-function angleOf(cur) {
-  return Number(cur && cur.angle) || 0;
+   6 种光标效果共用同一套绘制函数：录制画面和设置里的预览卡片走的是同一份代码，
+   卡片里看到的就是录出来的。尺寸都按"输出宽度 / 1000"等比缩放，4K 也不糊。
+   思路参考 Screenity（点击高亮 / 光标高亮 / 聚光）、ShareX（点击涟漪）、
+   OpenScreen / Recordly（放大光标 + 点击回弹）。 */
+const REC_CURSORS = [
+  { key: 'none', label: '关闭', desc: '只保留系统指针，不加任何效果' },
+  { key: 'ring', label: '细环', desc: '白色细环 + 蓝色外圈，最不挡内容' },
+  { key: 'spot', label: '光斑', desc: '柔和光圈，鼠标到哪亮到哪' },
+  { key: 'spotlight', label: '聚光', desc: '压暗四周，视线只跟着光标走' },
+  { key: 'arrow', label: '箭头', desc: '放大的指针，演示汇报更醒目' },
+  { key: 'crosshair', label: '准星', desc: '十字准星，演示精确点击' },
+];
+function recCursorStyle() {
+  const k = String((state.config && state.config.recCursorStyle) || 'ring');
+  return REC_CURSORS.some((c) => c.key === k) ? k : 'ring';
+}
+function recFollowMode() {
+  const m = String((state.config && state.config.recFollowMode) || '');
+  if (m === 'off' || m === 'zoom' || m === 'track') return m;
+  return state.config && state.config.recFollow ? 'zoom' : 'off';
 }
 
-function drawCursor(c2d, px, py, outW, angle) {
-  const style = state.config.recCursorStyle || 'ring';
-  const u = outW / 1000; // 统一缩放单位
+function drawPointer(c2d, px, py, k) {
+  c2d.save();
+  c2d.translate(px, py);
+  c2d.scale(k, k);
+  c2d.beginPath();
+  c2d.moveTo(0, 0);
+  c2d.lineTo(0, 17);
+  c2d.lineTo(4.1, 12.9);
+  c2d.lineTo(7.1, 19.4);
+  c2d.lineTo(9.9, 18.1);
+  c2d.lineTo(6.9, 11.7);
+  c2d.lineTo(12.6, 11.4);
+  c2d.closePath();
+  c2d.fillStyle = 'rgba(255,255,255,0.97)';
+  c2d.fill();
+  c2d.lineJoin = 'round';
+  c2d.lineWidth = 1.25;
+  c2d.strokeStyle = 'rgba(12,16,24,0.88)';
+  c2d.stroke();
+  c2d.restore();
+}
+
+/** 聚光：整幅压暗，只留光标周围一个圆形亮区（画在画面之后、涟漪和光标之前） */
+function drawSpotlight(c2d, px, py, cw, ch, unitW) {
+  const r = Math.max(40, 120 * (unitW / 1000));
+  c2d.save();
+  c2d.beginPath();
+  c2d.rect(0, 0, cw, ch);
+  c2d.moveTo(px + r, py);
+  c2d.arc(px, py, r, 0, Math.PI * 2, true);
+  c2d.fillStyle = 'rgba(10,12,18,0.58)';
+  c2d.fill('evenodd');
+  // 亮区外沿做一档羽化，边缘不是硬切
+  const g = c2d.createRadialGradient(px, py, r * 0.7, px, py, r);
+  g.addColorStop(0, 'rgba(10,12,18,0)');
+  g.addColorStop(1, 'rgba(10,12,18,0.58)');
+  c2d.fillStyle = g;
+  c2d.beginPath();
+  c2d.arc(px, py, r, 0, Math.PI * 2);
+  c2d.fill();
+  c2d.beginPath();
+  c2d.arc(px, py, r, 0, Math.PI * 2);
+  c2d.strokeStyle = 'rgba(255,255,255,0.42)';
+  c2d.lineWidth = Math.max(1.4, 2 * (unitW / 1000));
+  c2d.stroke();
+  c2d.restore();
+}
+
+/** 光标样式本体；press 0~1 是点击回弹强度（按下瞬间最大），让点击有"按下去"的手感 */
+function drawCursorFx(c2d, px, py, unitW, style, press) {
+  if (!style || style === 'none') return;
+  const u = unitW / 1000;
+  const bump = Math.max(0, Math.min(1, Number(press) || 0));
   c2d.save();
   if (style === 'spot') {
-    const r = Math.max(18, 70 * u);
+    // 暖黄光晕：浅色界面上白色光晕几乎看不见，暖色在深浅底上都读得出
+    const r = Math.max(20, 82 * u) * (1 - 0.1 * bump);
     const g = c2d.createRadialGradient(px, py, 2, px, py, r);
-    g.addColorStop(0, 'rgba(255,255,255,0.34)');
-    g.addColorStop(0.55, 'rgba(255,255,255,0.12)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
+    g.addColorStop(0, 'rgba(255,214,102,0.46)');
+    g.addColorStop(0.55, 'rgba(255,214,102,0.2)');
+    g.addColorStop(1, 'rgba(255,214,102,0)');
     c2d.fillStyle = g;
     c2d.beginPath();
     c2d.arc(px, py, r, 0, Math.PI * 2);
     c2d.fill();
     c2d.beginPath();
-    c2d.arc(px, py, Math.max(3, 7 * u), 0, Math.PI * 2);
+    c2d.arc(px, py, Math.max(3.2, 8 * u) * (1 - 0.25 * bump), 0, Math.PI * 2);
+    c2d.fillStyle = 'rgba(255,255,255,0.98)';
+    c2d.fill();
+    c2d.lineWidth = Math.max(1.2, 1.6 * u);
+    c2d.strokeStyle = 'rgba(120,86,10,0.55)';
+    c2d.stroke();
+  } else if (style === 'spotlight') {
+    // 亮区由 drawSpotlight 画，这里只补中心点
+    c2d.beginPath();
+    c2d.arc(px, py, Math.max(2.2, 4.2 * u) * (1 - 0.2 * bump), 0, Math.PI * 2);
     c2d.fillStyle = 'rgba(255,255,255,0.95)';
     c2d.fill();
   } else if (style === 'arrow') {
-    const k = Math.max(0.9, 1.9 * u);
-    c2d.translate(px, py);
-    c2d.scale(k, k);
+    drawPointer(c2d, px, py, Math.max(0.95, 2.05 * u) * (1 - 0.16 * bump));
+  } else if (style === 'crosshair') {
+    const r = Math.max(13, 34 * u) * (1 - 0.12 * bump);
+    const gap = r * 0.3;
+    const lw = Math.max(2, 2.6 * u);
+    c2d.lineCap = 'round';
+    const arms = () => {
+      c2d.beginPath();
+      c2d.moveTo(px - r, py); c2d.lineTo(px - gap, py);
+      c2d.moveTo(px + gap, py); c2d.lineTo(px + r, py);
+      c2d.moveTo(px, py - r); c2d.lineTo(px, py + gap);
+      c2d.moveTo(px, py + gap); c2d.lineTo(px, py + r);
+      c2d.stroke();
+    };
+    // 先画深色底描边再盖白线：白底和深底上都清晰
+    c2d.strokeStyle = 'rgba(10,14,22,0.82)';
+    c2d.lineWidth = lw + Math.max(1.6, 2 * u);
+    arms();
+    c2d.strokeStyle = 'rgba(255,255,255,0.98)';
+    c2d.lineWidth = lw;
+    arms();
+    const cr = Math.max(2.4, 3.4 * u);
     c2d.beginPath();
-    c2d.moveTo(0, 0);
-    c2d.lineTo(0, 15);
-    c2d.lineTo(3.6, 11.4);
-    c2d.lineTo(6.2, 17);
-    c2d.lineTo(8.6, 15.9);
-    c2d.lineTo(6.1, 10.4);
-    c2d.lineTo(11, 10.2);
-    c2d.closePath();
-    c2d.fillStyle = 'rgba(255,255,255,0.96)';
+    c2d.arc(px, py, cr, 0, Math.PI * 2);
+    c2d.fillStyle = 'rgba(255,255,255,0.98)';
     c2d.fill();
-    c2d.lineWidth = 1.1;
-    c2d.strokeStyle = 'rgba(12,16,24,0.85)';
+    c2d.lineWidth = Math.max(1.2, 1.5 * u);
+    c2d.strokeStyle = 'rgba(10,14,22,0.82)';
     c2d.stroke();
   } else {
-    const r = Math.max(8, 20 * u);
+    const r = Math.max(7, 20 * u) * (1 - 0.14 * bump);
     c2d.beginPath();
     c2d.arc(px, py, r, 0, Math.PI * 2);
-    c2d.fillStyle = 'rgba(255,255,255,0.10)';
+    c2d.fillStyle = `rgba(255,255,255,${0.10 + 0.10 * bump})`;
     c2d.fill();
     c2d.beginPath();
     c2d.arc(px, py, r, 0, Math.PI * 2);
     c2d.strokeStyle = 'rgba(255,255,255,0.95)';
-    c2d.lineWidth = Math.max(1.6, 2.4 * u);
+    c2d.lineWidth = Math.max(1.5, 2.4 * u);
     c2d.stroke();
     c2d.beginPath();
     c2d.arc(px, py, r + Math.max(2, 4 * u), 0, Math.PI * 2);
-    c2d.strokeStyle = 'rgba(76,141,255,0.55)';
+    c2d.strokeStyle = `rgba(76,141,255,${0.55 + 0.35 * bump})`;
     c2d.lineWidth = Math.max(1.2, 1.6 * u);
     c2d.stroke();
     c2d.beginPath();
-    c2d.arc(px, py, Math.max(2, 3.2 * u), 0, Math.PI * 2);
+    c2d.arc(px, py, Math.max(1.8, 3.2 * u), 0, Math.PI * 2);
     c2d.fillStyle = 'rgba(255,255,255,0.92)';
     c2d.fill();
   }
   c2d.restore();
+}
+
+/** 点击涟漪（620ms 扩散淡出），与光标样式独立绘制 */
+function drawClickFx(c2d, px, py, unitW, ageMs) {
+  const dur = 620;
+  if (ageMs < 0 || ageMs > dur) return;
+  const k = ageMs / dur;
+  const base = Math.max(12, unitW / 36);
+  c2d.save();
+  c2d.beginPath();
+  c2d.arc(px, py, base * (0.5 + k * 1.6), 0, Math.PI * 2);
+  c2d.strokeStyle = `rgba(255,255,255,${0.85 * (1 - k)})`;
+  c2d.lineWidth = Math.max(2, unitW / 380);
+  c2d.stroke();
+  c2d.beginPath();
+  c2d.arc(px, py, base * (0.5 + k * 1.6) + 4, 0, Math.PI * 2);
+  c2d.strokeStyle = `rgba(76,141,255,${0.55 * (1 - k)})`;
+  c2d.lineWidth = Math.max(1.6, unitW / 520);
+  c2d.stroke();
+  c2d.restore();
+}
+
+/* ---------------- 鼠标样式选择器（可视化卡片 + 实时预览） ---------------- */
+const REC_FOLLOW_HINTS = {
+  off: '固定全画幅，镜头不移动。适合录完自己剪，或画面本身很小不需要推近。',
+  zoom: '点击时推近，镜头跟住光标移动，停手约 1 秒后回到全画幅。',
+  track: '光标一动就推近并跟随，停手约 1 秒后回到全画幅。适合全程讲操作的演示。',
+};
+
+let cursorCards = [];
+let cursorPreviewRaf = 0;
+let cursorPreviewLast = 0;
+let previewPal = null;
+let previewPalAt = 0;
+
+function previewPalette() {
+  const now = Date.now();
+  if (previewPal && now - previewPalAt < 1500) return previewPal;
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n, fb) => (cs.getPropertyValue(n) || '').trim() || fb;
+  previewPal = {
+    bg: v('--paper-100', '#f5f3ed'),
+    card: v('--surface', '#ffffff'),
+    line: v('--paper-200', '#e8e5db'),
+    accent: v('--accent', '#33496f'),
+    accentSoft: v('--accent-soft', '#e4e9f2'),
+  };
+  previewPalAt = now;
+  return previewPal;
+}
+
+function paintCursorPreview(card, now) {
+  const ctx = card.ctx;
+  const W = card.cv.width;
+  const H = card.cv.height;
+  const pal = previewPalette();
+  ctx.clearRect(0, 0, W, H);
+  // 画一个假窗口当底：光标效果有参照物，不是悬在纯色上
+  ctx.fillStyle = pal.bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = pal.card;
+  ctx.fillRect(W * 0.08, H * 0.14, W * 0.52, H * 0.72);
+  ctx.fillStyle = pal.line;
+  ctx.fillRect(W * 0.12, H * 0.28, W * 0.3, 5);
+  ctx.fillRect(W * 0.12, H * 0.42, W * 0.4, 5);
+  ctx.fillRect(W * 0.12, H * 0.56, W * 0.24, 5);
+  ctx.fillStyle = pal.accentSoft;
+  ctx.fillRect(W * 0.66, H * 0.2, W * 0.26, H * 0.6);
+  ctx.fillStyle = pal.accent;
+  ctx.fillRect(W * 0.7, H * 0.6, W * 0.18, H * 0.12);
+
+  const unitW = W * 3.1; // 预览里适当放大，卡片大小也能看清形状；录制时按真实输出宽度等比
+  const cyc = 4200;
+  const t = (now % cyc) / cyc;
+  const posAt = (tt) => {
+    const a = tt * Math.PI * 2;
+    return { x: W * (0.5 + 0.27 * Math.sin(a)), y: H * (0.52 + 0.19 * Math.sin(a * 2)) };
+  };
+  const p = posAt(t);
+  let press = 0;
+  const ripples = [];
+  [0.25, 0.75].forEach((ct) => {
+    let d = t - ct;
+    if (d < 0) d += 1;
+    const age = d * cyc;
+    if (age < 170) press = Math.max(press, 1 - age / 170);
+    if (age < 620) ripples.push({ age, at: posAt(ct) });
+  });
+  if (card.key === 'none') {
+    drawPointer(ctx, p.x, p.y, Math.max(0.95, 2.05 * (unitW / 1000)));
+    return;
+  }
+  if (card.key === 'spotlight') drawSpotlight(ctx, p.x, p.y, W, H, unitW);
+  ripples.forEach((r) => drawClickFx(ctx, r.at.x, r.at.y, unitW, r.age));
+  drawCursorFx(ctx, p.x, p.y, unitW, card.key, press);
+}
+
+function cursorPreviewTick(now) {
+  cursorPreviewRaf = 0;
+  if (state.view !== 'record' || document.hidden || !cursorCards.length) return;
+  if (now - cursorPreviewLast >= 33) {
+    cursorPreviewLast = now;
+    const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    // 系统要求减少动效时停在"光标就位、没有点击"的一帧
+    const at = reduce ? 1050 : now;
+    cursorCards.forEach((c) => paintCursorPreview(c, at));
+  }
+  cursorPreviewRaf = requestAnimationFrame(cursorPreviewTick);
+}
+
+function startCursorPreviews() {
+  if (cursorPreviewRaf) return;
+  cursorPreviewLast = 0;
+  cursorPreviewRaf = requestAnimationFrame(cursorPreviewTick);
+}
+
+function selectCursorStyle(key, save) {
+  const k = REC_CURSORS.some((c) => c.key === key) ? key : 'ring';
+  state.config.recCursorStyle = k;
+  state.config.recCursorHi = k !== 'none';
+  cursorCards.forEach((c) => {
+    const on = c.key === k;
+    c.el.classList.toggle('active', on);
+    c.el.setAttribute('aria-checked', on ? 'true' : 'false');
+    c.el.tabIndex = on ? 0 : -1;
+  });
+  if (save) API.setConfig({ recCursorStyle: k, recCursorHi: k !== 'none' });
+  startCursorPreviews();
+}
+
+function renderCursorPicker() {
+  const box = $('#recCursorGrid');
+  if (!box) return;
+  box.innerHTML = REC_CURSORS.map((c) => `<button type="button" class="rec-cursor-card" data-cursor="${c.key}" role="radio" aria-checked="false" tabindex="-1">
+      <canvas width="320" height="200" aria-hidden="true"></canvas>
+      <span class="rec-cursor-name">${esc(c.label)}<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check" /></svg></span>
+      <span class="rec-cursor-desc">${esc(c.desc)}</span>
+    </button>`).join('');
+  cursorCards = $$('.rec-cursor-card', box).map((el) => {
+    const cv = el.querySelector('canvas');
+    return { key: el.dataset.cursor, el, cv, ctx: cv.getContext('2d') };
+  });
+  box.addEventListener('click', (e) => {
+    const el = e.target.closest('.rec-cursor-card');
+    if (!el) return;
+    selectCursorStyle(el.dataset.cursor, true);
+  });
+  box.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    if (!e.target.closest('.rec-cursor-card')) return;
+    const idx = Math.max(0, cursorCards.findIndex((c) => c.key === recCursorStyle()));
+    const next = cursorCards[(idx + (e.key === 'ArrowRight' ? 1 : cursorCards.length - 1)) % cursorCards.length];
+    e.preventDefault();
+    selectCursorStyle(next.key, true);
+    next.el.focus();
+  });
+}
+
+function renderFollowMode() {
+  const mode = recFollowMode();
+  $$('#recFollowSeg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.follow === mode));
+  if ($('#recFollowHint')) $('#recFollowHint').textContent = REC_FOLLOW_HINTS[mode] || REC_FOLLOW_HINTS.off;
 }
 
 /**
@@ -2502,8 +2749,10 @@ function drawCursor(c2d, px, py, outW, angle) {
  */
 async function cropTrack(track, rect, opts) {
   const o = opts || {};
-  const follow = !!o.follow;
-  const highlight = !!o.highlight;
+  const followMode = o.followMode === 'track' || o.followMode === 'zoom' ? o.followMode : 'off';
+  const follow = followMode !== 'off';
+  const style = o.style || 'ring';
+  const highlight = style !== 'none';
   const getCursor = typeof o.getCursor === 'function' ? o.getCursor : () => null;
   const fps = Number(state.config.recFps) || 30;
 
@@ -2584,6 +2833,12 @@ async function cropTrack(track, rect, opts) {
   let curSY = null;
   let curVX = 0;
   let curVY = 0;
+  let lastRawX = null;
+  let lastRawY = null;
+  let cursorMoveAt = 0;
+  let camTX = rx + rw / 2;
+  let camTY = ry + rh / 2;
+  let camTrack = false;
   let groupStart = 0;
   let groupLast = 0;
   let groupClicks = [];
@@ -2649,6 +2904,12 @@ async function cropTrack(track, rect, opts) {
           if (Math.abs(curSY - cur.y) < 0.4 && Math.abs(curVY) < 1.5) { curSY = cur.y; curVY = 0; }
         }
         drawCur = { x: curSX, y: curSY, angle: cur.angle };
+        // "光标正在动"的时间戳：持续跟随模式靠它判断什么时候推近、什么时候回落
+        if (lastRawX === null || Math.hypot(cur.x - lastRawX, cur.y - lastRawY) > 2.5) {
+          lastRawX = cur.x;
+          lastRawY = cur.y;
+          cursorMoveAt = now;
+        }
       }
 
       // 只认落在录制区域里的点击；开录前 2.5 秒保持全画幅（OpenScreen 的起手留白）
@@ -2656,25 +2917,35 @@ async function cropTrack(track, rect, opts) {
         now - c.t >= 0 && now - c.t < 120 &&
         c.x >= rx && c.x <= rx + rw && c.y >= ry && c.y <= ry + rh
       ));
-      if (follow && now - startedAt > 2500 && fresh.length) {
-        if (!groupStart || now - groupLast > 1400) {
-          groupStart = now;
-          groupClicks = [];
-        }
-        fresh.forEach((c) => {
-          if (!groupClicks.some((g) => Math.abs(g.t - c.t) < 1 && g.x === c.x && g.y === c.y)) {
-            groupClicks.push(c);
+      if (fresh.length) {
+        cursorMoveAt = now;
+        if (followMode === 'zoom' && now - startedAt > 2500) {
+          if (!groupStart || now - groupLast > 1400) {
+            groupStart = now;
+            groupClicks = [];
           }
-        });
-        if (groupClicks.length > 32) groupClicks = groupClicks.slice(-32);
-        groupLast = now;
-        const b = boundsOf(groupClicks);
-        zoomLevel = pickZoom(b.w, b.h);
-        groupCX = b.cx;
-        groupCY = b.cy;
-        zoomUntil = now + 900;
+          fresh.forEach((c) => {
+            if (!groupClicks.some((g) => Math.abs(g.t - c.t) < 1 && g.x === c.x && g.y === c.y)) {
+              groupClicks.push(c);
+            }
+          });
+          if (groupClicks.length > 32) groupClicks = groupClicks.slice(-32);
+          groupLast = now;
+          const b = boundsOf(groupClicks);
+          zoomLevel = pickZoom(b.w, b.h);
+          groupCX = b.cx;
+          groupCY = b.cy;
+          zoomUntil = now + 1300;
+        }
       }
-      zoomTarget = follow && now < zoomUntil ? zoomLevel : 1;
+      if (followMode === 'track') {
+        // 持续跟随：光标一动就推近并跟着走，停手约 1.2 秒后回落
+        const hold = zoom > 1.02 ? 1200 : 700;
+        const active = now - startedAt > 1500 && cursorMoveAt > 0 && now - cursorMoveAt < hold;
+        zoomTarget = active ? Math.min(1.5, maxZoom) : 1;
+      } else {
+        zoomTarget = follow && now < zoomUntil ? zoomLevel : 1;
+      }
 
       // 弹簧：比线性插值更像 Recordly/OpenScreen 的镜头，且与帧率无关
       const zK = 170;
@@ -2690,18 +2961,31 @@ async function cropTrack(track, rect, opts) {
       const viewW = rw / zoom;
       const viewH = rh / zoom;
 
-      // 推近后以点击簇为主、光标为辅，镜头既跟手又不会离开刚点的位置
-      let tx = rx + rw / 2;
-      let ty = ry + rh / 2;
+      // 镜头目标：推近后光标在画面中央 76% 的"舒适区"里时镜头不动（死区），
+      // 光标快碰到边缘才平滑跟过去——比光标一动镜头就抖更稳，也和 OpenScreen / Screen Studio 的跟拍思路一致
       if (follow && zoom > 1.01 && drawCur) {
-        // 以"点击簇"为锚、光标做少量牵引：点完立刻甩鼠标时，镜头不会被带离刚点的位置
-        tx = groupCX * 0.72 + drawCur.x * 0.28;
-        ty = groupCY * 0.72 + drawCur.y * 0.28;
+        if (!camTrack) {
+          camTX = followMode === 'zoom' && groupCX ? groupCX * 0.55 + drawCur.x * 0.45 : drawCur.x;
+          camTY = followMode === 'zoom' && groupCY ? groupCY * 0.55 + drawCur.y * 0.45 : drawCur.y;
+          camTrack = true;
+        }
+        const dzx = viewW * 0.12;
+        const dzy = viewH * 0.12;
+        if (drawCur.x > camTX + dzx) camTX = drawCur.x - dzx;
+        else if (drawCur.x < camTX - dzx) camTX = drawCur.x + dzx;
+        if (drawCur.y > camTY + dzy) camTY = drawCur.y - dzy;
+        else if (drawCur.y < camTY - dzy) camTY = drawCur.y + dzy;
+        camTX = Math.max(rx + viewW / 2, Math.min(rx + rw - viewW / 2, camTX));
+        camTY = Math.max(ry + viewH / 2, Math.min(ry + rh - viewH / 2, camTY));
+      } else {
+        camTX = rx + rw / 2;
+        camTY = ry + rh / 2;
+        camTrack = false;
       }
-      const cK = 210;
-      const cD = 30;
-      camVX += (-cK * (camX - tx) - cD * camVX) * dt;
-      camVY += (-cK * (camY - ty) - cD * camVY) * dt;
+      const cK = 170;
+      const cD = 28;
+      camVX += (-cK * (camX - camTX) - cD * camVX) * dt;
+      camVY += (-cK * (camY - camTY) - cD * camVY) * dt;
       camX += camVX * dt;
       camY += camVY * dt;
 
@@ -2722,33 +3006,23 @@ async function cropTrack(track, rect, opts) {
       const mapX = (px) => ((px - sx) * outW) / viewW;
       const mapY = (py) => ((py - sy) * outH) / viewH;
 
+      // 点击回弹强度：最近 170ms 内有按下，光标就"按下去"一点
+      let press = 0;
       clicks.forEach((c) => {
         const age = now - c.t;
-        if (age < 0 || age > 620) return;
-        const k = age / 620;
-        const px = mapX(c.x);
-        const py = mapY(c.y);
-        if (px < -80 || py < -80 || px > outW + 80 || py > outH + 80) return;
-        const base = Math.max(14, outW / 40);
-        c2d.save();
-        c2d.beginPath();
-        c2d.arc(px, py, base * (0.5 + k * 1.6), 0, Math.PI * 2);
-        c2d.strokeStyle = `rgba(255,255,255,${0.85 * (1 - k)})`;
-        c2d.lineWidth = Math.max(2, outW / 400);
-        c2d.stroke();
-        c2d.beginPath();
-        c2d.arc(px, py, base * (0.5 + k * 1.6) + 4, 0, Math.PI * 2);
-        c2d.strokeStyle = `rgba(59,130,246,${0.5 * (1 - k)})`;
-        c2d.stroke();
-        c2d.restore();
+        if (age >= 0 && age < 170) press = Math.max(press, 1 - age / 170);
       });
 
-      if (highlight && cur) {
-        // 高亮圈必须贴住真实光标（系统光标还在画面里），平滑只用于镜头
-        const px = mapX(cur.x);
-        const py = mapY(cur.y);
-        if (px >= -80 && py >= -80 && px <= outW + 80 && py <= outH + 80) {
-          drawCursor(c2d, px, py, outW, angleOf(cur));
+      if (highlight) {
+        clicks.forEach((c) => drawClickFx(c2d, mapX(c.x), mapY(c.y), outW, now - c.t));
+        if (cur) {
+          // 高亮必须贴住真实光标（系统光标还在画面里），平滑只用于镜头
+          const px = mapX(cur.x);
+          const py = mapY(cur.y);
+          if (px >= -80 && py >= -80 && px <= outW + 80 && py <= outH + 80) {
+            if (style === 'spotlight') drawSpotlight(c2d, px, py, outW, outH, outW);
+            drawCursorFx(c2d, px, py, outW, style, press);
+          }
         }
       }
     } catch (e) {
@@ -2837,8 +3111,10 @@ async function beginRecording(mode, rect) {
   const srcTrack = displayStream.getVideoTracks()[0];
   const settings = srcTrack.getSettings ? srcTrack.getSettings() : {};
   let outTrack = srcTrack;
-  const needFollow = !!state.config.recFollow;
-  const needHighlight = !!state.config.recCursorHi;
+  const followMode = recFollowMode();
+  const cursorStyle = recCursorStyle();
+  const needFollow = followMode !== 'off';
+  const needHighlight = cursorStyle !== 'none';
   const cropRect = rect || (needFollow || needHighlight ? { nx: 0, ny: 0, nw: 1, nh: 1 } : null);
   let croppedW = 0;
   let croppedH = 0;
@@ -2846,8 +3122,8 @@ async function beginRecording(mode, rect) {
   const outH = rect ? Math.round(rect.nh * (settings.height || 0)) : settings.height || 0;
   if (cropRect) {
     const cropped = await cropTrack(srcTrack, cropRect, {
-      follow: needFollow,
-      highlight: needHighlight,
+      followMode,
+      style: cursorStyle,
       width: outW,
       height: outH,
       getCursor: (w, h) => {
@@ -3066,27 +3342,19 @@ if ($('#recFull')) {
     state.config.recSysAudio = e.target.checked;
     await API.setConfig({ recSysAudio: e.target.checked });
   });
-  if ($('#recFollow')) {
-    $('#recFollow').addEventListener('change', async (e) => {
-      state.config.recFollow = e.target.checked;
-      await API.setConfig({ recFollow: e.target.checked });
-      toast(e.target.checked ? '区域录制将跟随鼠标移动取景' : '区域录制固定取景', 'info');
-    });
-  }
-  if ($('#recCursorSeg')) {
-    $$('#recCursorSeg .seg-item').forEach((b) =>
-      b.addEventListener('click', async () => {
-        $$('#recCursorSeg .seg-item').forEach((x) => x.classList.toggle('active', x === b));
-        state.config.recCursorStyle = b.dataset.cursor;
-        await API.setConfig({ recCursorStyle: b.dataset.cursor });
-        toast('鼠标样式：' + b.textContent, 'ok');
-      })
-    );
-  }
-  if ($('#recCursorHi')) {
-    $('#recCursorHi').addEventListener('change', async (e) => {
-      state.config.recCursorHi = e.target.checked;
-      await API.setConfig({ recCursorHi: e.target.checked });
+  renderCursorPicker();
+  selectCursorStyle(recCursorStyle(), false);
+  renderFollowMode();
+  if ($('#recFollowSeg')) {
+    $('#recFollowSeg').addEventListener('click', async (e) => {
+      const b = e.target.closest('.seg-item');
+      if (!b || !b.dataset.follow) return;
+      const mode = b.dataset.follow;
+      state.config.recFollowMode = mode;
+      state.config.recFollow = mode !== 'off';
+      renderFollowMode();
+      await API.setConfig({ recFollowMode: mode, recFollow: mode !== 'off' });
+      toast('镜头跟随：' + b.textContent, 'ok');
     });
   }
   $('#recList').addEventListener('click', async (e) => {
@@ -3460,12 +3728,14 @@ async function init() {
     $$('#closeSeg .seg-item').forEach((b) => b.classList.toggle('active', (state.config.closeToTray !== false) === (b.dataset.close === 'tray')));
     if ($('#recMic')) $('#recMic').checked = !!state.config.recMic;
     if ($('#recSysAudio')) $('#recSysAudio').checked = !!state.config.recSysAudio;
-    if ($('#recFollow')) $('#recFollow').checked = !!state.config.recFollow;
-    if ($('#recCursorHi')) $('#recCursorHi').checked = state.config.recCursorHi !== false;
-    if ($('#recCursorSeg')) {
-      const st = state.config.recCursorStyle || 'ring';
-      $$('#recCursorSeg .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.cursor === st));
+    // 旧版用 recCursorHi 开关控制光标高亮：关过的用户迁移为「关闭」样式，避免升级后又被描上圈
+    if (state.config.recCursorHi === false && state.config.recCursorStyle !== 'none') {
+      state.config.recCursorStyle = 'none';
+      API.setConfig({ recCursorStyle: 'none' });
     }
+    selectCursorStyle(recCursorStyle(), false);
+    renderFollowMode();
+    if (document.querySelector('#view-record.active')) startCursorPreviews();
     $$('#recFpsSeg .seg-item').forEach((b) => b.classList.toggle('active', Number(b.dataset.fps) === (Number(state.config.recFps) || 30)));
     state.rules = Array.isArray(state.config.rules) && state.config.rules.length ? state.config.rules : (await API.rulesDefaults()).rules;
     renderStats();
