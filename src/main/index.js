@@ -575,7 +575,7 @@ const capHost = {
     return this.ensure().catch(() => false);
   },
 
-  async capture(px, py, pw, ph, out) {
+  async capture(px, py, pw, ph, out, raw) {
     if (!(await this.ensure())) throw new Error('no host');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -597,7 +597,7 @@ const capHost = {
         },
       };
       try {
-        this.child.stdin.write(`${px} ${py} ${pw} ${ph} ${out}\n`);
+        this.child.stdin.write(`${raw ? 'RAW ' : ''}${px} ${py} ${pw} ${ph} ${out}\n`);
       } catch (e) {
         clearTimeout(timer);
         this.pending = null;
@@ -669,6 +669,33 @@ async function captureRectToFile(display, rect, out) {
     return crop;
   } catch (_) {
     return false;
+  }
+}
+
+/**
+ * 滚动截图专用：向常驻宿主要一帧 BGRA 原始位图（不出 PNG、不回读解码）。
+ * 任何异常/尺寸不符返回 null，由调用方回退到 PNG 路径，绝不让滚动截图因此失败。
+ */
+async function captureRectRaw(display, rect, outRaw) {
+  if (process.platform !== 'win32') return null;
+  const x = Math.max(0, Math.round(rect.x));
+  const y = Math.max(0, Math.round(rect.y));
+  const w = Math.max(2, Math.round(rect.w));
+  const h = Math.max(2, Math.round(rect.h));
+  try {
+    await capHost.capture(x, y, w, h, outRaw, true);
+    const st = fs.statSync(outRaw);
+    if (st.size !== w * h * 4) return null;
+    const bytes = await fsp.readFile(outRaw);
+    try {
+      fs.unlinkSync(outRaw);
+    } catch (_) {}
+    return { bytes, width: w, height: h };
+  } catch (_) {
+    try {
+      fs.unlinkSync(outRaw);
+    } catch (_2) {}
+    return null;
   }
 }
 
@@ -986,8 +1013,8 @@ function unregisterScrollKeys() {
 
 function createScrollHud(display, selCss) {
   const wa = display.workArea || { x: display.bounds.x, y: display.bounds.y, width: display.size.width, height: display.size.height };
-  const width = 438;
-  const height = 58;
+  const width = 560;
+  const height = 64;
   const gap = 20;
   // 尽量把 HUD 放在选区外，减少“内容保护不可用时 HUD 被拼进长图”的概率
   const candidates = [
@@ -1036,11 +1063,21 @@ function createScrollHud(display, selCss) {
   });
 }
 
-function scrollProgress(frames, height, hint) {
+function scrollProgress(frames, height, hint, screens) {
   if (!scrollHud || scrollHud.isDestroyed()) return;
   try {
-    scrollHud.webContents.send('scroll:progress', { frames, height, hint: hint || '' });
+    scrollHud.webContents.send('scroll:progress', { frames, height, hint: hint || '', screens: screens || 0 });
   } catch (_) {}
+}
+
+/**
+ * 截图页 / 命令面板的「滚动截图」入口：打开覆盖层并进入滚动模式，
+ * 框选（或点选窗口）后由覆盖层直接调 scroll:start 接管，不经过普通截图动作。
+ */
+function startScrollPick() {
+  if (scrollSession) return { ok: false, error: 'SCROLL_IN_PROGRESS' };
+  openOverlay('scroll').catch(() => {});
+  return ok({});
 }
 
 async function startScrollCapture(payload) {
@@ -1077,8 +1114,12 @@ async function startScrollCapture(payload) {
     session = new ScrollSession({
       rect: { x, y, w, h },
       dir,
-      capture: (out) => captureRectToFile(d, { x, y, w, h }, out),
-      onProgress: (frames, height, hint) => scrollProgress(frames, height, hint),
+      capture: async (out) => {
+        const raw = await captureRectRaw(d, { x, y, w, h }, out + '.bgra');
+        if (raw) return raw;
+        return captureRectToFile(d, { x, y, w, h }, out);
+      },
+      onProgress: (frames, height, hint, screens) => scrollProgress(frames, height, hint, screens),
       onError: (e) => failScroll(e),
     });
   } catch (e) {
@@ -2401,9 +2442,30 @@ function tryRegister(accel, handler) {
   }
 }
 
+/**
+ * 同一颗录屏热键做「开始 / 停止」切换：
+ *  - 录制中 → 停止并保存（原 Alt+R 行为）
+ *  - 3 秒倒计时中 → 取消倒计时（不必挪鼠标去点取消）
+ *  - 空闲 → 静默发起整屏录制倒计时（窗口保持隐藏，不把工作台录进去）
+ * 截图覆盖层/滚动截图进行中时不抢热键，避免录进遮罩或抢走 Esc/确认键。
+ */
+function toggleRecordingByHotkey() {
+  if (recSession) {
+    stopRecording();
+    return;
+  }
+  if (countdownWin && !countdownWin.isDestroyed()) {
+    cancelRecCountdown({ restore: true });
+    return;
+  }
+  if (scrollSession) return;
+  if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) return;
+  requestRecording('full', { silent: true });
+}
+
 function applyHotkeys() {
   const h = hotkeySet();
-  const handlers = { capture: () => startRegionCapture(), pin: () => togglePinClickThrough(), stopRec: () => stopRecording() };
+  const handlers = { capture: () => startRegionCapture(), pin: () => togglePinClickThrough(), stopRec: () => toggleRecordingByHotkey() };
   const old = global.__hotkeyAccels || [];
   old.forEach((a) => {
     try {
@@ -3649,6 +3711,14 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle('shot:scrollPick', () => {
+    try {
+      return startScrollPick();
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
   ipcMain.handle('shot:windows', async () => {
     try {
       return ok({ windows: await listWindowSources() });
@@ -4350,7 +4420,7 @@ function registerIpc() {
     const hkStatus = hotkeyStatus();
     out.boot = bootPhases ? Object.assign({}, bootPhases) : null;
     out.hotkeys = ['capture', 'stopRec', 'pin'].map((k) => ({
-      name: { capture: '区域截图', stopRec: '停止录制', pin: '钉图穿透' }[k],
+      name: { capture: '区域截图', stopRec: '开始/停止录制', pin: '钉图穿透' }[k],
       accel: hkStatus[k].accel,
       requested: hkStatus[k].requested,
       registered: !!hkStatus[k].ok,

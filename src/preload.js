@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('api', {
   search: (query, limit) => ipcRenderer.invoke('search:query', { query, limit }),
 
   shotRegion: () => ipcRenderer.invoke('shot:region'),
+  shotScroll: () => ipcRenderer.invoke('shot:scrollPick'),
   shotFullscreen: () => ipcRenderer.invoke('shot:fullscreen'),
   shotWindows: () => ipcRenderer.invoke('shot:windows'),
   shotCaptureWindow: (id) => ipcRenderer.invoke('shot:captureWindow', id),

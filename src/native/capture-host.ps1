@@ -33,19 +33,52 @@ while ($true) {
   if ($line -eq 'QUIT') { break }
   try {
     $p = $line -split '\s+'
-    if ($p.Count -lt 5) { throw "bad args: $line" }
-    $x = [int]$p[0]
-    $y = [int]$p[1]
-    $w = [int]$p[2]
-    $h = [int]$p[3]
-    $out = $p[4]
+    $raw = $false
+    if ($p[0] -eq 'RAW') {
+      # 滚动截图逐帧取图：直接回 BGRA 原始字节，省掉每帧 PNG 编码 + Node 端解码，帧更密、更跟手
+      if ($p.Count -lt 6) { throw "bad args: $line" }
+      $raw = $true
+      $x = [int]$p[1]
+      $y = [int]$p[2]
+      $w = [int]$p[3]
+      $h = [int]$p[4]
+      $out = $p[5]
+    } else {
+      if ($p.Count -lt 5) { throw "bad args: $line" }
+      $x = [int]$p[0]
+      $y = [int]$p[1]
+      $w = [int]$p[2]
+      $h = [int]$p[3]
+      $out = $p[4]
+    }
     if ($w -lt 2 -or $h -lt 2) { throw "bad size $w x $h" }
     $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)), [System.Drawing.CopyPixelOperation]::SourceCopy)
     $g.Dispose()
-    $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Dispose()
+    if ($raw) {
+      $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
+      $bd = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+      try {
+        $bytes = New-Object byte[] ($w * $h * 4)
+        $stride = $bd.Stride
+        if ($stride -eq ($w * 4)) {
+          [System.Runtime.InteropServices.Marshal]::Copy($bd.Scan0, $bytes, 0, $bytes.Length)
+        } else {
+          for ($row = 0; $row -lt $h; $row++) {
+            $rowPtr = [IntPtr]($bd.Scan0.ToInt64() + $row * $stride)
+            [System.Runtime.InteropServices.Marshal]::Copy($rowPtr, $bytes, $row * $w * 4, $w * 4)
+          }
+        }
+        [System.IO.File]::WriteAllBytes($out, $bytes)
+      } finally {
+        $bmp.UnlockBits($bd)
+        $bmp.Dispose()
+      }
+    } else {
+      $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+      $bmp.Dispose()
+    }
     [Console]::Out.WriteLine("OK $w $h")
   } catch {
     $msg = $_.Exception.Message -replace "[\r\n]+", ' '

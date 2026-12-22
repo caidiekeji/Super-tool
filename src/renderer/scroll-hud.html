@@ -8,7 +8,7 @@
   body { font: 12px/1.4 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; color: #e8eefc; }
   .bar {
     display: flex; align-items: center; gap: 10px;
-    height: 46px; padding: 0 10px 0 14px; box-sizing: border-box;
+    height: 52px; padding: 0 10px 0 14px; box-sizing: border-box;
     background: rgba(22, 27, 38, .94);
     border: 1px solid rgba(255,255,255,.12);
     border-radius: 12px;
@@ -16,9 +16,13 @@
     backdrop-filter: blur(10px);
   }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: #4c6bf5; box-shadow: 0 0 0 4px rgba(76,107,245,.18); flex: none; }
-  .title { font-weight: 600; white-space: nowrap; }
-  .hint { color: #93a1bd; white-space: nowrap; max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
-  .count { color: #b9c6e0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .title { font-weight: 600; white-space: nowrap; flex: none; }
+  .hint {
+    color: #93a1bd; flex: 1; min-width: 0;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; line-height: 1.3; max-height: 32px;
+  }
+  .count { color: #b9c6e0; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
   button {
     height: 28px; padding: 0 12px; border-radius: 7px; border: 0; cursor: pointer;
     font: inherit; color: #dbe6ff; background: rgba(255,255,255,.10);
@@ -34,8 +38,8 @@
   <div class="bar drag">
     <span class="dot"></span>
     <span class="title">滚动截图</span>
-    <span class="hint" id="hint">用滚轮向下滚动，完成后点“完成”</span>
-    <span class="count" id="count">1 屏</span>
+    <span class="hint" id="hint">在选区内向下滚动，自动拼长图；完成后点“完成”或按 Ctrl+Enter</span>
+    <span class="count" id="count">1.0 屏</span>
     <button id="done" class="no-drag">完成</button>
     <button id="cancel" class="no-drag">取消</button>
   </div>
@@ -50,7 +54,7 @@
   });
   window.api.on('scroll:progress', (p) => {
     if (!p) return;
-    if (p.frames) count.textContent = p.frames + ' 屏';
+    if (p.screens) count.textContent = Number(p.screens).toFixed(1) + ' 屏';
     if (p.hint) hint.textContent = p.hint;
   });
 </script>

@@ -172,6 +172,36 @@ function findOffset(prev, next, w, h, opts = {}) {
   return best;
 }
 
+/**
+ * 判断当前帧是否在「向上回滚」：向上滚 d 行后，上一帧的 [top, top+strip) 会原样出现在
+ * 当前帧的 [top+d, top+d+strip)。用行签名做一次便宜的对角线扫描，命中就安静忽略这帧，
+ * 避免往回滚一下就被记成"没接上"并弹警告。
+ */
+function isScrolledUp(prevSig, nextSig, topFixed, bottomFixed) {
+  if (!prevSig || !nextSig) return false;
+  if (prevSig.rows !== nextSig.rows || prevSig.buckets !== nextSig.buckets) return false;
+  const h = nextSig.rows;
+  const top = Math.max(0, Math.round(topFixed || 0));
+  const bottom = Math.max(0, Math.round(bottomFixed || 0));
+  const content = h - top - bottom;
+  if (content < 32) return false;
+  const strip = Math.max(8, Math.min(56, Math.round(content * 0.07)));
+  const minRows = Math.max(3, Math.floor(strip / 5));
+  for (let d = 6; d <= content - strip; d += 2) {
+    let total = 0;
+    let rows = 0;
+    for (let y = 0; y < strip; y += 1) {
+      const py = top + y;
+      const ny = top + d + y;
+      if (prevSig.hi[py] - prevSig.lo[py] < 8 || nextSig.hi[ny] - nextSig.lo[ny] < 8) continue;
+      total += rowDiff(prevSig, nextSig, py, ny, nextSig.buckets);
+      rows += 1;
+    }
+    if (rows >= minRows && total / rows <= 12) return true;
+  }
+  return false;
+}
+
 /* ------------------------------------------------------------ 主匹配 */
 
 /**
@@ -382,6 +412,7 @@ class Stitcher {
 module.exports = {
   findOffset,
   findOverlap,
+  isScrolledUp,
   Stitcher,
   rowSignature,
   rowDiff,

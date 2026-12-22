@@ -400,7 +400,8 @@
     <script>
       const params = new URLSearchParams(location.search);
       const imgPath = params.get('img');
-      const mode = params.get('mode') === 'select' ? 'select' : 'capture';
+      const qMode = params.get('mode');
+      const mode = qMode === 'select' ? 'select' : qMode === 'scroll' ? 'scroll' : 'capture'; // scroll：框选后直接进入滚动拼接
 
       // 抓屏来源自检：物理像素直取时这里会显示真实像素，便于核对"抓到的到底是不是这块屏"
       const capInfo = document.getElementById('capInfo');
@@ -1223,6 +1224,8 @@
             placeSizeTip();
           }
           render();
+          // 滚动模式：框中即开录，少点一次工具栏按钮
+          if (mode === 'scroll' && state.sel && state.sel.w >= 40 && state.sel.h >= 30) startScroll();
         } else if (d.kind === 'anno') {
           commitAnno();
         } else if (d.kind === 'annoMove') {
@@ -1505,10 +1508,11 @@
         placeToolbar();
         placeSizeTip();
         render();
+        if (mode === 'scroll') startScroll();
       }
 
       async function loadWindowRects() {
-        if (mode !== 'capture' && mode !== 'select') return;
+        if (mode !== 'capture' && mode !== 'select' && mode !== 'scroll') return;
         if (!window.api || !window.api.overlayWindows) return;
         try {
           const r = await window.api.overlayWindows();
@@ -1519,14 +1523,18 @@
         if (winRects.length && !state.sel) {
           hint.textContent = mode === 'select'
             ? '点击窗口选中 · 拖动框选录制区域 · , / . 回看 · Enter 确认'
-            : '点击窗口选中 · 拖动框选区域 · , / . 回看 · Enter 完成';
+            : mode === 'scroll'
+              ? '拖动框选要滚动截图的区域，松开即开始 · 点击窗口可整窗滚动 · Esc 取消'
+              : '点击窗口选中 · 拖动框选区域 · , / . 回看 · Enter 完成';
         }
       }
 
+      let scrollStarting = false;
       async function startScroll() {
-        if (!state.sel || mode !== 'capture' || shotFailed) return;
+        if (!state.sel || (mode !== 'capture' && mode !== 'scroll') || shotFailed || scrollStarting) return;
         const sel = state.sel;
         if (sel.w < 40 || sel.h < 30) return;
+        scrollStarting = true;
         closeTextInput();
         hideCtxMenu();
         hideLoupe();
@@ -1541,8 +1549,14 @@
               nh: sel.h / window.innerHeight,
             },
           });
-          if (r && r.ok === false) hint.textContent = '滚动截图启动失败：' + (r.error || '未知错误');
+          if (r && r.ok === false) {
+            scrollStarting = false;
+            hint.style.display = 'block';
+            hint.textContent = '滚动截图启动失败：' + (r.error || '未知错误');
+          }
         } catch (e) {
+          scrollStarting = false;
+          hint.style.display = 'block';
           hint.textContent = '滚动截图启动失败：' + ((e && e.message) || e);
         }
       }
@@ -1799,6 +1813,8 @@
         if (e.key === 'Enter') {
           if (mode === 'select') {
             if (state.sel) act('select');
+          } else if (mode === 'scroll') {
+            if (state.sel) startScroll();
           } else if (state.sel) act('done');
           return;
         }
@@ -1810,20 +1826,20 @@
           }
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't' && mode === 'capture') {
           if (state.sel) runOcrPanel();
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && mode === 'capture') {
           if (state.sel) act('save');
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && mode === 'capture') {
           if (state.sel) act('done');
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
-          if (state.sel && mode !== 'select') recordSel();
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r' && mode === 'capture') {
+          if (state.sel) recordSel();
           return;
         }
         const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -1836,6 +1852,7 @@
           placeSizeTip();
           return;
         }
+        if (mode !== 'capture') return;
         const map = { r: 'rect', e: 'ellipse', a: 'arrow', p: 'pen', m: 'mosaic', t: 'text', n: 'num' };
         const key = e.key.toLowerCase();
         if (map[key] && !e.ctrlKey && !e.metaKey) {
@@ -1901,7 +1918,9 @@
           placeSizeTip();
           hint.textContent = mode === 'select'
             ? '点击窗口选中 · 拖动框选录制区域 · Enter 确认 · Esc 取消'
-            : '点击窗口选中 · 拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消';
+            : mode === 'scroll'
+              ? '拖动框选要滚动截图的区域，松开即开始 · 点击窗口可整窗滚动 · Esc 取消'
+              : '点击窗口选中 · 拖动框选区域 · Enter 完成 · Ctrl+R 录这段区域 · Esc 取消';
           hint.style.display = 'block';
           loadWindowRects();
           const err = document.getElementById('shotErr');
@@ -1958,6 +1977,8 @@
         if (mode === 'select') {
           hint.textContent = '拖动框选录制区域 · Enter 确认 · Esc 取消';
           toolbar.querySelectorAll('[data-tool]').forEach((b) => (b.style.display = 'none'));
+        } else if (mode === 'scroll') {
+          hint.textContent = '拖动框选要滚动截图的区域，松开即开始 · Esc 取消';
         }
         fitCanvas();
         updateUndoState();

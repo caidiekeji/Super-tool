@@ -2,12 +2,12 @@
 const fs = require('fs');
 const path = require('path');
 const { nativeImage } = require('electron');
-const { findOverlap, Stitcher, rowSignature, rowDiff } = require('./scroll-stitch');
+const { findOverlap, isScrolledUp, Stitcher, rowSignature, rowDiff } = require('./scroll-stitch');
 
 const MAX_FRAMES = 90;
 const MAX_HEIGHT = 20000;
-const INTERVAL = 380;
-const INTERVAL_FAST = 140;
+const INTERVAL = 360;
+const INTERVAL_FAST = 120;
 const MATCH_THRESHOLD = 14;
 
 function meanLuma(buf) {
@@ -48,6 +48,7 @@ class ScrollSession {
     this.skew = 0;
     this.warned = false;
     this.lastAdded = 0;
+    this.upHintAt = 0;
     this.prevSig = null;
     this.pending = null; // 首帧先压着：等算出吸顶/固定底栏，裁掉这两条再入图
     this.staticTop = 0;
@@ -75,8 +76,9 @@ class ScrollSession {
       this.timer = null;
       await this.tick();
       if (this.stopped || this.finished) return;
-      // 一帧里滚了超过 20% 屏高说明用户在快速滚，缩短间隔；抓帧本身慢就放宽，别让主线程排满
-      const fast = this.lastAdded > (this.height - this.staticTop - this.staticBottom) * 0.2;
+      // 只要上一帧确实拼进了新内容就切到高频抓帧：滚轮一下能翻几百像素，等 360ms 往往已经错过衔接处；
+      // 停手后 lastAdded 归零自动回到省电间隔。抓帧本身慢（非 Windows 回退路径）就放宽，别让主线程排满
+      const fast = this.lastAdded > 0;
       const delay = Math.max(fast ? INTERVAL_FAST : INTERVAL, Math.min(600, this.lastWork * 0.8));
       this._schedule(delay);
     }, delay);
@@ -98,23 +100,33 @@ class ScrollSession {
         return;
       }
       this.failures = 0;
-      // 抓屏回调可能直接返回 nativeImage（内存位图），也可能只写了个 PNG 落盘；
-      // 前者省掉 PNG 编解码，后者保持对旧抓屏宿主的兼容
-      let img = got && typeof got === 'object' && typeof got.getSize === 'function' ? got : null;
-      if (!img) {
-        if (!fs.existsSync(file)) {
-          this.failures += 1;
-          if (this.failures >= 3) this._fail(new Error('滚动过程中连续抓屏失败'));
-          return;
+      // 抓屏回调可能返回三种东西：
+      //   1) { bytes, width, height }：Windows 原生宿主直出的 BGRA 位图（省掉 PNG 编解码，最快）
+      //   2) nativeImage：内存位图（非 Windows 的 desktopCapturer 回退）
+      //   3) true/false：旧抓屏宿主写 PNG 落盘
+      let buf = null;
+      let size = null;
+      if (got && typeof got === 'object' && got.bytes && got.width > 0 && got.height > 0) {
+        size = { width: got.width | 0, height: got.height | 0 };
+        buf = got.bytes;
+        if (!buf || buf.length < size.width * size.height * 4) throw new Error('帧数据不完整');
+      } else {
+        let img = got && typeof got === 'object' && typeof got.getSize === 'function' ? got : null;
+        if (!img) {
+          if (!fs.existsSync(file)) {
+            this.failures += 1;
+            if (this.failures >= 3) this._fail(new Error('滚动过程中连续抓屏失败'));
+            return;
+          }
+          img = nativeImage.createFromPath(file);
+          try {
+            fs.unlinkSync(file);
+          } catch (_) {}
         }
-        img = nativeImage.createFromPath(file);
-        try {
-          fs.unlinkSync(file);
-        } catch (_) {}
+        if (!img || img.isEmpty()) throw new Error('帧图片解码失败');
+        size = img.getSize();
+        buf = img.toBitmap();
       }
-      if (!img || img.isEmpty()) throw new Error('帧图片解码失败');
-      const size = img.getSize();
-      const buf = img.toBitmap();
 
       // 帧尺寸变了（缩放/窗口跨屏/显示器切换）：拼进去只会错位，直接跳过
       if (this.stitcher && (size.width !== this.width || size.height !== this.height)) {
@@ -128,13 +140,12 @@ class ScrollSession {
       }
 
       this.lastWork = Date.now() - tWork;
-      this.onProgress(this.frames.length, this.estimatedHeight(), this.hint());
+      this.onProgress(this.frames.length, this.estimatedHeight(), this.hint(), this.screens());
       if (this.frames.length >= MAX_FRAMES || this.estimatedHeight() >= this.maxHeight) {
-        this.onProgress(this.frames.length, this.estimatedHeight(), '已达到最大长度，正在拼接');
+        this.onProgress(this.frames.length, this.estimatedHeight(), '已达到最大长度，正在拼接', this.screens());
         this.stopped = true;
         clearTimeout(this.timer);
         this.timer = null;
-        // 由主进程在 busy 结束后调用 finish()
         this.limitReached = true;
       }
     } catch (e) {
@@ -143,6 +154,8 @@ class ScrollSession {
     } finally {
       this.busy = false;
     }
+    // 触顶后由主进程收尾：必须等 busy 落回 false 再调，finish() 才能安全读长图
+    if (this.limitReached && !this.finished && typeof this.onLimit === 'function') this.onLimit();
   }
 
   /**
@@ -182,6 +195,7 @@ class ScrollSession {
   /** 把一帧接到长图上；接不上时记 miss，但不改变已拼内容 */
   _consumeFrame(buf) {
     const sig = rowSignature(buf, this.width, this.height);
+    const prevSig = this.prevSig;
     this._updateStatic(sig);
     const top = Math.min(this.staticTop, Math.floor(this.height * 0.35));
     const bottom = Math.min(this.staticBottom, Math.floor(this.height * 0.35));
@@ -211,6 +225,11 @@ class ScrollSession {
     });
     if (!r.overlap) {
       this.lastAdded = 0;
+      // 往回滚（翻上去看一眼前面）不是故障：安静忽略这一帧，别计 miss 也别打断用户
+      if (isScrolledUp(prevSig, sig, top, bottom)) {
+        this.upHintAt = Date.now();
+        return;
+      }
       this.misses += 1;
       this._warnIfSlow(r.ambiguous);
       return;
@@ -221,6 +240,7 @@ class ScrollSession {
     const rows = content - r.overlap;
     // 重叠就等于整屏内容：页面没动（到底了 / 手指没滚）
     if (rows < 2) {
+      this.lastAdded = 0;
       this.misses = 0;
       return;
     }
@@ -245,6 +265,7 @@ class ScrollSession {
   }
 
   hint() {
+    if (Date.now() - this.upHintAt < 1800) return '正在向上回滚，已忽略；向下滚即可接着拼';
     if (this.misses >= 4) return `有 ${this.misses} 处没接上，放慢一点滚动`;
     return '';
   }
@@ -252,6 +273,11 @@ class ScrollSession {
   estimatedHeight() {
     if (this.stitcher) return this.stitcher.height;
     return this.height;
+  }
+
+  /** 已拼长图相当于几屏（按选区高度折算，保留 1 位小数） */
+  screens() {
+    return Math.round((this.estimatedHeight() / Math.max(1, this.height)) * 10) / 10;
   }
 
   _fail(e) {

@@ -304,6 +304,12 @@
                 <span class="run-key"></span>
                 <span class="run-go">→</span>
               </button>
+              <button class="run-row" id="capScroll">
+                <svg viewBox="0 0 24 24"><use href="#i-scroll-shot" /></svg>
+                <span class="run-text"><b>滚动截图</b><span>框选后直接开始：向下滚动自动拼长图，固定页头页脚不重复</span></span>
+                <span class="run-key"></span>
+                <span class="run-go">→</span>
+              </button>
             </div>
 
             <div class="section-head">
@@ -333,7 +339,7 @@
             <header class="view-head">
               <div class="vh-text">
                 <h1>录屏</h1>
-                <p class="sub">整屏或框选区域录制，镜头跟着鼠标走、点击处有涟漪；开始后窗口自动隐藏，托盘或 <kbd>Alt + R</kbd> 停止。</p>
+                <p class="sub">整屏或框选区域录制，镜头跟着鼠标走、点击处有涟漪；开始后窗口自动隐藏，随时按 <kbd class="hk-inline" data-hk="stopRec">Alt + R</kbd> 开始（3 秒倒计时）/ 停止录制。</p>
               </div>
             </header>
             <div class="rec-layout">
@@ -548,10 +554,10 @@
                   <span class="hk-note">把钉在屏幕上的图切成可点击穿透</span>
                 </div>
                 <div class="hk-row">
-                  <span class="hk-label">停止录制</span>
+                  <span class="hk-label">开始 / 停止录制</span>
                   <kbd class="hk" data-hk="stopRec" tabindex="0">Alt+R</kbd>
                   <span class="hk-state" data-state="unknown">未注册</span>
-                  <span class="hk-note">录制中随时可停，不用切回窗口</span>
+                  <span class="hk-note">空闲时按一下 3 秒倒计时后整屏开录；录制中再按一下停止并保存</span>
                 </div>
               </div>
 

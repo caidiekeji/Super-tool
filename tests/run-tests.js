@@ -741,6 +741,96 @@ function write(p, content) {
     assert.strictEqual(r.ambiguous, true, '要标记为重复纹理，方便提示用户');
   });
 
+  await test('滚动截图：向上回滚安静忽略，不记失败、不重拼', async () => {
+    const { ScrollSession } = require('../src/main/scroll');
+    const { rowSignature } = require('../src/main/scroll-stitch');
+    const W = 120;
+    const H = 90;
+    const P = 600;
+    const page = Buffer.alloc(W * P * 4);
+    for (let y = 0; y < P; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        page[i] = (x * 23 + y * 71 + ((x * y) % 13) * 19) % 251;
+        page[i + 1] = (x * 11 + y * 37) % 251;
+        page[i + 2] = (x * 7 + y * 13) % 251;
+        page[i + 3] = 255;
+      }
+    }
+    const frameAt = (off) => {
+      const b = Buffer.alloc(W * H * 4);
+      page.copy(b, 0, off * W * 4, (off + H) * W * 4);
+      return { bytes: b, width: W, height: H };
+    };
+    // 先验证纯函数的判别方向：向下滚不是回滚，向上滚才是
+    const sigAt = (off) => rowSignature(Buffer.from(frameAt(off).bytes.subarray(0, W * H * 4)), W, H);
+    const st = require('../src/main/scroll-stitch');
+    assert.strictEqual(st.isScrolledUp(sigAt(0), sigAt(30), 0, 0), false, '向下滚不能判成回滚');
+    assert.strictEqual(st.isScrolledUp(sigAt(60), sigAt(30), 0, 0), true, '向上滚要判成回滚');
+    assert.strictEqual(st.isScrolledUp(sigAt(30), sigAt(30), 0, 0), false, '页面没动不能判成回滚');
+
+    const seq = [0, 0, 30, 60, 30, 60, 90];
+    let i = 0;
+    const progress = [];
+    const session = new ScrollSession({
+      rect: { x: 0, y: 0, w: W, h: H },
+      dir: '/tmp/deskflow-scroll-ut-' + process.pid,
+      capture: async () => frameAt(seq[Math.min(i++, seq.length - 1)]),
+      onProgress: (frames, height, hint, screens) => progress.push({ frames, height, hint, screens }),
+    });
+    for (let n = 0; n < seq.length; n += 1) await session.tick();
+    assert.strictEqual(session.misses, 0, '向上回滚不应被计成没接上');
+    assert.strictEqual(session.estimatedHeight(), H + 90, '只有真正向下滚过的 30+30+30 行进长图，不重复');
+    assert.ok(progress.some((p) => p.screens > 1), '进度要带折算屏数');
+    assert.ok(progress.some((p) => /向上回滚/.test(p.hint || '')), '回滚时给出提示而不是报错');
+    session.cleanup();
+    session.stop();
+  });
+
+  await test('滚动截图：达到长度上限后自动触发收尾回调', async () => {
+    const { ScrollSession } = require('../src/main/scroll');
+    const W = 60;
+    const H = 60;
+    const page = Buffer.alloc(W * 400 * 4);
+    for (let y = 0; y < 400; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 4;
+        page[i] = (x * 31 + y * 17) % 251;
+        page[i + 1] = (x * 3 + y * 29) % 251;
+        page[i + 2] = (x * 13 + y * 7) % 251;
+        page[i + 3] = 255;
+      }
+    }
+    const frameAt = (off) => {
+      const b = Buffer.alloc(W * H * 4);
+      page.copy(b, 0, off * W * 4, (off + H) * W * 4);
+      return { bytes: b, width: W, height: H };
+    };
+    let off = 0;
+    let limitCalls = 0;
+    const session = new ScrollSession({
+      rect: { x: 0, y: 0, w: W, h: H },
+      dir: '/tmp/deskflow-scroll-ut-limit-' + process.pid,
+      capture: async () => frameAt(off),
+      onProgress: () => {},
+    });
+    session.maxHeight = H + 70;
+    session.onLimit = () => { limitCalls += 1; };
+    await session.tick(); // 首帧压着
+    off = 0;
+    await session.tick(); // 建长图
+    for (const d of [25, 50, 75, 100, 125]) {
+      if (session.limitReached) break;
+      off = d;
+      await session.tick();
+    }
+    assert.strictEqual(session.limitReached, true, '超过 maxHeight 应进入触顶状态');
+    assert.strictEqual(limitCalls, 1, '触顶后要通知主进程收尾，且只通知一次');
+    assert.ok(session.estimatedHeight() <= session.maxHeight, '长图高度不超过上限');
+    session.cleanup();
+    session.stop();
+  });
+
   /* ---------------- 视频压缩（1.15.0） ---------------- */
   const cmp = require('../src/main/compressor');
   const ffmpegOk = (() => {

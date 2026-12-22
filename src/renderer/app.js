@@ -245,7 +245,8 @@ function commandItems() {
     { id: 'shot-region', icon: '◻', name: '区域截图', sub: '框选一块屏幕，立即标注或识别文字', key: cmdKey('capture'), run: () => $('#capRegion').click() },
     { id: 'shot-window', icon: '▣', name: '窗口截图', sub: '从窗口列表里选一个，整窗捕获', key: '', run: () => { switchView('shots'); setTimeout(() => $('#capWindow').click(), 30); } },
     { id: 'shot-full', icon: '▤', name: '整屏截图', sub: '捕获当前光标所在显示器', key: '', run: () => $('#capFull').click() },
-    { id: 'rec-full', icon: '●', name: '开始整屏录制', sub: '3 秒倒计时后开始，HUD 可暂停', key: '', run: () => startRecording('full') },
+    { id: 'shot-scroll', icon: '▥', name: '滚动截图', sub: '框选后向下滚动，自动拼成长图', key: '', run: () => $('#capScroll').click() },
+    { id: 'rec-full', icon: '●', name: '开始整屏录制', sub: '按快捷键或点这里：3 秒倒计时后开录，录制中再按一次停止', key: cmdKey('stopRec'), run: () => startRecording('full') },
     { id: 'rec-region', icon: '◉', name: '开始区域录制', sub: '先框选范围，再倒计时', key: '', run: () => startRecording('region') },
     { id: 'nav-desktop', icon: '▦', name: '桌面整理', sub: '把桌面文件收进真实分类文件夹', key: '', run: () => switchView('desktop') },
     { id: 'nav-search', icon: '⌕', name: '内容搜索', sub: '按文件名和 OCR 文本检索', key: '', run: () => switchView('search') },
@@ -1939,6 +1940,14 @@ $('#capFull').addEventListener('click', async () => {
   }
   toast('整屏截图已打开编辑器', 'ok');
   setTimeout(loadShots, 800);
+});
+$('#capScroll') && $('#capScroll').addEventListener('click', async () => {
+  const res = await API.shotScroll();
+  if (!res.ok) {
+    if (res.error === 'CANCELLED') return;
+    if (res.error === 'CAPTURE_IN_PROGRESS' || res.error === 'SCROLL_IN_PROGRESS') return toast('已有截图进行中', 'warn');
+    return toast('无法开始滚动截图：' + (res.error || '未知错误'), 'err');
+  }
 });
 $('#capWindow').addEventListener('click', async () => {
   busy(true, '正在枚举窗口…');
